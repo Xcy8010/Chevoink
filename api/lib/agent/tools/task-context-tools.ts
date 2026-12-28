@@ -7,6 +7,8 @@ import { env } from '../../../config/env.js'
 import { prisma } from '../../prisma.js'
 import { PERSONALIZATION_LIST_OUTPUT_PREFIX } from '../personalization-context.js'
 import { PERSONALIZATION_TOOL_NAMES } from '../personalization-operations.js'
+import { framePageSource, withVerifiedCreditPages } from './account-credit-archive.js'
+import { creditNotice, unsafeCreditCursor, unsafeCreditObservation } from './account-credit-projection.js'
 import { defineTool, type AgentTool } from './types.js'
 import { normalizeToolInput } from './input-validation.js'
 
@@ -48,6 +50,8 @@ export const executionContextReadTool = defineTool({
     const { executeDurableRead } = await import('./durable-read.js')
     return executeDurableRead(ctx, 'execution_context_read', args, raw => executionContextReadSchema.parse(raw), async tx => {
       const { readExecutionFrame } = await import('../runtime-state.js')
+      const restricted = (name: string | undefined, output: string) => withVerifiedCreditPages(tx, capability.lease.taskRootId,
+        verified => unsafeCreditObservation(name, output, verified))
       const canReadPersonalization = async () => env.appEnv !== 'production'
         || await (await import('../../app-releases.js')).hasAgentPersonalizationCapability(ctx.userId, tx)
       if (args.operationId !== undefined) {
@@ -66,6 +70,7 @@ export const executionContextReadTool = defineTool({
         const sourceRevision = source.input.normalization?.sourceRevision ?? source.input.rejection?.sourceRevision
         if (sourceRevision === undefined || sourceRevision + 2 > capability.cursor.expectedRevision) return { output: '原结果尚未进入本任务执行上下文，不能越过执行位置回读。', outcome: 'failed' }
         const raw = z.object({ toolResult: z.object({ output: z.string() }) }).parse(receipt.result).toolResult.output
+        if (await restricted(operation.action, raw)) return { output: creditNotice, outcome: 'failed' }
         if (args.offset > raw.length) return { output: '读取位置超过原文长度。', outcome: 'failed' }
         const end = Math.min(raw.length, args.offset + args.limit)
         return { output: JSON.stringify({ operationId: operation.id, resultHash: receipt.resultHash, offset: args.offset,
@@ -76,26 +81,20 @@ export const executionContextReadTool = defineTool({
       if (args.revision! > capability.cursor.expectedRevision) return { output: '不能读取尚未发生的执行位置。', outcome: 'failed' }
       const frame = await readExecutionFrame(tx, capability.lease.taskRootId, args.revision!)
       if (frame.snapshotHash !== args.hash) return { output: '提供的hash与该执行帧不一致，请使用归档提示中的准确位置。', outcome: 'failed' }
-      const message = frame.state.messages[args.messageIndex!]
-      if (!message) return { output: '原执行帧没有该消息。', outcome: 'failed' }
+      const source = framePageSource(frame.state.messages, args.messageIndex!)
+      if (!source) return { output: '原执行帧没有该消息。', outcome: 'failed' }
+      const { message, action, output: raw } = source
       if (message.role === 'tool') {
-        let index = args.messageIndex! - 1
-        while (frame.state.messages[index]?.role === 'tool') index--
-        const owner = frame.state.messages[index]
-        const action = owner?.role === 'assistant' ? owner.toolCalls?.find(call => call.id === message.toolCallId)?.name : undefined
+        if (await restricted(action, message.content)) return { output: creditNotice, outcome: 'failed' }
         if (action === 'account_memory_list' || message.content.startsWith(PERSONALIZATION_LIST_OUTPUT_PREFIX))
           return { output: '请重新查看当前记忆列表。', outcome: 'failed' }
         if (action && PERSONALIZATION_TOOL_NAMES.has(action) && !await canReadPersonalization())
           return { output: '当前版本未开放个性化记录。', outcome: 'failed' }
       }
+      if (message.role === 'assistant' && message.toolCalls?.some(call => unsafeCreditCursor(call.name, call.arguments)))
+        return { output: creditNotice, outcome: 'failed' }
       if (message.role === 'assistant' && message.toolCalls?.some(call => PERSONALIZATION_TOOL_NAMES.has(call.name)) && !await canReadPersonalization())
         return { output: '当前版本未开放个性化记录。', outcome: 'failed' }
-      const visibleMessage = { ...message }
-      if (visibleMessage.role === 'assistant') {
-        delete visibleMessage.reasoning
-        delete visibleMessage.responsesContinuation
-      }
-      const raw = JSON.stringify(visibleMessage)
       if (args.offset > raw.length) return { output: '读取位置超过原文长度。', outcome: 'failed' }
       const end = Math.min(raw.length, args.offset + args.limit)
       return { output: JSON.stringify({ revision: args.revision, hash: args.hash, messageIndex: args.messageIndex,

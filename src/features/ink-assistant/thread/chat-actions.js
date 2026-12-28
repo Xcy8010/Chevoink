@@ -7,14 +7,14 @@ const time=()=>new Date().toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit
 const cut=s=>Array.from(s).slice(0,74).join('')+(Array.from(s).length>74?'…':'')
 export function messageActions({paper,log,thread,input,name,openPhoto,onReaction,onViewport}){
  const header=thread.querySelector('header'),footer=thread.querySelector('footer')
- const byId=new Map(),byBubble=new WeakMap()
+ const byId=new Map(),byBubble=new WeakMap(),replies=new Map()
  let selected=null,overlay=null,stack=null,transcript=null,pressed=null
  let focusFrame=0,topBefore=0,start=null,touchTimer=0,preventNext=null
  const controller=new AbortController()
  const listen=(node,type,listener,opts)=>node.addEventListener(type,listener,{
    ...(opts===true?{capture:true}:opts),signal:controller.signal
  })
- const panel=emojiPanel({thread,choose:(b,v)=>react(b,v,'me'),reply:begin,release:()=>{if(pressed)pressed.classList.remove('rx-pressing');pressed=null}})
+ const panel=emojiPanel({thread,choose:react,reply:begin,release:()=>{if(pressed)pressed.classList.remove('rx-pressing');pressed=null}})
  const observeFooter=new ResizeObserver(()=>thread.style.setProperty('--rx-footer',footer.offsetHeight+'px'))
  observeFooter.observe(footer)
  const passive=matchMedia('(prefers-reduced-motion:reduce)')
@@ -23,37 +23,74 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const r=bubbleOf(b)
    return r?.by==='user'?'你':name()
  }
- function badges(record){
-   const b=record.b
-   b.querySelector('.rx-badges')?.remove()
-   const band=make('span','rx-badges')
+ function badges(record,b=record.b){
+   const band=b.querySelector('.rx-badges')||make('span','rx-badges')
    const faces=new Set([record.me,record.ink].filter(Boolean))
+   // Keep a shared face mounted when only its author changes. In particular
+   // a save receipt must not reload the image or replay its pop animation.
+   const tags=new Map(Array.from(band.children,tag=>[tag.dataset.face,tag]))
+   for(const ghost of b.querySelectorAll(':scope > .rx-exit'))ghost.remove()
+   for(const [face,tag] of tags)if(!faces.has(face)){
+     if(!passive.matches&&tag.firstElementChild&&tag.isConnected&&tag.animate&&tag.classList.contains('mine')){
+       const ghost=make('span','rx-exit')
+       ghost.setAttribute('aria-hidden','true')
+       ghost.style.left=(band.offsetLeft+tag.offsetLeft)+'px'
+       ghost.style.top=(band.offsetTop+tag.offsetTop)+'px'
+       ghost.append(tag.firstElementChild.cloneNode(true))
+       b.append(ghost)
+       const fade=ghost.animate([
+         {transform:'scale(1)',opacity:1},
+         {transform:'scale(.82)',opacity:.85,offset:.35},
+         {transform:'translateY(3px) scale(.25)',opacity:0}
+       ],{duration:155,easing:'cubic-bezier(.4,0,.7,1)',fill:'forwards'})
+       fade.onfinish=fade.oncancel=()=>ghost.remove()
+     }
+     tag.remove()
+   }
+   let next=band.firstElementChild
    for(const face of faces){
      const mine=record.me===face
-     const tag=make('button','rx-badge '+(mine?'mine':'theirs'))
-     tag.type='button'
+     let tag=tags.get(face)
+     if(!tag){
+       tag=make('button','rx-badge')
+       tag.type='button'
+       tag.dataset.face=face
+       tag.append(emoji(face))
+     }
+     tag.classList.toggle('mine',mine)
+     tag.classList.toggle('theirs',!mine)
      const who=mine?(record.ink===face?'你和'+name():'你'):name()
-     tag.dataset.who=who;tag.dataset.face=face
+     tag.dataset.who=who
      tag.setAttribute('aria-label',who+'回应了'+face+(mine?'，点击取消':''))
-     tag.append(emoji(face))
-     band.append(tag)
+     if(tag!==next)band.insertBefore(tag,next)
+     next=tag.nextElementSibling
    }
-   if(faces.size)b.append(band)
+   if(!faces.size)band.remove()
+   else if(!band.parentNode)b.append(band)
    b.classList.toggle('rx-marked',!!faces.size)
+   if(stack&&b===record.b){
+     const clone=Array.from(stack.children).find(node=>node.original===b)
+     if(clone)badges(record,clone)
+   }
  }
- function react(b,face,by='ink'){
+ function react(b,face){
    const record=bubbleOf(b)
    if(!record?.b.isConnected||!byId.has(record.id))return
-   const atEnd=log.scrollHeight-log.clientHeight-log.scrollTop<70
-   record[by]=by==='me'&&record[by]===face?null:face
+   record.me=record.me===face?null:face
    badges(record)
-   if(by==='me')onReaction(record.source,record.me)
-   if(atEnd)log.scrollTop=log.scrollHeight
+   onReaction(record.source,record.me)
  }
  function duplicate(source){
    const node=source.cloneNode(true)
    node.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'))
+   node.querySelectorAll('.rx-exit').forEach(el=>el.remove())
+   node.querySelector('.retry-one')?.removeAttribute('disabled')
    node.querySelector('.rx-quote')?.remove()
+   const pending=node.querySelector('.rx-badges img:not([src])')
+   if(pending){
+     node.querySelector('.rx-badges').remove()
+     badges(bubbleOf(source),node)
+   }
    node.classList.remove('rx-active','rx-pressing','ink-sending')
    node.style.removeProperty('--ink-start-width')
    return node
@@ -67,35 +104,37 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const end=transcript.scrollHeight-transcript.clientHeight-transcript.scrollTop<60
    const animate=end&&!init&&!passive.matches?prepareArrival(stack,transcript):undefined
    const tail=[]
-   let parent=record.b.nextElementSibling
+   const after=row=>row.nextElementSibling||(row.parentElement===paper?null:row.parentElement.nextElementSibling)
+   let parent=after(record.b)
    while(parent){
+     if(parent.classList.contains('history-page')){parent=parent.firstElementChild;continue}
      const owner=parent.dataset.optionsFor
      if(owner===selected||owner&&byId.get(owner)?.topic===selected||
        parent.dataset.topic===selected||
        parent.dataset.read&&byId.get(parent.dataset.read)?.topic===selected||
-       parent.matches('.waiting')&&record.started)tail.push(parent)
-     parent=parent.nextElementSibling
+       parent.matches('.waiting')&&(record.started||tail.length))tail.push(parent)
+     parent=after(parent)
    }
    const keep=new Set([record.b,...tail])
    for(const clone of [...stack.children])if(clone.original&&!keep.has(clone.original))clone.remove()
    if(init)stack.append(make('time','time',record.at.includes(' ')?record.at:'今天 '+record.at))
    for(const b of keep){
      let clone=Array.from(stack.children).find(e=>e.original===b)
+     if(clone&&(clone.dataset.msg!==b.dataset.msg||clone.classList.contains('send-failed')!==b.classList.contains('send-failed'))){
+       const confirmed=duplicate(b)
+       confirmed.original=b
+       clone.replaceWith(confirmed)
+       clone=confirmed
+     }
      if(!clone){
        const user=b.matches('.bubble.user')&&b!==record.b
        if(user&&!stack.querySelector('[data-topic]'))stack.append(make('time','time','今天 '+time()))
        clone=duplicate(b);clone.original=b;stack.append(clone)
        if(b===record.b)clone.classList.add('rx-chosen')
-     }else if(!clone.matches('.waiting')){
-       const badge=b.querySelector('.rx-badges')
-       const old=clone.querySelector('.rx-badges')
-       if((badge?.innerHTML||'')!==(old?.innerHTML||'')){
-         old?.remove()
-         if(badge)clone.append(badge.cloneNode(true))
-         clone.classList.toggle('rx-marked',!!badge)
-       }
      }
    }
+   const dots=stack.querySelector('.waiting')
+   if(dots&&dots!==stack.lastElementChild)stack.append(dots)
    if(end||init)transcript.scrollTop=transcript.scrollHeight
    animate?.()
    onViewport()
@@ -152,6 +191,22 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    }
    if(focus)input.focus({preventScroll:true})
  }
+ // A quoted message can arrive later, when its older page is prepended.
+ // Never retain an excerpt after the source leaves the authorised history.
+ function linkReply(record){
+   const {b,topic,by}=record
+   const parent=byId.get(topic)
+   b.querySelector('.rx-quote')?.remove()
+   if(!parent){delete b.dataset.topic;return}
+   parent.started=true
+   b.dataset.topic=topic
+   if(by==='user'){
+     const quote=make('button','rx-quote',cut(parent.text||'图片'))
+     quote.type='button'
+     quote.setAttribute('aria-label','查看回复的消息，'+identify(parent.b)+'说，'+cut(parent.text||'图片'))
+     b.prepend(quote)
+   }
+ }
  function record(b,by,text,responding,source,at){
    if(!b)return
    const body=b.querySelector('.content')
@@ -169,19 +224,14 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
      }
    }
    b.tabIndex=0
-   if(topic&&byId.has(topic)){
-     const parent=byId.get(topic)
-     parent.started=true
-     b.dataset.topic=topic
-     if(by==='user'){
-       const quote=make('button','rx-quote',cut(parent.text||'图片'))
-       quote.type='button'
-       quote.setAttribute('aria-label','查看回复的消息，'+identify(parent.b)+'说，'+cut(parent.text||'图片'))
-       b.prepend(quote)
-     }
+   if(topic){
+     if(!replies.has(topic))replies.set(topic,new Set())
+     replies.get(topic).add(r)
+     linkReply(r)
    }
    b.dataset.msg=r.id
    byBubble.set(b,r);byId.set(r.id,r)
+   replies.get(r.id)?.forEach(linkReply)
    const tools=make('span','rx-tools')
    const react=iconButton('SmilePlus','添加表情','rx-icon rx-react')
    react.setAttribute('aria-expanded','false')
@@ -229,14 +279,18 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
  })
  listen(thread,'click',e=>{
    const hit=e.target.closest('[data-msg]')
-   if(preventNext&&hit===preventNext){
+   if(preventNext&&hit===preventNext&&!e.target.closest('.rx-badge,.rx-tools')){
      preventNext=null;e.preventDefault();e.stopPropagation();return
    }
-   const copy=e.target.closest('.rx-stack [data-do],.rx-stack .story-picture,.rx-stack .picture,.rx-stack .jump')
+   const copy=e.target.closest('.rx-stack [data-do],.rx-stack .story-picture,.rx-stack .picture,.rx-stack .jump,.rx-stack .retry-one')
    if(copy){
      if(copy.matches('a')&&(copy.target||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey))return
      const clone=copy.closest('.bubble,.message-options')
      const original=clone.original
+     if(copy.matches('.retry-one')){
+       original?.querySelector('.retry-one')?.click()
+       return
+     }
      if(copy.matches('.picture,.story-picture')){
        const position=Array.from(clone.querySelectorAll('.picture,.story-picture')).indexOf(copy)
        const img=original?.querySelectorAll('.picture img,.story-picture img')[position]
@@ -252,7 +306,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    if(!act)return
    if(act.matches('.rx-react'))present(hit,act,{pin:true,keyboard:e.detail===0,touch:e.pointerType==='touch'})
    else if(act.matches('.rx-reply'))begin(hit)
-   else if(act.matches('.rx-badge.mine'))react(hit,act.dataset.face,'me')
+   else if(act.matches('.rx-badge.mine'))react(hit,act.dataset.face)
    else if(act.matches('.rx-badge'))present(hit,hit.querySelector('.rx-react'),{pin:true})
    else if(act.matches('.rx-quote')){
      const parent=byId.get(hit.dataset.topic)
@@ -285,15 +339,27 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    },
    forget(id){
      if(selected===id)leave(false)
+     const record=byId.get(id)
+   if(record)byBubble.delete(record.b)
+     const siblings=replies.get(record?.topic)
+     if(siblings){
+       siblings.delete(record)
+       if(!siblings.size){
+         replies.delete(record.topic)
+         const parent=byId.get(record.topic)
+         if(parent)parent.started=false
+       }
+     }
      byId.delete(id)
+     replies.get(id)?.forEach(linkReply)
    },
-   dispose(){hide();controller.abort();observeFooter.disconnect();observer.disconnect();panel.dispose();byId.clear()},
+   dispose(){hide();controller.abort();observeFooter.disconnect();observer.disconnect();panel.dispose();byId.clear();replies.clear()},
    referenced:()=>byId.get(selected)?.text,
    escape(){
      if(panel.escape())return true
      if(!selected)return false
      leave();return true
    },
-   reset(){hide();panel.clear();byId.clear()}
+   reset(){hide();panel.clear();byId.clear();replies.clear()}
  }
 }

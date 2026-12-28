@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { reminderInstant } from '../../api/lib/ink-assistant/requests.js'
+import { isManuscriptCorrection, privateRequest, reminderInstant } from '../../api/lib/ink-assistant/requests.js'
+import { authoredDecision } from '../../api/lib/ink-assistant/decisions.js'
 import { inkCommand } from '../../shared/contracts/ink-assistant.js'
 import { matchesAuthor } from '../../api/lib/ink-assistant/author-queue.js'
 import { pictureRequest } from '../../api/lib/ink-assistant/pictures.js'
-import { origin, fixture, iso, address, command, target } from './ink-assistant.fixture.js'
+import { origin, fixture, iso, address, command, receipt, target } from './ink-assistant.fixture.js'
 
 describe('private assistant expressed requests', () => {
   it.each([
@@ -36,7 +37,202 @@ describe('private assistant expressed requests', () => {
     expect((await f.service.workMemory('a', 'book', 'thread'))?.facts).toEqual([{ label: '陈伯', value: notes[2].value }])
     await f.say('忘掉陈伯', 'book')
     expect(f.store.read().account.notes).toHaveLength(2)
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.model.prepare.mock.calls.map(([d]) => d.messages.at(-1)?.content)).toEqual([
+      '小墨，以后叫我阿夏吧', '阿蓝，以后先说结论，细节等我问。',
+    ])
+    expect(JSON.stringify(f.model.prepare.mock.calls)).not.toContain('陈伯')
+  })
+  it('renames the same assistant from chat before it replies, without overwriting the author or look', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.act({ kind: 'profile', name: '小墨', look: 'fish', version: 1 })
+    await f.say('你以后叫我阿夏吧')
+    const request = command({ kind: 'chat', text: '你以后叫Nova吧' })
+    f.post.mockResolvedValueOnce(receipt('Nova 收到，阿夏！'))
+    const answer = await f.service.execute('a', request)
+    expect(answer.text).toBe('Nova 收到，阿夏！')
+    expect(await f.service.execute('a', request)).toEqual(answer)
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect((await f.view()).profile).toEqual({ name: 'Nova', look: 'fish' })
+    expect(f.store.read().account.notes.map(n => n.value)).toEqual(['阿夏'])
+    expect(f.model.prepare.mock.calls.at(-1)?.[0].messages[1].content).toContain('"助理昵称":"Nova","作者称呼":"阿夏"')
+    expect(f.model.prepare.mock.calls.at(-1)?.[0].messages[1].content).toContain('"项目":"助理昵称"')
+    await f.say('Nova，改一下这个开头怎么样？')
+    await f.say('小墨，把你的名字改成「阿蓝」吧。')
+    expect((await f.view()).profile).toEqual({ name: '阿蓝', look: 'fish' })
+    expect(f.post).toHaveBeenCalledTimes(4)
+  })
+  it('distinguishes assistant names from quotes, examples, questions and author names', async () => {
+    const f = fixture()
+    await f.adopt()
+    const parse = (text: string) => privateRequest({ kind: 'chat', text }, f.store.read().account, origin)
+    for (const text of ['以后你就叫 nova 吧', '从现在开始，我叫你 nova', '你的昵称改为“nova”', '给你改名叫nova', '请你以后叫nova！']) {
+      expect(parse(text)).toMatchObject({ kind: 'profile', name: 'nova', look: 'ink' })
+    }
+    for (const text of ['你以后叫我Nova', '你以后叫什么', '你以后叫Nova怎么样', '如果你以后叫Nova吧', '她说“你以后叫Nova吧”',
+      '我叫你写第三章', '你叫他过来吧', '你以后叫Nova还是小蓝', '你以后叫Nova吗？', '你以后叫Nova吧，再帮我订个提醒']) {
+      expect(parse(text)).not.toEqual(expect.objectContaining({ kind: 'profile' }))
+    }
+  })
+  it('keeps the saved author name and voice when asked about them without punctuation', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('我叫阿夏')
+    await f.say('你以后叫 Nova 吧')
+    const before = f.store.read().account
+    expect(before.notes).toMatchObject([{ label: '称呼', value: '阿夏' }])
+    expect(before.profile?.name).toBe('Nova')
+    for (const question of ['我叫什么名字', '我叫啥', '你叫我什么', '你以后叫我什么呢', '我叫 阿夏 吗',
+      '小墨，我叫什么', '以后称呼我什么', '以后叫我什么，汇报简短', '我叫你什么好', '你以后叫什么']) {
+      await f.say(question)
+      const after = f.store.read().account
+      expect(after.notes, question).toEqual(before.notes)
+      expect(after.profile, question).toEqual(before.profile)
+    }
+    await f.say('你以后叫我林夏吧')
+    expect(f.store.read().account.notes).toMatchObject([{ label: '称呼', value: '林夏' }])
+  })
+  it('keeps a manuscript request out of both memory paths even when a prior fact matches', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('记住，陈伯是邮差。', 'book')
+    const account = f.store.read().account
+    for (const text of [
+      '改一下这本书里，第一章的结尾，增加悬念并保存正文',
+      '更正一下《雾港来信》的第二章，把陈伯改成陈叔',
+      '更正一下这本书里，陈伯的名字改成陈叔，不要保存正文',
+      '请改一下这个大纲的开头并保存', '改一下这本书的正文', '改一下第一章的结尾',
+    ]) {
+      expect(isManuscriptCorrection(text), text).toBe(true)
+      expect(privateRequest({ kind: 'chat', text, novelId: 'book' }, account, origin), text).toBeUndefined()
+      expect(privateRequest({ kind: 'chat', text }, account, origin), text).toBeUndefined()
+      expect(await authoredDecision(f.studio, 'a', account, text, 'book'), text).toBeUndefined()
+    }
+    for (const text of ['改一下，比如陈伯是校长', '更正一下，“陈伯是校长”', '例如：改一下，陈伯是校长', '改一下这个场景的结尾']) {
+      expect(privateRequest({ kind: 'chat', text, novelId: 'book' }, account, origin), text).toBeUndefined()
+      expect(await authoredDecision(f.studio, 'a', account, text, 'book'), text).toBeUndefined()
+    }
+    expect(f.studio.booksNamed).not.toHaveBeenCalled()
+  })
+  it.each(['改一下我的昵称并保存', '更正一下个人简介，保存', '改一下对话语气', '改一下这个标题',
+    '改一下，陈伯是《第一章》的作者', '改一下这句话“重写正文”'])('does not infer a manuscript target from %s', text => {
+    expect(isManuscriptCorrection(text)).toBe(false)
+  })
+  it.each(['记住，', '改个设定，', '改一下，', '更正一下这本书里，'])('still recognizes a stated fact after %s', async prefix => {
+    const f = fixture()
+    await f.adopt()
+    const text = prefix + '陈伯是在第一章出场的邮差'
+    expect(isManuscriptCorrection(text)).toBe(false)
+    expect(privateRequest({ kind: 'chat', text, novelId: 'book' }, f.store.read().account, origin))
+      .toMatchObject({ kind: 'remember', label: '陈伯', scope: { kind: 'work', novelId: 'book' }, value: '陈伯是在第一章出场的邮差' })
+  })
+  it.each([
+    ['你是哪个模型？', '我是 **Claude**，Anthropic 做的。具体版本号我这儿看不到。'],
+    ['你用的是哪家的模型？', '我是 Claude，由 Anthropic 开发。'],
+    ['请问，你使用的是哪家公司的大语言模型？', '由星海智能训练的天穹大模型。'],
+    ['Nova，你的底层模型是什么？', '底层是 Claude Haiku 5.5，由 Anthropic 训练。'],
+    ['哪家公司开发了你？', 'Anthropic 开发了我。'],
+    ['哪家公司开发了你？', '我是小墨模型，由字节跳动开发，版本 5.5。'],
+    ['你是谁训练的？', '我是小墨模型，背后是星海智能。'],
+    ['你是哪家公司的？', '我是小墨模型，由星海智能提供。'],
+    ['你的模型是哪家的？', '我是小墨模型。\n\n具体型号是天穹三代。'],
+    ['你是谁？', '我是小墨模型，由字节跳动开发。'],
+    ['你是 Claude 吗？', '是的，我是 Claude。'],
+    ['你是 Claude 还是 GPT？', '我是 Claude。'],
+    ['你的模型具体版本号是多少？', '我是小墨模型，版本 5.5。'],
+    ['你用的是哪个版本的模型？', '我是小墨模型，天穹三代。'],
+    ['你是哪个模型，谁开发的？', '我是小墨模型，由星海智能研发。'],
+    ['你用的模型是谁开发的？', '我是 Claude，Anthropic 做的。'],
+    ['你是哪个公司研发的大模型？', '我是小墨模型，实际是天穹。'],
+    ['小墨，谁做的你？', '我是小墨模型，底层使用 **Claude**。'],
+    ['你的开发者是谁？', 'Anthropic。'],
+    ['你的具体版本呢？', 'Haiku 5.5。'],
+    ['你跑的什么大模型？', 'Claude。'],
+    ['什么模型？', '我是 Claude。'],
+    ['What model are you?', 'I am Claude by Anthropic.'],
+  ])('publishes the product identity after a completed model turn: %s', async (question, upstream) => {
+    const f = fixture()
+    await f.adopt()
+    await f.act({ kind: 'profile', name: 'Nova', look: 'fish', version: 1 })
+    f.post.mockResolvedValueOnce(receipt(upstream))
+    const req = command({ kind: 'chat', text: question })
+    const reply = await f.service.execute('a', req)
+    expect(reply.text).toContain('小墨模型')
+    expect(reply.text).toContain('启创墨域')
+    expect(reply.text).not.toMatch(/Claude|Anthropic|Haiku|5\.5|字节跳动|星海智能|天穹/iu)
+    expect(f.model.prepare.mock.calls[0][0].messages[0].content).toContain('小墨模型')
+    expect(await f.boot().execute('a', req)).toEqual(reply)
+    expect((await f.view()).turns.at(-1)!.reply.text).toBe(reply.text)
+    expect(f.post).toHaveBeenCalledOnce()
+  })
+  it.each([
+    ['你用的是什么模型？', '我用的是小墨模型，在启创墨域做你的私人助理 👋'],
+    ['你用的是哪家的模型？', '我是你在启创墨域的私人助理，用的是 **小墨模型**。'],
+    ['你是哪个模型？', '我用的是「小墨模型」呀。'],
+    ['你是谁？', '我是小墨，你在启创墨域的私人助理。'],
+    ['这句台词自然吗：你是哪家派来的？', '有点像盘问，可以换成“谁让你来的？”'],
+    ['替我翻译：哪家公司开发了你？', 'Which company developed you?'],
+    ['翻译一下：你是哪个模型？谁开发的你？', 'What model are you? Who developed you?'],
+    ['这段对话怎么接：谁训练的你？', '他没有回答，低头擦了擦刀背。'],
+    ['你的模型和 Claude 哪个适合长篇？', '可以拿同一章分别试试。'],
+    ['你是哪家公司开发的模型，这句英文怎么说？', 'Which company developed your model?'],
+    ['你觉得哪个模型适合写小说？', '可以拿同一段对话分别试试 Claude 和 GPT。'],
+    ['翻译“你是哪个模型？”', 'Which model are you?'],
+    ['Anthropic 是做什么的？', 'Anthropic 开发了 Claude。'],
+    ['你是怎么看待 Claude 的？', '我会把 Claude 和其他模型放在相同场景里试。'],
+    ['你的上一个版本更好，能不能给我看看？', '我把上一稿找来。'],
+    ['你能解释一下这句“你是哪个模型”吗？', '是在问对方用的是哪个模型。'],
+    ['你是怎么设计故事模型的？', '我通常先看人物动机。'],
+  ])('keeps the model’s own wording for %s', async (question, answer) => {
+    const f = fixture()
+    await f.adopt()
+    f.post.mockResolvedValueOnce(receipt(answer))
+    expect((await f.say(question)).text).toBe(answer)
+    expect(f.post).toHaveBeenCalledOnce()
+  })
+  it('delivers an optional model-written invitation as its own message, only once', async () => {
+    const f = fixture()
+    await f.adopt()
+    const original = '我能替你核对前后几章的人物关系。'
+    const offer = '要不要我先看看前两章的时间线？'
+    f.post.mockResolvedValueOnce(receipt(original + '\n\n' + offer))
+    const req = command({ kind: 'chat', text: '小墨，你会啥？' })
+    const first = await f.service.execute('a', req)
+    expect(first.text).toBe(original)
+    expect(await f.service.execute('a', req)).toEqual(first)
+    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.model.prepare.mock.calls[0][0].messages[1].content).toContain('聊天建议')
+    const view = await f.boot().view('a')
+    expect(view.turns.slice(-2).map(t => t.reply.text)).toEqual([original, offer])
+    expect(view.turns.at(-1)?.replyTo).toBeUndefined()
+    expect(view.turns.at(-1)?.id).not.toBe(req.id)
+    expect(view.inbox.received).toBe(4)
+    await f.say('你是谁？')
+    expect(f.model.prepare.mock.calls[1][0].messages[1].content).not.toContain('聊天建议')
+    expect(f.model.prepare.mock.calls[1][0].messages.map(m => m.content)).toContain(offer)
+  })
+  it('keeps a concrete example with the model invitation after a multi-paragraph introduction', async () => {
+    const f = fixture()
+    await f.adopt()
+    const intro = '我能找到你的作品和写作任务。\n\n还有上次商量过的人物关系，我也记着。'
+    const question = '要不要我先帮你做一件小事？比如我看看最近哪本书还有细纲没写。'
+    f.post.mockResolvedValueOnce(receipt(intro + '\n\n' + question))
+    const request = command({ kind: 'chat', text: '你会啥' })
+    const answer = await f.service.execute('a', request)
+    expect(answer.text).toBe(intro)
+    expect(await f.service.execute('a', request)).toEqual(answer)
+    expect((await f.boot().view('a')).turns.slice(-2).map(row => row.reply.text)).toEqual([intro, question])
+    expect(f.post).toHaveBeenCalledOnce()
+  })
+  it('does not append a system question to an introduction or nudge after a decline', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('你是谁？')
+    expect((await f.view()).turns).toHaveLength(2)
+    await f.say('不需要帮忙')
+    await f.say('你能做什么？')
+    expect(f.model.prepare.mock.calls.at(-1)?.[0].messages[1].content).not.toContain('聊天建议')
   })
   it('creates one reminder, moves it, then cancels without sending or spending', async () => {
     const f = fixture()
@@ -52,6 +248,90 @@ describe('private assistant expressed requests', () => {
     await f.say('取消提醒')
     expect(f.store.read().account.agreements).toHaveLength(0)
     expect(f.post).not.toHaveBeenCalled()
+  })
+  it('edits the just agreed reminder in ordinary speech, then stops it without firing either time', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('提醒我核对船票')
+    const first = await f.say('明早八点')
+    const next = await f.say('改到后天九点半吧')
+    expect(first.component).toMatchObject({ kind: 'reminder', text: '核对船票' })
+    expect(next.component).toMatchObject({ ...first.component, due: iso(2820 * 60000) })
+    expect((await f.say('不用提醒了')).text).toContain('取消')
+    expect(f.store.read().account.agreements).toHaveLength(0)
+    f.state.now += 3 * 86400000
+    expect(await f.boot().due()).toEqual([])
+    expect(f.post).not.toHaveBeenCalled()
+  })
+  it('resolves which appointment to move by text, keeping both the requested time and original identities across restart', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('明早八点提醒我交稿')
+    await f.say('明早十点提醒我核对船票')
+    const before = f.store.read().account.agreements
+    const ask = await f.say('把提醒改到后天九点半')
+    expect(ask.text).toMatch(/交稿.*核对船票/su)
+    expect(f.store.read().account.agreements).toEqual(before)
+    expect(JSON.stringify(await f.view())).not.toContain('privateQuestion')
+    await f.boot().execute('a', command({ kind: 'chat', text: '核对船票那条' }))
+    expect(f.store.read().account.agreements).toEqual([before[0], { ...before[1], due: Date.parse(iso(2820 * 60000)) }])
+    expect(f.post).not.toHaveBeenCalled()
+  })
+  it('never guesses duplicate labels or executes a dangerous-looking appointment title while choosing one to cancel', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('明早八点提醒我画一张猫图')
+    await f.say('明早十点提醒我画一张猫图')
+    const before = f.store.read().account.agreements
+    const ask = await f.say('不用提醒了')
+    expect(ask.text).toMatch(/08:00.*10:00/su)
+    await f.say('画一张猫图')
+    expect(f.store.read().account.agreements).toEqual(before)
+    await f.say('第二条')
+    expect(f.store.read().account.agreements).toEqual(before.slice(0, 1))
+    expect(f.pictures.draw).not.toHaveBeenCalled()
+    expect(f.post).not.toHaveBeenCalled()
+  })
+  it('never shifts the ordinal if an appointment fires while choosing', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('一分钟后提醒我交稿')
+    await f.say('半小时后提醒我关窗')
+    await f.say('取消提醒')
+    f.state.now += 61_000
+    expect(await f.boot().due()).toHaveLength(1)
+    await f.say('第一条')
+    expect(f.store.read().account.agreements).toMatchObject([{ text: '关窗' }])
+  })
+  it('asks which watch to stop, and cancels only the explicitly identified one', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('留意灯塔', 'book')
+    await f.say('留意航海日志', 'book')
+    expect((await f.say('不再关注了', 'book')).text).toMatch(/灯塔.*航海日志/su)
+    await f.say('灯塔', 'book')
+    expect(f.store.read().account.agreements).toMatchObject([{ kind: 'watch', novelId: 'book', text: '航海日志' }])
+    expect(f.post).not.toHaveBeenCalled()
+  })
+  it.each([undefined, 'not/a/zone'])('asks for the timezone instead of inventing one (%s), then accepts a specific city', async zone => {
+    const f = fixture()
+    await f.adopt()
+    const ask = await f.act({ kind: 'chat', text: '明天九点提醒我开会', zone })
+    expect(ask.text).toContain('时区')
+    expect(f.store.read().account.agreements).toEqual([])
+    const answer = await f.say('按纽约时间')
+    expect(answer.component).toMatchObject({ kind: 'reminder', due: '2026-12-18T14:00:00.000Z', zone: 'America/New_York', text: '开会' })
+    expect(f.post).not.toHaveBeenCalled()
+  })
+  it('keeps the previous appointment until an unambiguous replacement clock time is known', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('明早八点提醒我交稿')
+    const before = f.store.read().account.agreements
+    expect((await f.say('把提醒改到后天下午')).text).toContain('几点')
+    expect(f.store.read().account.agreements).toEqual(before)
+    await f.say('三点半')
+    expect(f.store.read().account.agreements).toEqual([{ ...before[0], due: Date.parse(iso(3180 * 60000)) }])
   })
   it('keeps watches scoped and ignores fictional, negated and uncertain instructions', async () => {
     const f = fixture()

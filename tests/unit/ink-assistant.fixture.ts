@@ -4,7 +4,8 @@ import type { CreditAccountSummary } from '../../shared/contracts/credits.js'
 import type { InkAction, InkTarget } from '../../shared/contracts/ink-assistant.js'
 import type { Pictures, Gallery } from '../../api/lib/ink-assistant/pictures.js'
 import type { Plan, Tariff } from '../../api/lib/ink-assistant/allowance.js'
-import { emptyAccount, type Charge, type InkStore, type Journal, type RecordEntry } from '../../api/lib/ink-assistant/store.js'
+import { emptyAccount, type Charge, type ControlJournal, type InkStore, type HistoryReader, type Journal, type RecordEntry } from '../../api/lib/ink-assistant/store.js'
+import { taskPage, type LibraryPage } from '../../api/lib/ink-assistant/library.js'
 import { createInkService } from '../../api/lib/ink-assistant/service.js'
 import type { CreditDecision, Status, StudioBridge } from '../../api/lib/ink-assistant/workspace.js'
 import type { Draft, InkModel, ModelReceipt } from '../../api/lib/ink-assistant/model.js'
@@ -17,6 +18,16 @@ function json<T>(value: T): T {
 }
 const seed = () => ({ assets: new Map<string, Buffer[]>(), account: emptyAccount(), entries: new Map<string, RecordEntry>(), charges: [] as Charge[], issued: new Set<string>() })
 export class TestStore implements InkStore {
+  control<T>(owner: string, run: (tx: ControlJournal) => Promise<T>) {
+    return this.locked(owner, async tx => {
+      const notes = tx.account.notes
+      Reflect.deleteProperty(tx.account, 'notes')
+      try { return await run(tx) } finally { tx.account.notes = notes }
+    })
+  }
+  history<T>(owner: string, run: (tx: HistoryReader) => Promise<T>) {
+    return this.locked(owner, run)
+  }
   async inbox(owner: string) {
     const { epoch, inbox } = this.read(owner).account
     return { epoch, received: inbox?.received ?? 0, seen: inbox?.seen ?? 0 }
@@ -30,7 +41,7 @@ export class TestStore implements InkStore {
   }
   read(owner = 'a') { return structuredClone(this.rows.get(owner) ?? seed()) }
   async due(now: number, limit: number) {
-    return [...this.rows].filter(([, r]) => r.account.agreements.some(a => a.kind === 'remind' && a.due <= now))
+    return [...this.rows].filter(([, r]) => r.account.agreements.some(a => a.kind === 'remind' ? a.due <= now : a.follow && a.follow.next <= now))
       .slice(0, limit).map(([owner]) => owner)
   }
   async locked<T>(owner: string, run: (tx: Journal) => Promise<T>): Promise<T> {
@@ -43,11 +54,15 @@ export class TestStore implements InkStore {
       const result = await run({
         account: row.account, gallery: this.gallery,
         issued: async id => row.issued.has(id),
+        tracking: async id => [...row.entries.values()].some(e => e.phase !== 'done' &&
+          e.delivery?.mode === 'delegate' && !e.delivery.targetRunId && e.delivery.queueId === id),
         issue: async id => {
           if (row.issued.has(id)) throw Error('fixture-duplicate-attempt')
           row.issued.add(id)
         },
+        entries: async ids => structuredClone([...row.entries.values()].filter(e => ids.includes(e.turn.id) && !e.hidden)),
         entry: async id => structuredClone(row.entries.get(id) ?? null),
+        upload: async path => row.assets.get(path.split('/').at(-1)!)?.[0],
         attach: async (id, image, ref) => { row.assets.set(id, ref ? [image, ref] : [image]) },
         save: async entry => {
           if (entry.observation && !entry.hidden && row.entries.get(entry.turn.id)?.hidden) row.entries.delete(entry.turn.id)
@@ -58,6 +73,13 @@ export class TestStore implements InkStore {
           const count = before ? Math.max(0, all.findIndex(e => e.turn.id === before)) : all.length
           return structuredClone(all.slice(0, count).slice(-limit))
         },
+        recall: async ({ epoch, scope, floor, terms }) => structuredClone([...row.entries.values()].filter(e =>
+          !e.hidden && e.epoch === epoch && e.phase === 'done' && e.context && !e.accountContext && !e.noArchive &&
+          e.scope === scope && (e.memoryRevision ?? e.version) >= floor && terms.some(term =>
+            e.turn.message?.toLowerCase().includes(term) || e.turn.reply.text.toLowerCase().includes(term)))
+          .map(e => ({ e, score: terms.reduce((n, t) => n + (e.turn.message?.toLowerCase().includes(t)
+            ? 3 : e.turn.reply.text.toLowerCase().includes(t) ? 1 : 0), 0) }))
+          .sort((a, b) => a.score - b.score).slice(-10).map(({ e }) => e)),
         erase: async () => { row.assets.clear(); row.entries.clear() },
         charge: async item => {
           if (this.failures > 0) { this.failures--; throw Error('fixture-ledger') }
@@ -97,7 +119,10 @@ export function fixture() {
     now: origin, plan: 'plus' as Plan | null, allowed: true, limit: null as CreditDecision | null,
     tariff: { ...tariff } as Tariff | null, status: 'queued' as Status,
   }
+  const tasks = vi.fn<StudioBridge['tasks']>(async () => state.allowed ? [{ target, status: '等你确认' }] : [])
   const studio = {
+    accountAllowed: vi.fn<StudioBridge['accountAllowed']>(async () => true),
+    account: vi.fn<StudioBridge['account']>(async () => ({ facts: {} })),
     plan: vi.fn(async () => state.plan),
     access: vi.fn<StudioBridge['access']>(async () => null),
     readable: vi.fn<StudioBridge['readable']>(async owner => {
@@ -108,12 +133,27 @@ export function fixture() {
         chapters: new Map(ok ? [['chapter-2', { novelId: 'book', savedAt: origin }]] : []),
       }
     }),
+    booksNamed: vi.fn<StudioBridge['booksNamed']>(async (owner, title) =>
+      state.allowed && owner === 'a' && title === target.novelTitle ? [target.novelId] : []),
     lookup: vi.fn<StudioBridge['lookup']>(async () => state.allowed ? [target] : []),
     hasBook: vi.fn<StudioBridge['hasBook']>(async (owner, novelId) => owner === 'a' && state.allowed && novelId === 'book'),
+    newTarget: vi.fn<StudioBridge['newTarget']>(async (owner, novelId, title) =>
+      owner === 'a' && state.allowed && novelId === target.novelId ? { ...target, title, sessionId: randomUUID() } : null),
+    taskState: vi.fn<StudioBridge['taskState']>(async owner => owner === 'a' && state.allowed
+      ? { target, runId: 'live', state: state.status === 'done' ? 'done' : 'live' } : null),
+    liveRun: vi.fn<StudioBridge['liveRun']>(async owner => owner === 'a' && state.allowed && state.status === 'running' ? 'live' : null),
     target: vi.fn<StudioBridge['target']>(async (owner, novelId, id) =>
       owner === 'a' && state.allowed && novelId === target.novelId && id === target.sessionId ? target : null),
     chapter: vi.fn<StudioBridge['chapter']>(async () => state.allowed ? { title: '第二章', text: '旧灯塔已经停用十年了。圆窗却亮着一束灯光。' } : null),
-    tasks: vi.fn<StudioBridge['tasks']>(async () => state.allowed ? [{ target, status: '等你确认' }] : []),
+    tasks,
+    library: vi.fn<StudioBridge['library']>(async (owner, query) => {
+      const page: LibraryPage = { facts: {}, novelId: query.novelId, dependencies: [] }
+      if (query.tasks) {
+        const rows = await tasks(owner, query)
+        taskPage(page, query, rows.length, rows)
+      }
+      return page
+    }),
     excerpt: vi.fn<StudioBridge['excerpt']>(async () => ({ novelId: 'book', novelTitle: '雾港来信', chapterId: 'chapter-2', savedAt: origin, text: '《雾港来信》第一章，邮戳上是明天。' })),
     result: vi.fn<StudioBridge['result']>(async () => null),
     inspect: vi.fn<StudioBridge['inspect']>(async () => state.status),
@@ -137,7 +177,7 @@ export function fixture() {
   const boot = () => createInkService({ store, model, studio, pictures, policy, now: () => state.now })
   const service = boot()
   const act = (action: InkAction, epoch = 0, owner = 'a') => service.execute(owner, command(action, epoch))
-  const say = (text: string, novelId?: string) => act({ kind: 'chat', text, novelId })
+  const say = (text: string, novelId?: string) => act({ kind: 'chat', text, novelId, zone: 'Asia/Shanghai' })
   const adopt = (owner = 'a') => act({ kind: 'adopt', name: '小墨', look: 'ink' }, 0, owner)
   const view = (owner = 'a') => service.view(owner)
   return { store, state, studio, post, pictures, model, policy, service, act, say, adopt, view, boot }

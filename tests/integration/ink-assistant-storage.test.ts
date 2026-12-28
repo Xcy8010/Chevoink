@@ -118,23 +118,124 @@ it('binds adoption, unread receipts and reset to the verified browser account th
       const cursor = { epoch: 0, through: 1 }
       await post('/seen', cursor, second).expect(200)
       expect(await read('/inbox')).toEqual(first.inbox)
-      await post('/commands', command({ kind: 'chat', text: '叫我小夏' })).expect(200)
+      // The pinned model above is intentionally offline. A saved name must
+      // not create a counterfeit assistant reply or increment unread counts.
+      const greeting = command({ kind: 'chat', text: '叫我小夏' })
+      const status = '/status/' + greeting.id + '?epoch=0'
+      const click = { epoch: 0, request: greeting.id, attempt: greeting.id }
+      const unavailable = { text: '', delivery: 'not-sent', failure: 'unavailable' }
+      const stale = { text: '', delivery: 'not-sent', failure: 'stale' }
+      expect(await read(status)).toEqual({ text: '', absent: true })
+      const name = await post('/commands', greeting).expect(200)
+      expect(name.body.data).toEqual(unavailable)
+      const failed = await read('/')
+      expect(failed.turns[1]).toMatchObject({ id: greeting.id, message: '叫我小夏',
+        reply: { ...unavailable, retryAttempt: greeting.id } })
+      expect(await read(status)).toEqual(failed.turns[1].reply)
+      await client.post(path + '/retry').send(click).expect(401)
+      await post('/retry', { ...click, text: '替换原问题' }).expect(400)
+      expect((await post('/retry', click, second).expect(200)).body.data).toEqual(stale)
+      expect((await post('/retry', click).expect(200).expect('Cache-Control', 'private, no-store')).body.data).toEqual(unavailable)
+      expect(await read('/')).toMatchObject({ version: failed.version, turns: failed.turns })
       await post('/seen', cursor).expect(200)
-      expect(await read('/inbox')).toEqual({ epoch: 0, received: 3, seen: 1 })
+      expect(await read('/inbox')).toEqual({ epoch: 0, received: 2, seen: 1 })
       const populated = await read('/identity')
       const reset = command({ kind: 'reset', version: populated.version, confirm: '确认重置', agreements: 'cancel' })
       await post('/commands', { ...reset, action: { ...reset.action, confirm: '' } }).expect(400)
       expect((await read('/')).turns).toHaveLength(2)
       await post('/commands', reset).expect(200)
+      expect(await read(status)).toEqual(stale)
+      expect((await post('/retry', click).expect(200)).body.data).toEqual(stale)
       await post('/seen', cursor).expect(200)
       expect(await read('/')).toMatchObject({ inbox: { ...empty, epoch: 1 }, turns: [], profile: first.profile })
       expect(JSON.stringify(await read('/', second))).not.toMatch(/澄澄|小夏/)
+
+      // A dropped response is neither absent nor a refusal. Read the same
+      // journal through HTTP without letting the router dispatch a model.
+      const f = fixture(), store = postgresInkStore(local)
+      const assistant = createInkService({ ...f, store })
+      const lost = command({ kind: 'chat', text: '今天聊什么？' }, 1)
+      f.post.mockRejectedValueOnce(Error('lost response'))
+      await assistant.execute(owner, lost)
+      const hold = await store.locked(owner, async journal => journal.account.budget.hold)
+      expect(hold).toMatchObject({ request: lost.id, phase: 'unresolved' })
+      const unknown = { text: '', delivery: 'unanswered' }
+      expect(await read('/status/' + lost.id + '?epoch=1')).toEqual(unknown)
+      expect((await post('/retry', { epoch: 1, request: lost.id }).expect(200)).body.data).toEqual(unknown)
+      expect(await store.locked(owner, async journal => journal.account.budget.hold)).toEqual(hold)
+      expect(f.post).toHaveBeenCalledOnce()
+      expect(await tx.$queryRaw`SELECT request_id FROM ink_assistant_charges WHERE owner = ${owner}`).toEqual([])
     })
   } finally {
     ids.forEach(id => evictUserBanCache(id))
     await prisma.user.deleteMany({ where: { id: { in: ids } } })
   }
 })
+
+it('revalidates a failed document question and commits just one in-place reply and charge after restart', () =>
+  temporaryJournal(async (tx, local) => {
+    const f = fixture(), store = postgresInkStore(local)
+    const boot = () => createInkService({ ...f, store, now: () => f.state.now })
+    await boot().execute('a', command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+    const document = { name: '试读.txt', text: '灰雁掠过芦苇荡。' }
+    const msg = command({ kind: 'chat', novelId: 'book', text: '这段读起来怎么样？', document, surface: 'windows' })
+    f.model.prepare.mockResolvedValueOnce(null)
+    await boot().execute('a', msg)
+    const prompt = f.model.prepare.mock.calls[0][0].messages
+    expect(JSON.stringify(prompt)).toContain(document.text)
+    const before = await boot().view('a')
+    const row = before.turns.at(-1)!
+    expect(row).toMatchObject({ id: msg.id, reply: { delivery: 'not-sent', retryAttempt: msg.id } })
+    expect(JSON.stringify(before)).not.toContain(document.text)
+    const click = { epoch: 0, request: msg.id, attempt: msg.id }
+    f.state.allowed = false
+    expect((await boot().retry('a', click)).failure).toBe('stale')
+    expect(f.post).not.toHaveBeenCalled()
+    f.state.allowed = true
+    const reply = await boot().retry('a', click)
+    expect(reply.text).toContain('盐痕')
+    expect(f.model.prepare.mock.calls.at(-1)![0].messages).toEqual(prompt)
+    expect(await boot().retry('a', click)).toEqual(reply)
+    expect(await boot().execute('a', msg)).toEqual(reply)
+    expect(await boot().status('a', msg.id, 0)).toEqual(reply)
+    const after = await boot().view('a')
+    expect(after.turns.map(t => t.id)).toEqual(before.turns.map(t => t.id))
+    expect(after.turns.at(-1)).toMatchObject({ at: row.at, message: row.message, reply })
+    expect(after.inbox.received).toBe(before.inbox.received + 1)
+    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.studio.send).not.toHaveBeenCalled()
+    expect(await tx.$queryRaw`SELECT request_id = ${msg.id}::uuid AS original FROM ink_assistant_charges WHERE owner = 'a'`)
+      .toEqual([{ original: false }])
+    expect(await tx.$queryRaw`SELECT data ? 'chatRetry' AS retained FROM ink_assistant_turns WHERE owner = 'a' AND id = ${msg.id}::uuid`)
+      .toEqual([{ retained: false }])
+  }))
+
+it('reads only mailbox metadata when browsing and never provisions an account on view', () =>
+  temporaryJournal(async (tx, local) => {
+    const store = postgresInkStore(local)
+    const f = fixture()
+    const assistant = createInkService({ ...f, store, now: () => f.state.now })
+    expect((await assistant.view('b')).turns).toEqual([])
+    expect(await tx.$queryRaw`SELECT owner FROM ink_assistant_accounts WHERE owner='b'`).toEqual([])
+    await assistant.execute('a', command({ kind: 'adopt', name: 'Nova', look: 'ink' }))
+    await store.locked('a', async ({ account }) => {
+      account.notes = Array.from({ length: 2500 }, (_, i) => ({
+        id: randomUUID(), scope: { kind: 'personal' }, label: '偏好' + i, value: '先给结果。', updated: i,
+      }))
+      account.quietOnce = { start: f.state.now, end: f.state.now + 300000 }
+    })
+    const page = await assistant.view('a')
+    expect(page).toMatchObject({ profile: { name: 'Nova' }, quietOnce: { start: f.state.now } })
+    const projection = await store.history('a', async ({ account }) => account)
+    expect(projection).not.toHaveProperty('notes')
+    expect(projection).not.toHaveProperty('budget')
+    await store.control('a', async ({ account }) => {
+      expect(account).not.toHaveProperty('notes')
+      account.inbox = { received: 2, seen: 2 }
+    })
+    expect(await store.inbox('a')).toMatchObject({ received: 2, seen: 2 })
+    expect(await store.locked('a', async ({ account }) => account.notes.length)).toBe(2500)
+  }))
 
 it('publishes a delayed observation at the new cursor, preserving its id and access after a JSONB round trip', () =>
   temporaryJournal(async (_tx, local) => {
@@ -228,6 +329,8 @@ it('projects only the same author and work facts, including changes and loss of 
   temporaryJournal(async (tx, local) => {
     await tx.$executeRaw`CREATE TEMP TABLE agent_sessions (id text, user_id text, novel_id text, status text, spawned_from_run_id text)`
     await tx.$executeRaw`CREATE TEMP TABLE novels (id text, author_id text, status text)`
+    await tx.$executeRaw`CREATE TEMP TABLE volumes (id text, novel_id text, archived_at timestamp(3))`
+    await tx.$executeRaw`CREATE TEMP TABLE chapters (id text, author_id text, novel_id text, updated_at timestamp(3), archived_at timestamp(3), volume_id text)`
     await tx.$executeRaw`INSERT INTO novels VALUES ('book','a','draft'), ('other','a','draft')`
     await tx.$executeRaw`INSERT INTO agent_sessions VALUES ('thread','a','book','active',null),('second','a','book','active',null),
       ('third','a','other','active',null), ('child','a','book','active','root')`
@@ -244,6 +347,21 @@ it('projects only the same author and work facts, including changes and loss of 
     const result = await read('second')
     expect(result).toContain('外公的同事')
     expect(result).not.toMatch(/送信人|阿夏/)
+    await tx.$executeRaw`INSERT INTO volumes VALUES ('volume','book',null)`
+    await tx.$executeRaw`INSERT INTO chapters VALUES ('chapter-2','a','book',${new Date(origin)},null,'volume')`
+    const check = command({ kind: 'chat', text: '帮我看看第一章。', novelId: 'book' })
+    await assistant.execute('a', check)
+    await assistant.execute('a', command({ kind: 'chat', novelId: 'book', text: '记住这本书里，周五停航是伏笔。',
+      replyTo: { turnId: check.id, side: 'ink' } }))
+    expect(await read('second')).toContain('周五停航')
+    await tx.$executeRaw`UPDATE volumes SET archived_at = now()`
+    expect(await read('second')).not.toContain('周五停航')
+    await tx.$executeRaw`UPDATE volumes SET archived_at = null`
+    expect(await read('second')).toContain('周五停航')
+    await tx.$executeRaw`UPDATE chapters SET updated_at = updated_at + interval '1 second'`
+    const revised = await read('second')
+    expect(revised).not.toContain('周五停航')
+    expect(revised).toContain('外公的同事')
     expect(await read('child')).toBeNull()
     expect(await read('third', 'other')).toBeNull()
     expect(await read('thread', 'book', 'b')).toBeNull()
@@ -328,6 +446,9 @@ it('delivers only agreed events once per opted-in login and never clears chat un
 
 it('follows only unresolved handoffs on the original live run and never consumes an approval', () =>
   temporaryJournal(async (tx, local) => {
+    await tx.$executeRaw`CREATE TEMP TABLE agent_personalizations (
+      user_id text PRIMARY KEY, tool_rules jsonb NOT NULL DEFAULT '[]'
+    ) ON COMMIT DROP`
     await tx.$executeRaw`CREATE TEMP TABLE agent_execution_outbox (
       sequence bigserial, id text PRIMARY KEY, run_id text, task_root_id text, event_key text UNIQUE, type text, payload jsonb
     ) ON COMMIT DROP`
@@ -366,6 +487,9 @@ it('follows only unresolved handoffs on the original live run and never consumes
     run.status = 'completed'
     expect(await brief()).toBe('已完成')
     expect(await inspect()).toEqual('done')
+    await tx.$executeRaw`INSERT INTO agent_personalizations(user_id, tool_rules)
+      VALUES ('a', '[{"toolName":"task_context_list","permission":"deny"}]'::jsonb)`
+    expect(await studioBridge(port).tasks('a', { session: target.sessionId })).toEqual([])
     row.revision = 2
     row.payload = queuePayload(goal)
     expect(await inspect()).toEqual('changed')
@@ -428,4 +552,60 @@ it('uses encrypted per-login destinations, purges stale subscriptions and rechec
       expect(push).toHaveBeenCalledExactlyOnceWith(browser, { kind: 'agreed', turnId })
       expect(await notices.preference(device)).toMatchObject({ mode: 'off' })
     } finally { env.modelConfigEncryptionKey = saved }
+  }))
+
+it('uses the private journal to recover distant details across ordinary additions and to revalidate cached ranges', () =>
+  temporaryJournal(async (tx, local) => {
+    const f = fixture(), store = postgresInkStore(local)
+    const boot = () => createInkService({ ...f, store, now: () => f.state.now })
+    const service = boot()
+    const say = (text: string) => service.execute('a', command({ kind: 'chat', text }))
+    await service.execute('a', command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+    await say('我们把见面的暗号定成折纸山雀。')
+    const original = (await service.view('a')).turns.at(-1)!
+    const items = [{ id: original.id, stamp: original.stamp! }]
+    expect(await service.checkHistory('a', { epoch: 0, items })).toMatchObject({ changed: [], missing: [] })
+    expect(await service.checkHistory('b', { epoch: 0, items })).toMatchObject({ changed: [], missing: [original.id] })
+    expect(await service.checkHistory('a', { epoch: 0, items: [{ id: original.id, stamp: 'old' }] })).toMatchObject({
+      changed: [{ id: original.id, message: original.message, stamp: original.stamp }], missing: [],
+    })
+    await tx.$executeRaw`
+      INSERT INTO ink_assistant_turns (owner, id, data)
+      SELECT 'a', token, jsonb_build_object('phase','done','context',true,'version',1,'epoch',0,
+        'turn',jsonb_build_object('id',token,'at','2026-11-01T00:00:00Z','message','普通问题'||n||'，见面聊什么？',
+          'reply', jsonb_build_object('text','简短答复')))
+      FROM (SELECT n, md5(n::text)::uuid token FROM generate_series(1, 420) n) AS samples`
+    await say('以后叫我阿夏。')
+    const ranked = await store.locked('a', j => j.recall({ terms: ['见面', '暗号'], epoch: 0, floor: 0 }))
+    expect(ranked).toHaveLength(10)
+    expect(ranked.at(-1)?.turn.message).toContain('折纸山雀')
+    await say('你还记得我们上次定的暗号吗？')
+    const context = JSON.stringify(f.model.prepare.mock.calls.at(-1)?.[0].messages)
+    expect(context).toContain('折纸山雀')
+    expect(context).toContain('阿夏')
+    expect(context).not.toContain('普通问题200')
+    const latest = await boot().view('a')
+    expect(latest.turns).toHaveLength(50)
+    expect((await boot().view('a', latest.history?.before)).turns).toHaveLength(25)
+    await service.execute('a', command({ kind: 'reset', confirm: '确认重置', agreements: 'cancel', version: latest.version }))
+    expect(await service.checkHistory('a', { epoch: 0, items })).toMatchObject({ epoch: 1, missing: [original.id] })
+    expect(await store.locked('a', j => j.recall({ terms: ['暗号'], epoch: 0, floor: 0 }))).toEqual([])
+  }))
+
+it('settles an actual journal charge per inference while retaining one request and one reply', () =>
+  temporaryJournal(async (tx, local) => {
+    const f = fixture(), store = postgresInkStore(local)
+    const assistant = createInkService({ ...f, store, now: () => f.state.now })
+    await assistant.execute('a', command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+    const prior = (await assistant.view('a')).turns.length
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [{ type: 'function', id: 'read',
+      function: { name: 'ink_find', arguments: JSON.stringify({ area: 'sessions', book: target.novelTitle }) } }] })
+    const task = command({ kind: 'chat', text: '我记得有一封信，在哪儿写的来着？' })
+    const a = await assistant.execute('a', task)
+    expect(a.text).toContain('盐痕')
+    expect(await assistant.execute('a', task)).toEqual(a)
+    const [row] = await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM ink_assistant_charges WHERE owner='a'`
+    expect(row.n).toBe(2)
+    expect((await assistant.view('a')).turns).toHaveLength(prior + 1)
+    expect(f.post).toHaveBeenCalledTimes(2)
   }))

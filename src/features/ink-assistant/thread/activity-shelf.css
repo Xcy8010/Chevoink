@@ -16,6 +16,39 @@
 .event-list .event-row{align-items:flex-start;min-height:54px;padding:7px 10px;gap:12px;line-height:1.48;text-align:start;background:transparent;border-radius:12px;transition:background-color .15s}
 .event-row .rowcopy b,.event-caption{font-size:15px;font-weight:600}
 .event-row .rowcopy small{color:var(--muted);font-size:14px;margin-top:1px;text-overflow:clip;mask-image:linear-gradient(to right,#000 87%,transparent)}
+.event-item{padding:3px 0 6px}
+.event-item+.event-item{border-top:1px solid var(--line)}
+.event-item .rowcopy .event-request{color:var(--text);white-space:normal;overflow-wrap:anywhere;mask-image:none;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;margin-top:4px}
+.event-list time{display:block;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;line-height:1.6}
+.event-links{display:flex;align-items:center;flex-wrap:wrap;gap:1px 4px;margin-left:27px}
+.event-links button{font-size:13px;line-height:1.4;min-height:32px;border-radius:8px;padding:5px 8px;gap:4px}
+.event-links button:hover:enabled,.event-links button[aria-expanded=true]{background:var(--button)}
+.event-links svg{width:14px;height:14px}
+.event-links [aria-expanded=true] svg{transform:rotate(180deg)}
+.event-list button:disabled{color:var(--muted)}
+.event-item .event-path{margin:4px 0 4px 2px}
+.event-item .event-step:disabled{background:transparent}
+@media(pointer:coarse){.event-links button{min-height:44px}}
+.ink-memories,.memory-status{--secondary:color-mix(in srgb,var(--text) 70%,var(--bg));font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.memory-status{margin:8px 0;color:var(--secondary)}
+.ink-memory{padding:11px 0 14px}
+.ink-memory+.ink-memory{border-top:1px solid var(--line)}
+.tabpage .ink-memory h4{margin:0;color:var(--text);font-size:15px;font-weight:600}
+.memory-meta,.memory-controls{display:flex;align-items:center;flex-wrap:wrap;gap:3px 10px}
+.memory-meta{font-size:12px;color:var(--secondary);margin-top:2px}
+.memory-meta time{white-space:nowrap}
+.memory-meta button,.memory-status button{font-size:13px;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--stroke);color:var(--text)}
+.memory-meta button{min-height:28px}
+.memory-status button{margin-left:8px}
+.ink-memory p{margin:8px 0;white-space:pre-wrap;user-select:text}
+.ink-memory small{display:block;font-size:13px;color:var(--secondary);margin-bottom:5px}
+.ink-memory textarea{width:100%;resize:vertical;display:block;min-height:86px;padding:8px 10px;border:1px solid var(--stroke);background:var(--reply);border-radius:10px;margin:9px 0}
+.ink-memory textarea:focus-visible{border-color:var(--accent)}
+.memory-controls{gap:5px;justify-content:flex-end}
+.memory-controls button{min-height:32px;padding:5px 10px;font-size:13px;border-radius:9px;background:var(--button)}
+.memory-controls button:hover:enabled,.memory-controls .memory-confirm{background:var(--stroke)}
+.memory-controls button:disabled,.memory-status button:disabled{opacity:.55}
+@media(pointer:coarse){.memory-controls button,.memory-meta button{min-height:40px}}
 .event-mark{position:relative;width:13px;height:13px;flex:0 0 13px;border:1.25px solid color-mix(in srgb,var(--sub) 55%,transparent);border-radius:50%;margin-top:4px;display:grid;place-items:center}
 .event-mark svg{display:block;width:100%;height:100%}
 .event-mark.done,.event-mark.cancelled{border:0;color:var(--bg);background:color-mix(in srgb,var(--sub) 51%,transparent)}

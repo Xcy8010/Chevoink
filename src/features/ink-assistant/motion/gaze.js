@@ -112,28 +112,37 @@ function draw(now){
  const profile=active.profile()
  if((!enabled&&!aim?.care)||reduce.matches||!v||!host.isConnected||(!animated[type]&&!aim?.care)||!active.allowed()||document.hidden){stop();return}
  const item=loadRenderer(profile)
- if(!item.rig||item.error||v.readyState<2){
+ const paintedTurn=profile.driver==='fish'&&type==='idle'
+ // A loop briefly drops the video's readyState. An existing atlas can
+ // keep tracking through that seek. Entry, handoff and pats need video.
+ const atlasOnly=paintedTurn&&active.surface&&aim?.gain
+ if(!item.rig||item.error||(v.readyState<2&&!atlasOnly)){
     if(item.error)stop()
     else if(item.rig)request()
     return
  }
  if(active.surface&&active.surface!==item.canvas){stop();request();return}
  if(!active.surface&&!aim){stop();return}
- const dt=last?Math.min(.05,(now-last)/1000):.012
+ const dt=last?Math.min(.05,Math.max(0,(now-last)/1000)):.012
  last=now
  const g=vector,x=aim?.x||0,y=aim?.y||0
  g.care=aim?.care||null
  const gain=(aim?.gain||0)*(animated[type]||0)
- // Eyes lead. The neck catches up; on leaving the outer falloff it settles more slowly.
- const eye=1-Math.exp(-dt/(aim ? .105 : .148)),head=1-Math.exp(-dt/(aim ? .154 : .189))
- g.eyeX=mix(g.eyeX,x*gain,eye);g.eyeY=mix(g.eyeY,y*gain,eye)
- const slew=(a,b)=>a+Math.min(dt*3.6,Math.max(-dt*3.6,(b-a)*head))
- g.headX=slew(g.headX,g.eyeX);g.headY=slew(g.headY,g.eyeY)
- g.attention=mix(g.attention,gain,head)
- g.rub=mix(g.rub||0,g.care?g.care.x:0,1-Math.exp(-dt/.107))
- if(!aim&&Math.max(g.attention,Math.abs(g.headX),Math.abs(g.headY))<.009){stop();return}
+ if(paintedTurn){
+   // The painted poses already contain the eyes and neck. Give the turn
+   // controller this frame's target, without smoothing it two more times.
+   g.headX=x*gain;g.headY=y*gain;g.attention=gain
+ }else{
+   const eye=1-Math.exp(-dt/(aim ? .105 : .148)),head=1-Math.exp(-dt/(aim ? .154 : .189))
+   g.eyeX=mix(g.eyeX,x*gain,eye);g.eyeY=mix(g.eyeY,y*gain,eye)
+   const slew=(a,b)=>a+Math.min(dt*3.6,Math.max(-dt*3.6,(b-a)*head))
+   g.headX=slew(g.headX,g.eyeX);g.headY=slew(g.headY,g.eyeY)
+   g.attention=mix(g.attention,gain,head)
+   g.rub=mix(g.rub||0,g.care?g.care.x:0,1-Math.exp(-dt/.107))
+   if(!aim&&Math.max(g.attention,Math.abs(g.headX),Math.abs(g.headY))<.009){stop();return}
+ }
  try{
-   item.rig.render(type,v.currentTime,g,v)
+   if(item.rig.render(type,v.currentTime,g,v,dt)===false){stop();return}
    if(active.surface!==item.canvas){
      active.surface=item.canvas
      host.append(item.canvas)

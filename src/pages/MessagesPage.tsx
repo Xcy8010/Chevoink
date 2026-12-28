@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReportAction from '@/features/governance/ReportAction'
 import { UserRoundPlus } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { AnnouncementInboxControl } from '@/features/site-content/AnnouncementBell'
+import { useMessageTarget } from '@/features/ink-assistant/ink-message-target'
 
 import { ApiClientError } from '@/app/api-client'
 import { useDevice } from '@/components/layout/device-context'
@@ -51,7 +53,15 @@ export default function MessagesPage() {
   const queryClient = useQueryClient()
   const toast = useToast()
   const { key: locationKey } = useLocation()
+  const navigate = useNavigate()
+  const activeLocation = useRef(locationKey)
+  activeLocation.current = locationKey
   const [searchParams, setSearchParams] = useSearchParams()
+  // Looking up a private message from Ink never acknowledges the thread.
+  // Selecting a conversation in the list intentionally leaves preview mode.
+  const inkPreview = searchParams.get('preview') === 'ink'
+  const inbox = searchParams.get('inbox')
+  const notice = inbox === 'personal' || inbox === 'announcement' ? inbox : undefined
   // 选中会话直接从 URL 派生，URL 是唯一数据源：
   // 之前用本地 state + effect 与路由参数双向同步，但 react-router v7 的 setSearchParams
   // 走 startTransition 延迟提交，本地 state 先行提交会产生「列表↔聊天」来回翻转的中间帧，
@@ -169,7 +179,7 @@ export default function MessagesPage() {
   // 直接信任路由参数：新建会话可能还不在缓存列表里（staleTime 内不会重拉），
   // 聊天区已有 messagesQuery.data.conversation 兑底，选中不依赖列表包含该会话；
   // 平板/桌面分栏无参数时兜底选中第一条会话，手机端无参数即回到列表
-  const selectedConversationId = pendingFriend
+  const selectedConversationId = pendingFriend || notice || (inkPreview && !routeConversationId)
     ? ''
     : routeConversationId || (isSplitLayout ? (allConversations[0]?.id ?? '') : '')
 
@@ -194,7 +204,7 @@ export default function MessagesPage() {
     ? (olderMessagesByConversation[selectedConversationId]?.hasMore ?? messagesQuery.data?.pagination?.hasMore ?? false)
     : false
 
-  const loadEarlierMessages = () => {
+  const loadEarlierMessages = (locating = false) => {
     const conversationId = selectedConversationId
     if (!conversationId || !hasMoreMessages) return
     if (olderMessagesLoadingRef.current) return
@@ -204,6 +214,7 @@ export default function MessagesPage() {
     const nextPage = (state?.page ?? 1) + 1
     listMessages(conversationId, 20, nextPage)
       .then((data) => {
+        if (locating && activeLocation.current !== locationKey) return
         // 加载前记录内容高度，渲染后按高度差恢复滚动位置，视口停留在原消息上
         const element = messageScrollRef.current
         const previousScrollHeight = element?.scrollHeight ?? 0
@@ -219,7 +230,9 @@ export default function MessagesPage() {
             },
           }
         })
+        if (locating) return
         requestAnimationFrame(() => {
+          if (activeLocation.current !== locationKey) return
           const node = messageScrollRef.current
           if (node && previousScrollHeight > 0) {
             skipScrollToBottomRef.current = true
@@ -228,6 +241,7 @@ export default function MessagesPage() {
         })
       })
       .catch(() => {
+        if (locating && activeLocation.current === locationKey) target.fail()
         // 历史消息加载失败不打断聊天，下次触顶重试
       })
       .finally(() => {
@@ -240,7 +254,7 @@ export default function MessagesPage() {
   // 依赖最新消息 id，停留在聊天中收到新消息时也持续上报已读，对方的「已读」状态才能半实时刷新
   const latestMessageId = messagesQuery.data?.items?.at(-1)?.id ?? ''
   useEffect(() => {
-    if (!selectedConversationId) return
+    if (inkPreview || !selectedConversationId) return
 
     void markConversationRead(selectedConversationId)
       .then(() => {
@@ -263,7 +277,7 @@ export default function MessagesPage() {
       .catch(() => {
         // 已读标记失败不阻断聊天，下次轮询会重新对齐
       })
-  }, [queryClient, selectedConversationId, latestMessageId])
+  }, [inkPreview, queryClient, selectedConversationId, latestMessageId])
 
   const removePending = (conversationId: string, tempId: string) => {
     setPendingByConversation((current) => ({
@@ -342,6 +356,12 @@ export default function MessagesPage() {
     return [...older.filter((item) => !firstPageIds.has(item.id)), ...firstPage]
   }, [messagesQuery.data, olderMessagesByConversation, selectedConversationId])
   const activePending = selectedConversationId ? (pendingByConversation[selectedConversationId] ?? []) : []
+  const target = useMessageTarget({
+    entry: locationKey, id: routeConversationId && selectedConversationId ? searchParams.get('messageId') ?? undefined : undefined,
+    ready: Boolean(messagesQuery.data && selectedConversation && !messagesQuery.isError),
+    host: messageScrollRef, page: olderMessagesByConversation[selectedConversationId]?.page ?? 1, count: activeMessages.length,
+    loading: loadingOlderMessages, more: hasMoreMessages, next: () => loadEarlierMessages(true),
+  })
   const activeDraft = selectedConversation ? (draftByConversationId[selectedConversation.id] ?? '') : ''
   const currentUserId = meQuery.data?.user?.id ?? ''
   // 对方最近读到会话的时间：从消息接口返回的会话成员里取（用于「已读」状态）
@@ -369,6 +389,7 @@ export default function MessagesPage() {
 
   // 新消息到达后滚动到底部（加载更早消息触发的长度变化除外，保持视口停留在原消息上）
   useEffect(() => {
+    if (target.searching) { skipScrollToBottomRef.current = true; return }
     if (skipScrollToBottomRef.current) {
       skipScrollToBottomRef.current = false
       return
@@ -377,11 +398,11 @@ export default function MessagesPage() {
     if (element) {
       element.scrollTop = element.scrollHeight
     }
-  }, [selectedConversationId, activeMessages.length, activePending.length])
+  }, [selectedConversationId, activeMessages.length, activePending.length, target.searching])
 
   // 消息区滚动接近顶部时自动加载更早的历史消息
   const handleMessageScroll = (event: React.UIEvent<HTMLDivElement>) => {
-    if (!hasMoreMessages || loadingOlderMessages) return
+    if (!hasMoreMessages || loadingOlderMessages || target.searching) return
     if (event.currentTarget.scrollTop <= 80) loadEarlierMessages()
   }
 
@@ -469,7 +490,7 @@ export default function MessagesPage() {
   const handleBackToList = () => {
     friendOpenRequest.current = null
     setFriendOpen(null)
-    if (routeConversationId) setSearchParams({})
+    if (routeConversationId) setSearchParams(inkPreview ? { preview: 'ink' } : {})
   }
 
   // 回关对方：成功后刷新会话/消息/粉丝数据，横幅与陌生限额随之解除
@@ -555,6 +576,10 @@ export default function MessagesPage() {
   return (
     // 单一分栏面：桌面/平板用一张卡片包住两栏中间分隔线，手机端全出血去掉卡片壳；壳层已改 overflow-hidden 固定布局，直接 flex-1 铺满剩余高度，不再估算 dvh 减值
     <div className={messagePanelClass}>
+      {notice && <AnnouncementInboxControl key={locationKey} placement="site" destination={{
+        source: notice, preview: inkPreview, id: searchParams.get('notificationId') ?? undefined,
+        close: () => window.history.state?.idx > 0 ? navigate(-1) : navigate('/', { replace: true }),
+      }}>{() => null}</AnnouncementInboxControl>}
       {shouldShowListPane ? (
         <aside className={conversationListPaneClass}>
           <ConversationList
@@ -655,13 +680,14 @@ export default function MessagesPage() {
                 messagesError
               ) : (
                 <div ref={messageScrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto" onScroll={handleMessageScroll}>
+                  {target.error && <p role="status" className="px-4 py-2 text-sm text-[var(--text-secondary)]">{target.error}</p>}
                   {messagesQuery.isRefetchError ? <AppStateRefreshNotice retry={messagesQuery.refetch} busy={messagesQuery.isFetching} /> : null}
                   {/* 历史消息分页：触顶自动加载，也保留手动按钮兑底 */}
                   {hasMoreMessages ? (
                     <div className="flex justify-center pt-3">
                       <button
                         type="button"
-                        onClick={loadEarlierMessages}
+                        onClick={() => loadEarlierMessages()}
                         disabled={loadingOlderMessages}
                         className="press-feedback rounded-[var(--radius-pill)] bg-[var(--surface-muted)] px-3 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-60"
                       >

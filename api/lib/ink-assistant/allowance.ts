@@ -25,6 +25,8 @@ export function cost(card: Tariff, receipt: Metering): number {
 
 type Debit = { value: number; until: number }
 export type Hold = {
+  // Continuations share the visible turn, never a provider request or a receipt.
+  turnId?: string
   request: string; epoch: number; version: number; started: number; plan: Plan; pool: 'paid' | 'free' | 'proactive'
   ceiling: number; cap: number; tariff: Tariff; minimum?: number
   disputed?: { receipt: string; usage: Metering; receivedAt: number }
@@ -32,51 +34,134 @@ export type Hold = {
   dispatchedAt?: number
   gateway?: { id: string; checks: number; next?: number }
 }
+export type ReceiptSlot = {
+  proof?: { continuing?: boolean; request: string; receipt: string; usage: Metering; receivedAt: number; refundedQuota?: number }
+}
 export type Budget = {
   paid: Debit[]; trialUsed: number; proactive: Debit[]; hold?: Hold
+  // Existing accounts keep the primary slot. Each overlapping command
+  // owns its own proof and reserved ceiling, even across an API restart.
+  parallel?: (Hold & ReceiptSlot)[]
+  unresolved?: (Hold & ReceiptSlot)[]
 }
+export type Funding = ReceiptSlot & { budget: Budget }
+
+// A missing result reserves only that request's ceiling, never the whole
+// conversation. No text or attachment is stored with these reservations.
+export function deferUnknown({ budget, proof }: Funding) {
+  if (budget.hold?.phase === 'unresolved' && !proof) {
+    const earlier = budget.unresolved ??= []
+    earlier.push(budget.hold)
+    delete budget.hold
+  }
+  if (!budget.parallel) return
+  budget.parallel = budget.parallel.filter(hold => {
+    if (hold.phase !== 'unresolved' || hold.proof) return true
+    const earlier = budget.unresolved ??= []
+    earlier.push(hold)
+    return false
+  })
+  if (!budget.parallel.length) delete budget.parallel
+}
+
+export function hasActiveRequest(budget: Budget) {
+  return !!(budget.hold && budget.hold.phase !== 'unresolved' ||
+    budget.parallel?.some(hold => hold.phase !== 'unresolved'))
+}
+
+export function reservations(fund: Funding) {
+  const { budget } = fund
+  const all: Array<{ budget: Budget; hold: Hold; slot: ReceiptSlot }> =
+    [...(budget.unresolved ?? []), ...(budget.parallel ?? [])].map(hold => ({ budget, hold, slot: hold }))
+  if (budget.hold) all.push({ budget, hold: budget.hold, slot: fund })
+  return all
+}
+
+export function release(budget: Budget, request: string) {
+  if (budget.hold?.request === request) delete budget.hold
+  else for (const key of ['unresolved', 'parallel'] as const) {
+    if (!budget[key]) continue
+    budget[key] = budget[key].filter(hold => hold.request !== request)
+    if (!budget[key].length) delete budget[key]
+  }
+}
+
 export const emptyBudget = (): Budget => ({ paid: [], trialUsed: 0, proactive: [] })
 export function allowance(budget: Budget, plan: Plan, policy: Policy, now: number, proactive = false, minimum = 1) {
   const pool = proactive ? 'proactive' : plan === 'free' ? 'free' : 'paid'
-  const cap = proactive ? policy.proactive : plan === 'free' ? policy.trial : paidCaps[plan]
+  // Free can receive existing results and reminders, but never funds a
+  // background inference. Its one-time trial is exclusively for conversation.
+  const cap = proactive ? (plan === 'free' ? 0 : policy.proactive) : plan === 'free' ? policy.trial : paidCaps[plan]
   if (!Number.isSafeInteger(cap) || cap < 0) throw Error('Missing assistant allowance')
-  const entries = pool === 'free' ? [] : budget[pool].filter(d => d.until > now).sort((a, b) => a.until - b.until)
+  const entries = pool === 'free' ? [] : budget[pool].filter(d => d.until > now)
   const used = pool === 'free' ? budget.trialUsed : entries.reduce((sum, d) => sum + d.value, 0)
-  let remaining = cap - used
+  // Evidence outlives the spend window. A trial never rolls over, while
+  // a paid or platform request belongs to the day it was dispatched.
+  let free = cap - used
+  for (const { hold } of reservations({ budget })) {
+    if (hold.pool !== pool) continue
+    const until = (hold.dispatchedAt ?? hold.started) + day
+    if (pool !== 'free' && until <= now) continue
+    free -= hold.ceiling
+    if (pool !== 'free') entries.push({ value: hold.ceiling, until })
+  }
+  entries.sort((a, b) => a.until - b.until)
+  let remaining = free
   let next: number | undefined
   for (const entry of entries) {
     remaining += entry.value
     if (remaining >= minimum) { next = entry.until; break }
   }
-  return { pool, cap, free: cap - used >= minimum ? cap - used : 0, next } as const
+  const awaitingReceipt = free < minimum && cap - used >= minimum
+  return { pool, cap, free: free >= minimum ? free : 0, next, awaitingReceipt } as const
 }
 
 // Serialized by the account row lock. An unknown outcome keeps its hold
 // across midnight, upgrades and a chat reset until a trusted receipt arrives.
 export function reserve(budget: Budget, hold: Hold, policy: Policy) {
   const available = allowance(budget, hold.plan, policy, hold.started, hold.pool === 'proactive')
-  if (budget.hold || hold.cap !== available.cap || hold.pool !== available.pool
+  if (reservations({ budget }).some(item => item.hold.request === hold.request) || hold.cap !== available.cap || hold.pool !== available.pool
     || !Number.isSafeInteger(hold.ceiling) || hold.ceiling <= 0 || hold.ceiling > available.free) return false
-  budget.hold = { ...structuredClone(hold), phase: 'prepared' }
+  const prepared: Hold = { ...structuredClone(hold), phase: 'prepared' }
+  if (!budget.hold) budget.hold = prepared
+  else {
+    const parallel = budget.parallel ??= []
+    parallel.push(prepared)
+  }
   return true
 }
 
 export function settle(budget: Budget, request: string, metered: Metering, now: number) {
-  const hold = budget.hold
-  if (!hold || hold.request !== request) throw Error('Unmatched assistant receipt')
+  const hold = reservations({ budget }).find(item => item.hold.request === request)?.hold
+  if (!hold) throw Error('Unmatched assistant receipt')
   const price = cost(hold.tariff, metered)
   if (price > hold.ceiling) throw Error('Assistant receipt outside reservation')
   if (hold.pool === 'free') budget.trialUsed += price
   else {
-    const previous = budget[hold.pool].filter(entry => entry.until > now)
-    const spent = previous.reduce((sum, d) => sum + d.value, price)
-    // When the last debit exhausts this tier, lock the previous debits as
-    // one until 24 h after exhaustion. A larger plan still gets its delta.
-    budget[hold.pool] = hold.cap - spent < (hold.minimum ?? 1)
-      ? [{ value: spent, until: now + day }]
-      : [...previous, { value: price, until: now + day }]
+    // A late receipt settles in its original window. Only debits alive
+    // when this request was made belong to a possible exhaustion lock.
+    // In particular, later spend at an upgraded tier retains its own date.
+    const at = hold.phase === 'unresolved' ? hold.dispatchedAt ?? hold.started : now
+    const until = at + day
+    const entries = budget[hold.pool]
+    // Expired debits need not count against current capacity, but may still
+    // be evidence for an earlier dispatch whose receipt is in transit.
+    let retainAfter = now
+    // A receipt can also arrive while the next request is still in its
+    // original slot, before a subsequent chat moves it to unresolved.
+    for (const { hold: pending } of reservations({ budget })) {
+      if (pending.pool !== hold.pool || pending.request === request) continue
+      const start = pending.dispatchedAt ?? pending.started
+      if (start + day > now) retainAfter = Math.min(retainAfter, start)
+    }
+    const prior = entries.filter(d => d.until > at && d.until <= until)
+    const spent = prior.reduce((sum, d) => sum + d.value, price)
+    if (until <= now) budget[hold.pool] = entries.filter(d => d.until > retainAfter)
+    else if (hold.cap - spent < (hold.minimum ?? 1)) {
+      budget[hold.pool] = [...entries.filter(d => d.until > until || d.until > retainAfter && d.until <= at), { value: spent, until }]
+    } else budget[hold.pool] = [...entries.filter(d => d.until > retainAfter), { value: price, until }]
   }
-  delete budget.hold
+  release(budget, request)
   return { price, hold }
 }
 

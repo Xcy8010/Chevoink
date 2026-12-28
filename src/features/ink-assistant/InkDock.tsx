@@ -1,9 +1,9 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { EyeOff, Settings, Sparkles } from 'lucide-react'
 import { useInk } from './ink-context'
 import { InkShadow } from './InkShadow'
-import { player, type Actor } from './motion/player.js'
+import { maxPetSize, portraitJourney } from './motion/portrait-journey'
 import { trip } from './motion/trip.js'
 import { touchPet } from './motion/touch.js'
 import { behavior } from './motion/behavior.js'
@@ -19,18 +19,17 @@ function Companion() {
   latest.current = state
   const ref = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  const actor = useRef<Actor | null>(null)
   const [menu, setMenu] = useState<{ left: number; top: number }>()
   const moving = useRef(false)
   const perform = useRef<() => void>()
   const reposition = useRef<() => void>()
   const [x, y] = state.pet.point ?? []
-  const fish = profile?.look === 'fish'
+  const { portrait } = state
 
   useLayoutEffect(() => {
     const host = ref.current!
-    const paint = host.querySelector<HTMLElement>('.paint')!
-    const size = () => Math.round(Math.min(154, innerWidth * .38, innerHeight * .34))
+    const journey = portraitJourney(portrait)
+    const size = () => Math.round(Math.min(maxPetSize, innerWidth * .38, innerHeight * .34))
     const reduce = matchMedia('(prefers-reduced-motion: reduce)')
     let point = latest.current.pet.point
     function position() {
@@ -50,9 +49,12 @@ function Companion() {
       latest.current.setPet({ point })
     }
     const blocked = () => moving.current || !!menuRef.current || !!document.querySelector('dialog[open], [aria-modal="true"]')
-    const travel = trip(host, paint, () => ({ x: host.offsetLeft, min: 0, max: innerWidth - size(), distance: size() * .95 }),
+    position()
+    const travel = trip(host, journey.paint, () => ({ x: host.offsetLeft, min: 0, max: innerWidth - size(), distance: size() * .95 }),
       commit, () => moving.current)
-    const art = actor.current = player(paint, undefined, travel.step, fish ? 3 : 0)
+    const depart = journey.visit({ page: 'pet', target: host, step: travel.step })
+    const art = journey.actor
+    if (art.action === 'think' || art.action === 'write') art.base('idle')
     const mind = behavior(art, {
       quiet: () => latest.current.pet.quiet || reduce.matches, blocked, chat: () => false,
       canWalk: () => innerWidth > 910 && !document.activeElement?.matches('textarea,[contenteditable="true"]'),
@@ -74,24 +76,16 @@ function Companion() {
       point = latest.current.pet.point
       resize()
     }
-    const update = () => art.pause(document.hidden || reduce.matches)
-    position()
-    update()
-    document.addEventListener('visibilitychange', update)
-    reduce.addEventListener('change', update)
     window.addEventListener('resize', resize)
     return () => {
       window.removeEventListener('resize', resize)
-      reduce.removeEventListener('change', update)
-      document.removeEventListener('visibilitychange', update)
+      depart()
       release()
       mind.dispose()
-      art.dispose()
-      actor.current = null
     }
-  }, [fish])
+  }, [portrait])
   useLayoutEffect(() => { reposition.current?.() }, [x, y, state.novelId])
-  useLayoutEffect(() => { actor.current?.calm(state.pet.quiet) }, [state.pet.quiet, fish])
+  useLayoutEffect(() => { portrait.current?.actor.calm(state.pet.quiet) }, [state.pet.quiet, portrait])
   useLayoutEffect(() => {
     if (!menu) return
     menuRef.current?.querySelector('button')?.focus()
@@ -111,7 +105,7 @@ function Companion() {
         if (moving.current) return
         const r = e.currentTarget.getBoundingClientRect()
         setMenu({ left: Math.max(6, Math.min(innerWidth - 174, e.clientX || r.left)), top: Math.max(6, Math.min(innerHeight - 142, e.clientY || r.top)) })
-      }}><span className="paint"/></button>
+      }}/>
     {menu && <div id="short" ref={menuRef} role="menu" aria-label="伙伴快捷菜单" className="shortcut" style={menu}
       onKeyDown={e => {
         if (e.key === 'Escape') { setMenu(undefined); ref.current?.focus() }
@@ -133,7 +127,11 @@ function Companion() {
 
 export default function InkDock({ showPet }: { showPet: boolean }) {
   const ink = useInk()!
-  if (ink.mini) return <Suspense fallback={null}><Chat/></Suspense>
-  if (!showPet || !ink.identity?.profile) return null
-  return <InkShadow id="ink-companion" css={workspace + poses}><Companion/></InkShadow>
+  const [shown, setShown] = useState(false)
+  useLayoutEffect(() => { if (ink.mini) setShown(true) }, [ink.mini])
+  const closed = useCallback(() => setShown(false), [])
+  return <>
+    {(ink.mini || shown) && <Suspense fallback={null}><Chat closing={ink.mini ? undefined : closed}/></Suspense>}
+    {!ink.mini && showPet && ink.identity?.profile && <InkShadow id="ink-companion" css={workspace + poses}><Companion/></InkShadow>}
+  </>
 }

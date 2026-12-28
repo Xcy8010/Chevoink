@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { describe, expect, it, vi } from 'vitest'
-import { readChapter, readingRequest, taskBrief } from '../../api/lib/ink-assistant/reading.js'
-import { address, command, fixture, origin, target } from './ink-assistant.fixture.js'
+import { readChapter, readingRequest } from '../../api/lib/ink-assistant/reading.js'
+import { address, command, fixture, origin, receipt } from './ink-assistant.fixture.js'
 
 const query = (s: string, book?: string) => readingRequest(s, book, 'Asia/Shanghai', origin)
 const selection = { index: 2, zone: 'Asia/Shanghai', start: false }
@@ -21,7 +21,7 @@ describe('scoped reading and task progress', () => {
     const findMany = vi.fn(async () => [{ id: 'chapter-2' }])
     const findFirst = vi.fn(async () => ({ id: 'chapter-2', title: '灯塔下的信', novelId: 'book', updatedAt: new Date(origin),
       volume: { novelId: 'book', orderIndex: 1 }, novel: { title: '雾港来信' } }))
-    const db = { chapter: { findFirst, findMany } } as unknown as Prisma.TransactionClient
+    const db = { $queryRaw: vi.fn(async () => []), chapter: { findFirst, findMany } } as unknown as Prisma.TransactionClient
     f.studio.excerpt.mockImplementation((owner, novel, focus) => readChapter(db, owner, novel, focus))
     for (const text of ['请看第一章，只看标题', '看看第一章的标题', '第一章的章名是什么？']) {
       const answer = await f.say(text, 'book')
@@ -47,7 +47,7 @@ describe('scoped reading and task progress', () => {
     const findFirst = vi.fn(async () => ({ id: 'c', novelId: 'b', updatedAt: new Date(origin), title: '第二章',
       orderInVolume: 2, volume: { orderIndex: 1, novelId: 'b' }, content: '开头' + '甲'.repeat(2400) + '末尾', novel: { title: '书' } }))
     const byNumber = vi.fn(async () => [{ id: 'c' }])
-    const port = { novel: { findMany }, chapter: { findFirst, findMany: byNumber } } as unknown as Prisma.TransactionClient
+    const port = { $queryRaw: vi.fn(async () => []), novel: { findMany }, chapter: { findFirst, findMany: byNumber } } as unknown as Prisma.TransactionClient
     const read = await readChapter(port, 'a', undefined, { ...selection, title: '书', start: true })
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { authorId: 'a', title: '书', status: { not: 'archived' } }, take: 2 }))
     expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({
@@ -167,19 +167,21 @@ describe('scoped reading and task progress', () => {
   it('reads status only, excludes tool telemetry, and revokes the link with its session', async () => {
     const f = fixture()
     await f.adopt()
+    f.post.mockResolvedValueOnce(receipt('还差你确认这一步。'))
     const observed = await f.service.execute('a', command({ kind: 'chat', text: '这个任务做到哪儿了？', ...address }))
-    expect(observed.text).toContain('等你确认')
+    expect(observed.text).toBe('还差你确认这一步。')
     expect(observed.component).toEqual({ kind: 'session', ...address })
-    expect(f.studio.tasks).toHaveBeenCalledWith('a', { session: address.sessionId, novelId: 'book' })
-    expect((await f.say('创作会话「灯塔下的信」完成了吗？')).text).toContain('等你确认')
+    expect(f.studio.tasks).toHaveBeenCalledWith('a', expect.objectContaining({ session: address.sessionId, novelId: 'book' }))
+    expect(f.model.prepare.mock.calls[0][0].messages[1].content).toContain('等你确认')
+    await f.say('创作会话「灯塔下的信」完成了吗？')
+    expect(f.model.prepare.mock.calls[1][0].messages[1].content).toContain('灯塔下的信')
     expect((await f.say('当前会话进度')).text).toContain('会话名')
     f.studio.tasks.mockResolvedValueOnce([])
-    expect((await f.say('最近的创作任务有哪些？')).text).toContain('没找到')
+    await f.say('最近的创作任务有哪些？')
+    expect(f.model.prepare.mock.calls[2][0].messages[1].content).toContain('"总数":0')
     f.state.allowed = false
     expect(JSON.stringify(await f.view())).not.toContain('灯塔下的信')
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledTimes(3)
     expect(f.studio.send).not.toHaveBeenCalled()
-    expect(taskBrief([{ target: { ...target, title: '[x](https://a.test)' }, status: '已暂停' },
-      { target, status: '已完成' }])).toEqual({ text: '《雾港来信》的「\\[x\\](https://a.test)」已暂停。\n\n《雾港来信》的「灯塔下的信」已完成。' })
   })
 })

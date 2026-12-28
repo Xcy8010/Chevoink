@@ -762,7 +762,7 @@ export function toConversation(record: ConversationRecord, viewerUserId: string)
 
 
 /** 给直聊会话回填与对方的关注关系标记；未互关的会话在前端归入「陌生消息」 */
-export async function attachDirectFollowRelations(conversations: Conversation[], viewerUserId: string): Promise<Conversation[]> {
+export async function attachDirectFollowRelations(conversations: Conversation[], viewerUserId: string, db: Prisma.TransactionClient = prisma): Promise<Conversation[]> {
   const counterpartIds = conversations
     .filter((item) => item.type === 'direct' && item.counterpart && item.counterpart.id !== viewerUserId)
     .map((item) => String(item.counterpart!.id))
@@ -772,11 +772,11 @@ export async function attachDirectFollowRelations(conversations: Conversation[],
   }
 
   const [followingRecords, followerRecords] = await Promise.all([
-    prisma.userFollow.findMany({
+    db.userFollow.findMany({
       where: { followerId: viewerUserId, followingId: { in: counterpartIds } },
       select: { followingId: true },
     }),
-    prisma.userFollow.findMany({
+    db.userFollow.findMany({
       where: { followerId: { in: counterpartIds }, followingId: viewerUserId },
       select: { followerId: true },
     }),
@@ -1011,8 +1011,8 @@ export async function buildAutoNickname(input: { phone?: string; email?: string 
 
 
 
-export async function ensureUserExists(userId: string) {
-  const user = await prisma.user.findUnique({
+export async function ensureUserExists(userId: string, db: Prisma.TransactionClient = prisma) {
+  const user = await db.user.findUnique({
     where: { id: userId },
   })
 
@@ -1044,8 +1044,8 @@ export async function ensureNovelOwner(userId: string, novelId: string, transact
 
 
 
-export async function ensureConversationMember(userId: string, conversationId: string) {
-  const conversation = await prisma.conversation.findUnique({
+export async function ensureConversationMember(userId: string, conversationId: string, db: Prisma.TransactionClient = prisma) {
+  const conversation = await db.conversation.findUnique({
     where: { id: conversationId },
     include: conversationInclude,
   })

@@ -1,4 +1,5 @@
 import { recordCreationFailure } from '../creation-failure.js'
+import { studioOutboxCommitted } from './studio-events.js'
 import { randomUUID } from 'node:crypto'
 import { databaseNow, lockOwnedRun, lockRunRoot, runtimeError, runtimeJson, runtimeTransaction } from './runtime-common.js'
 import { readExecutionStateInTransaction, saveExecutionStateInTransaction } from './runtime-state.js'
@@ -152,8 +153,10 @@ export async function finalizeDurableTask(token: RunLeaseToken, cursor: { expect
     const commitTime = await databaseNow(tx)
     if (held.expiresAt <= commitTime) return runtimeError('RUNTIME_LEASE_LOST', '终态提交前原执行所有权已过期。')
     if (device) await assertDeviceRunSession(tx, device, commitTime)
-    return { kind: status, frame: next, ...(supplement ? { nextPromptSessionId: run.sessionId } : {}) }
+    return { kind: status, frame: next, ...(supplement ? { nextPromptSessionId: run.sessionId } : {}),
+      studio: { userId: lease.userId, novelId: run.novelId, sessionId: run.sessionId, source: completion.id } }
   }, { contentionScope, contentionBackoff: Boolean(lease.parent), deadline: contentionScope?.deadline, timeoutMs: 20_000 })
+  if ('studio' in completed && completed.studio && !lease.parent) studioOutboxCommitted(completed.studio, completed.studio.source)
   if ('nextPromptSessionId' in completed && completed.nextPromptSessionId) startOfferedNextPrompt(lease.userId, completed.nextPromptSessionId, lease.runId, true)
   return { kind: completed.kind, frame: completed.frame }
 }
@@ -255,9 +258,11 @@ async function pauseTask(userId: string, runId: string, attention?: PauseAttenti
       if (expiry <= commitTime) return runtimeError('RUNTIME_LEASE_LOST', '暂停提交前原执行所有权已过期。')
       if (device) await assertDeviceRunSession(tx, device, commitTime)
     }
-    return { stopped: true as const, runIds: [...runIds, ...childRunIds], rejected }
+    return { stopped: true as const, runIds: [...runIds, ...childRunIds], rejected,
+      studio: { userId, novelId: run.novelId, sessionId: run.sessionId } }
   }, { contentionScope, contentionBackoff: Boolean(attention?.lease.parent), deadline: contentionScope?.deadline })
   if(!result)return null
+  if ('studio' in result && result.studio && !attention?.lease.parent) studioOutboxCommitted(result.studio, eventId)
   if('rejected' in result && result.rejected)
     await recordCreationFailure({source:'provider',userId,stage:'创作助手调用模型',...result.rejected})
   return {stopped:result.stopped,runIds:result.runIds}

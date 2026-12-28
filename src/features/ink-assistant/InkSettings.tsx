@@ -20,7 +20,7 @@ export default function InkSettings() {
   if (!ink?.identity) return <p role="status">正在读取伙伴设置…</p>
   const { profile, version, epoch } = ink.identity
   const show = !!profile && ink.pet.show
-  return <section className="text-[var(--text-primary)]">
+  return <section className="studio-settings-groups text-[var(--text-primary)]">
     <div className="mb-4 flex items-center justify-between gap-2">
       <span className="text-xs text-[var(--text-secondary)]">按 <kbd className="rounded bg-[var(--surface-muted)] px-1.5 py-1">Alt + Shift + P</kbd> 显示或隐藏智能伙伴</span>
       <button type="button" className="shrink-0 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-sm" onClick={ink.togglePet}>{show ? '隐藏智能伙伴' : '显示智能伙伴'}</button>
@@ -32,7 +32,7 @@ export default function InkSettings() {
       </button>
     </div>
     <section className="studio-settings-group"><h2>我的智能伙伴</h2>
-      <div className="mb-6 grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 sm:grid-cols-2">
         {looks.map(look => {
           const selected = profile?.look === look.id
           return <button type="button" key={look.id} disabled={busy} aria-pressed={selected} onClick={async () => {

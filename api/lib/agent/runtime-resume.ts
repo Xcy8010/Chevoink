@@ -18,6 +18,7 @@ import { MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_QU
 import { isExplicitlyZeroProviderUsage } from './model-route-rejection-evidence.js'
 import { hasIndependentObservation } from './execution-placement.js'
 import { isRetryTurnDeleted } from './task-lineage.js'
+import { inkResumePrice } from './ink-resume-price.js'
 
 const pausePayload = durablePauseSchema
 const resumePayload = z.object({ sourceRunId: z.string(), runId: z.string(), pauseEventId: z.string(),
@@ -27,6 +28,8 @@ type ResumeInput = {
   userId: string; runId: string; pauseEventId: string
   activation?: { goalId: string; epoch: bigint }
   refreshRejectedModel?: true
+  /** A request to finish existing work is not a separate Retry click for a paid image. */
+  inkResume?: true
   retryModel?: import('./run-service.js').ContinueLoopRunModelSelection
   authorInput?: import('../../../shared/contracts/agent-events.js').StartAgentLoopRunRequest
   /** Internal-only continuation authorized by the locked goal action transaction. */
@@ -211,6 +214,11 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     ? await (await import('./runtime-admission-model.js')).resolveCreditRetryModel(tx, root.userId, configuration.model.tier, unsent.code, captured.retryModel, agentWork(spec.data))
     : null)
   if (replacement) configuration = { ...configuration, model: replacement }
+  if (captured.inkResume) {
+    const saved = inkResumePrice(run, configuration.model)
+    if (!saved) return runtimeError('RUNTIME_PRICE_INVALID', '原任务的模型和计价记录不一致，请在会话中核对。')
+    if (!configuration.model.tokenPrice && saved.price) configuration = { ...configuration, model: { ...configuration.model, tokenPrice: saved.price } }
+  }
   const model = configuration.model
   const now = await databaseNow(tx)
   const resumed = await tx.agentRun.create({ data: { id: resumedRunId, userId: run.userId, sessionId: run.sessionId,
@@ -222,7 +230,7 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
     // if the process exits before the dispatcher first acquires its lease.
     executionLease: { create: {} },
     modelTier: model.tier, customModelId: model.customModelId,
-    ...(replacement ? { modelPriceSnapshot: replacement.tokenPrice } : {}),
+    ...(replacement || captured.inkResume && model.tokenPrice ? { modelPriceSnapshot: model.tokenPrice } : {}),
     modelConfigId: model.modelConfigId, modelConfigRevision: model.modelConfigRevision,
     reasoningEffort: model.reasoningEffort, createdAt: now } })
   await handOffPendingInputs(tx, { userId: run.userId, sessionId: run.sessionId, novelId: run.novelId, runId: run.id }, resumed.id)
@@ -285,7 +293,7 @@ export async function resumeDurableTaskInTransaction(tx: RuntimeTx, captured: Re
   // An explicit Retry click authorizes one independent retry of this
   // exact pending cover tool only. Its original dispatch and receipt remain
   // immutable; the cover executor must prove a full refund and no delivery.
-  if (explicitRetry && !captured.authorInput && pendingOperation?.kind === 'tool' && pendingOperation.action === 'cover_generate'
+  if (explicitRetry && !captured.inkResume && !captured.authorInput && pendingOperation?.kind === 'tool' && pendingOperation.action === 'cover_generate'
     && !await tx.agentGoalExecution.findFirst({ where: { taskRootId: root.id }, select: { id: true } })) {
     await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: root.id, runId: resumed.id, operationId: pendingOperation.id,
       eventKey: 'cover-author-retry:' + resumed.id, type: 'cover.author_retry.authorized',

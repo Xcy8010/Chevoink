@@ -816,7 +816,13 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       if (!message.liveInput || message.role !== 'user') continue
       const existing = messages.findIndex(item => item.id === message.id || Boolean(message.clientRequestId && item.clientRequestId === message.clientRequestId))
       if (existing >= 0) {
-        if (messages[existing].id === message.id && messages[existing].createdAt === message.createdAt) continue
+        if (messages[existing].id === message.id && messages[existing].createdAt === message.createdAt) {
+          if (message.inkSender && messages[existing].inkSender !== message.inkSender) {
+            messages[existing] = { ...messages[existing], inkSender: message.inkSender }
+            changed = true
+          }
+          continue
+        }
         messages.splice(existing, 1)
       }
       const next = messages.findIndex(item => item.createdAt > message.createdAt || item.createdAt === message.createdAt && item.id > message.id)

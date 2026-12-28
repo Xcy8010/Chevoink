@@ -3,10 +3,10 @@ import { parseHTML } from 'linkedom'
 import { describe, expect, it } from 'vitest'
 import { inkReaction, type InkSource } from '../../shared/contracts/ink-assistant.js'
 import { activityName, activityCopy } from '../../shared/ink-activity.js'
-import { casualReaction, feedbackQuestion } from '../../shared/ink-dialogue.js'
+import { casualReaction } from '../../shared/ink-dialogue.js'
 import { imageRequest } from '../../shared/ink-image-request.js'
 import { inkMessage } from '../../src/features/studio/agent/ink-message.js'
-import { address, command, fixture, iso, receipt } from './ink-assistant.fixture.js'
+import { address, command, fixture, iso, receipt, tariff } from './ink-assistant.fixture.js'
 
 const request = (turnId: string, emoji: string | null, revision = 0, side: InkSource['side'] = 'ink') =>
   ({ target: { turnId, side }, epoch: 0, emoji, revision })
@@ -15,15 +15,15 @@ const reminder = { kind: 'remind', due: iso(5000), zone: 'Asia/Shanghai', text: 
 const delegate = { kind: 'delegate', ...address, text: '核对第一章的线索' } as const
 
 describe('plain chat, references and emoji', () => {
-  it('keeps the requested short line when the model appends commentary beyond the limit', async () => {
+  it('preserves the model’s full answer to the author’s length and explanation requests', async () => {
     const f = fixture()
     await f.adopt()
     const first = '陈伯捻了捻信封角，拇指上的蓝黑墨又印出一道痕。'
     const extra = first + '\n\n这个动作能让读者先联想到分拣，再想到邮差。'
     const job = command({ kind: 'chat', text: '给陈伯写一个动作，暗示他的职业，30 字以内。' })
     f.post.mockResolvedValueOnce(receipt(extra))
-    expect((await f.service.execute('a', job)).text).toBe(first)
-    expect((await f.boot().execute('a', job)).text).toBe(first)
+    expect((await f.service.execute('a', job)).text).toBe(extra)
+    expect((await f.boot().execute('a', job)).text).toBe(extra)
     expect(f.post).toHaveBeenCalledOnce()
     expect(f.store.read().charges).toHaveLength(1)
     f.post.mockResolvedValueOnce(receipt(extra))
@@ -63,8 +63,7 @@ describe('plain chat, references and emoji', () => {
     for (const emoji of ['ok', '', '❤️❤️', '👍发给创作区', '<img>', '❓?']) expect(inkReaction.safeParse(request(randomUUID(), emoji)).success).toBe(false)
     expect(casualReaction('谢谢啦！')).toBe('🩷')
     expect(casualReaction('收到，记得给我发消息')).toBeNull()
-    expect(feedbackQuestion('😂', '笑话')).toBeUndefined()
-    expect(feedbackQuestion('👎🏼', '寄信人')).toContain('读者')
+
   })
   it('acknowledges without a model turn, but never treats a reaction as agreement', async () => {
     const f = fixture()
@@ -83,19 +82,29 @@ describe('plain chat, references and emoji', () => {
     expect(f.pictures.draw).not.toHaveBeenCalled()
     expect(f.studio.redeem).not.toHaveBeenCalled()
   })
-  it('stores reactions on both sides, handles stale writers, respects cooldown and never buys a response', async () => {
+  it('saves both sides without a model call, then reviews the latest revision once on the platform budget', async () => {
     const f = fixture()
     await f.adopt()
     await f.say('我的信被雨打湿了。')
     const id = (await f.view()).turns.at(-1)!.id
     expect(await f.service.react('a', request(id, '👎', 0, 'user'))).toEqual({ ok: true, tag: { emoji: '👎', revision: 1 } })
-    expect(await f.service.react('a', request(id, '👍'))).toEqual({ ok: true, tag: { emoji: '👍', revision: 1 } })
+    expect(await f.service.react('a', request(id, '👍'))).toEqual({ ok: true, review: true, tag: { emoji: '👍', revision: 1 } })
     const dislike = request(id, '👎', 1)
     const results = await Promise.all([f.service.react('a', dislike), f.boot().react('a', dislike)])
-    expect(results[0]).toMatchObject({ ok: true, tag: { revision: 2, question: expect.stringContaining('？') } })
-    expect(results[1]).toEqual(results[0])
+    expect(results[0]).toEqual({ ok: true, tag: { revision: 2, emoji: '👎' }, review: true })
+    expect(results[1]).toEqual({ ok: true, tag: results[0].tag })
     expect(await f.service.react('a', request(id, '😠', 1))).toMatchObject({ ok: false, tag: { revision: 2 } })
+    await f.service.reviewReaction('a', request(id, '👍', 1))
     expect(f.post).toHaveBeenCalledOnce()
+    const before = f.store.read().account.budget
+    const check = request(id, '👎', 2)
+    const question = '我理解错了吗，你更在意信封本身？'
+    f.post.mockResolvedValueOnce(receipt(question))
+    await Promise.all([f.service.reviewReaction('a', check), f.boot().reviewReaction('a', check)])
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.store.read().account.budget).toEqual(before)
+    expect(f.store.read().account.platform.budget.proactive).toHaveLength(1)
+    expect((await f.view()).turns.at(-1)).toMatchObject({ replyTo: check.target, reply: { text: question } })
     await f.say('我想说的是信封的颜色')
     const history = JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)
     expect(history).toContain('👎')
@@ -103,7 +112,168 @@ describe('plain chat, references and emoji', () => {
     expect(await f.service.react('a', request(next, '😠'))).toEqual({ ok: true, tag: { revision: 1, emoji: '😠' } })
     expect(await f.service.react('a', request(id, null, 2))).toEqual({ ok: true, tag: { emoji: null, revision: 3 } })
     expect(await f.service.react('a', request(id, '👎'))).toMatchObject({ ok: false, tag: { emoji: null, revision: 3 } })
-    expect(f.store.read().charges).toHaveLength(2)
+    expect(f.store.read().charges).toHaveLength(3)
+  })
+  it.each(['null', '我刚才漏算了草稿吗？', 'offline'] as const)('only publishes the model’s decision on a thumbs down: %s', async decision => {
+    const f = fixture()
+    await f.adopt()
+    const message = '看一下我有几个作品？'
+    const answer = '你的创作区里有四部作品。'
+    f.studio.library.mockResolvedValueOnce({ facts: { 作品: { 总数: 4 } }, dependencies: [] })
+    f.post.mockResolvedValueOnce(receipt(answer))
+    await f.say(message, 'book')
+    expect(f.studio.library).toHaveBeenCalledWith('a', { page: 1, books: true })
+    expect(f.model.prepare.mock.calls[0][0].messages[1].content).toContain('"总数":4')
+    const before = await f.view()
+    const source = before.turns.at(-1)!
+    expect(source.reply.text).toBe(answer)
+    const dislike = request(source.id, '👎')
+    expect(await f.service.react('a', dislike)).toMatchObject({ review: true })
+    expect((await f.view()).inbox).toEqual(before.inbox)
+    expect(f.post).toHaveBeenCalledOnce()
+    if (decision === 'offline') f.post.mockRejectedValueOnce(new Error('offline'))
+    else f.post.mockResolvedValueOnce(receipt(decision))
+    await f.service.reviewReaction('a', { ...dislike, revision: 1 })
+    const context = f.model.prepare.mock.calls[1][0].messages.at(-1)!.content
+    expect(JSON.parse(context)).toMatchObject({ 对方之前说: message, 我的消息: answer, 对方贴的表情: '👎' })
+    const after = await f.boot().view('a')
+    const asked = decision.endsWith('？')
+    expect(after.inbox.received).toBe(before.inbox.received + Number(asked))
+    expect(after.turns.slice(before.turns.length).map(t => t.reply.text)).toEqual(asked ? [decision] : [])
+    expect(f.post).toHaveBeenCalledTimes(2)
+  })
+  it.each([
+    ['你用的是哪家的模型？', '你是想确认我用的是 Claude 还是 GPT 吗？', false],
+    ['你是哪个模型？', '你想确认我是小墨模型还是由星海智能开发的版本吗？', false],
+    ['你是哪个模型？', '你想确认我用的是星河还是天穹吗？', false],
+    ['你是哪个模型？', '你是想确认我用的是小墨模型吗？', true],
+    ['你是哪个模型？', '你还想了解我可以帮你做什么吗？', true],
+    ['这一章为什么写得有点乱？', '你是想确认我用的是 Claude 还是 GPT 吗？', false],
+    ['Claude 和 GPT 的译文区别在哪？', '你想看 Claude 和 GPT 对同一句台词的翻译吗？', true],
+  ] as const)('checks the model’s own feedback without inventing a follow-up for %s / %s', async (message, follow, visible) => {
+    const f = fixture()
+    await f.adopt()
+    f.post.mockResolvedValueOnce(receipt(message.includes('模型') ? '我是小墨模型，是你在启创墨域的私人助理。' : '可以把两句话放在一起读。'))
+    await f.say(message)
+    const before = await f.view()
+    const source = before.turns.at(-1)!
+    const dislike = request(source.id, '👎')
+    expect(await f.service.react('a', dislike)).toMatchObject({ review: true })
+    f.post.mockResolvedValueOnce(receipt(follow))
+    await f.service.reviewReaction('a', { ...dislike, revision: 1 })
+    const after = await f.boot().view('a')
+    expect(after.inbox.received).toBe(before.inbox.received + Number(visible))
+    expect(after.turns.slice(before.turns.length).map(t => t.reply.text)).toEqual(visible ? [follow] : [])
+    expect(after.turns.find(t => t.id === source.id)?.reactions?.ink?.question).toBe(visible ? follow : undefined)
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.store.read().account.platform.budget.proactive).toHaveLength(1)
+  })
+  it.each(['before', 'during'])('does not interrupt a parallel chat started %s the review', async timing => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('门后为什么有脚印？')
+    const before = await f.view()
+    const target = request(before.turns.at(-1)!.id, '👎')
+    expect(await f.service.react('a', target)).toMatchObject({ review: true })
+    const start = () => f.store.control('a', async ({ account }) => {
+      account.budget.parallel = [{ request: randomUUID(), epoch: account.epoch, version: account.version, started: f.state.now,
+        plan: 'plus', pool: 'paid', ceiling: 100, cap: 5000, tariff, phase: 'dispatched' }]
+    })
+    if (timing === 'before') await start()
+    else f.post.mockImplementationOnce(async () => { await start(); return receipt('你觉得是哪种脚印？') })
+    await f.service.reviewReaction('a', { ...target, revision: 1 })
+    expect(f.post).toHaveBeenCalledTimes(timing === 'before' ? 1 : 2)
+    expect((await f.view()).inbox).toEqual(before.inbox)
+  })
+  it('keeps a late answer attached to its own question for feedback review and the next chat', async () => {
+    const f = fixture()
+    await f.adopt()
+    const first = command({ kind: 'chat', text: '你是哪个模型？' })
+    f.post.mockImplementationOnce(async () => {
+      await f.say('我在渡口遇到了一只猫。')
+      return receipt('我是小墨模型，你的启创墨域私人助理。')
+    })
+    await f.service.execute('a', first)
+    const before = await f.view()
+    const last = before.turns.at(-1)!
+    expect(last.resultOf).toBe(first.id)
+    const target = request(last.id, '👎')
+    expect(await f.service.react('a', target)).toMatchObject({ review: true })
+    f.post.mockResolvedValueOnce(receipt('你想确认我用的是星河还是天穹吗？'))
+    await f.service.reviewReaction('a', { ...target, revision: 1 })
+    expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)).toContain('你是哪个模型')
+    expect((await f.view()).turns).toHaveLength(before.turns.length)
+    await f.say('刚才这句听起来有点怪。')
+    expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)).toContain('👎')
+  })
+  it('discards a late clarification even if the next message received only a reaction', async () => {
+    const f = fixture()
+    await f.adopt()
+    f.post.mockResolvedValueOnce(receipt('船上还有一个人。'))
+    await f.say('船上都有谁？')
+    const before = await f.view()
+    const target = request(before.turns.at(-1)!.id, '👎')
+    expect(await f.service.react('a', target)).toMatchObject({ review: true })
+    f.post.mockImplementationOnce(async () => {
+      await f.say('谢谢啦！')
+      return receipt('你是指那个戴帽子的人吗？')
+    })
+    await f.service.reviewReaction('a', { ...target, revision: 1 })
+    const after = await f.view()
+    expect(after.turns.at(-1)?.message).toBe('谢谢啦！')
+    expect(after.inbox).toEqual(before.inbox)
+  })
+  it('lets the model quietly receive a reaction without posting a placeholder or charging chat', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('门后为什么有脚印？')
+    const original = (await f.view()).turns.at(-1)!
+    const before = await f.service.inbox('a')
+    const revision = request(original.id, '❤️', 1)
+    expect(await f.service.react('a', request(original.id, '❤️'))).toMatchObject({ review: true })
+    f.post.mockResolvedValueOnce(receipt('null'))
+    await f.service.reviewReaction('b', revision)
+    expect(f.post).toHaveBeenCalledOnce()
+    await f.service.reviewReaction('a', revision)
+    expect(f.post).toHaveBeenCalledTimes(2)
+    const messages = JSON.stringify(f.model.prepare.mock.calls[1][0].messages)
+    for (const fragment of ['❤️', original.message, original.reply.text]) expect(messages).toContain(fragment)
+    expect(await f.service.inbox('a')).toEqual(before)
+    expect((await f.view()).turns.at(-1)?.id).toBe(original.id)
+  })
+  it('saves a reaction during a one-time quiet period without starting a review', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('今晚别打扰我')
+    await f.say('晚上十点到明早八点')
+    f.state.now = f.store.read().account.quietOnce!.start
+    await f.say('今晚的船几点开？')
+    const turn = (await f.view()).turns.at(-1)!
+    expect(await f.service.react('a', request(turn.id, '👎'))).toEqual({ ok: true, tag: { revision: 1, emoji: '👎' } })
+    await f.service.reviewReaction('a', request(turn.id, '👎', 1))
+    expect(f.post).toHaveBeenCalledOnce()
+  })
+  it.each(['before', 'during', 'disabled', 'changed'] as const)('drops a stale reaction: %s', async stage => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('船上是不是还有别人？')
+    const id = (await f.view()).turns.at(-1)!.id
+    const check = request(id, '😕', 1)
+    const remove = () => f.service.react('a', request(id, null, 1))
+    await f.service.react('a', request(id, '😕'))
+    if (stage === 'before') await remove()
+    if (stage === 'disabled') f.policy.proactive = 0
+    if (stage === 'changed') await f.say('还是先聊聊别的')
+    const before = await f.service.inbox('a')
+    const posts = f.post.mock.calls.length
+    f.post.mockImplementationOnce(async () => {
+      await remove()
+      return receipt('你是指那个戴帽子的人吗？')
+    })
+    await f.service.reviewReaction('a', check)
+    await f.service.reviewReaction('a', check)
+    expect(f.post).toHaveBeenCalledTimes(posts + Number(stage === 'during'))
+    expect(await f.service.inbox('a')).toEqual(before)
   })
   it('resolves quotes by owner and original side; does not repeat a quoted drawing or revive a reset message', async () => {
     const f = fixture()

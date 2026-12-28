@@ -11,6 +11,7 @@ export type AgentTaskSidebarItem = {
   temporary: boolean
   prompt: string
   artifactsCount: number
+  unstarted?: boolean
 }
 
 export type AgentConversationRailItem = {

@@ -2,6 +2,17 @@
 
 简体中文 | [English](./ENGINEERING.en.md) · [开发规范](./DEVELOPMENT-STANDARDS.md)
 
+## 小墨的账号、对话和任务边界
+
+- 小墨在 `api/lib/ink-assistant` 下通过 `catalog-query.ts` 和 `library.ts` 查找当前账号的作品。`lookup-tools.ts` 处理模型查询。`read-policy.ts` 和 `history.ts` 检查历史、引用和原文的读取权限。单次授权只覆盖当次读取。
+- `blank-book.ts` 与手动建书共用初始化逻辑。作者明确交办时，`service.ts` 和 `work-orders.ts` 核对目标，重名或指代冲突先澄清。`ink_studio` 通过 [写作工具清单](INK-WRITING-TOOLS.md) 查找能力，使用 `prepare` 只产生待确认的交办。执行沿用创作队列和工具权限。恢复任务前检查原会话、任务根、暂停点及待答事项。
+- `account-insights.ts` 和 `usage-insights.ts` 分开投影套餐剩余百分比、奖励、恢复时间和相对趋势。历史工具结果按相同口径过滤。带旧账单明细的冻结请求在首次派发前停止，已派发的请求按原回执核对。
+- `community-read*.ts` 只在用户指定时读取私信正文。小墨的通知与私信预览保留未读状态。`community-send*.ts` 将代发预览绑定到对象和正文，确认后重新检查权限。侧栏和会话通过 `studio-events.ts` 在事务提交后按目标同步。
+- **上下文与原文**。`memory-context.ts` 给近期对话和相关记忆分别留出空间。近期最多选六轮，旧对话按需要检索。跨会话复用作品决定时核对作品归属和原文版本。用户明确要求留在本地的文字不能进入模型请求或下一轮历史。
+- **翻页与缓存**。首屏按约 100 条气泡取数，向上翻页每批约 50 条，同一轮保持完整。游标指向本页最早一轮，下一页不包含该轮。`src/features/ink-assistant/thread/use-ink-history.ts` 在当前登录范围内短时复用已读页，关闭两分钟后过期。`history-window.ts` 限制长对话同时挂载的内容。
+- **回执**。`allowance.ts` 分开处理试用、付费和主动分析。未知请求保留原预留和请求标识。迟到回执需要按派发时点核对当时有效的支出，即使期间发生过其他结算。创作区的任务和图片沿用各自的结算记录。
+- **验证范围**。`tests/unit` 与 `tests/integration` 下的 `ink-assistant` 用例分别覆盖意图、消息和恢复行为，以及隔离数据库下的读取、授权和持久化。浏览器长列表性能、设备通知到达与实际模型表现需要分开验收。
+
 ## 创作区 Agent 5.0 · 本地候选
 
 ### 视图与数据边界

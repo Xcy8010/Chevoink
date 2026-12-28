@@ -4,6 +4,7 @@ import { assertGovernanceAllowed } from '../governance-access.js'
  * 由 data-access.ts 按域拆分而来（声明顺序与原文件一致）；
  * 本文件为 api/lib/data-access.ts 桶文件的重导出源，禁止绕过桶文件新增消费者。
  */
+import type { Prisma } from '@prisma/client'
 import type { Conversation, Message, SendMessageRequest } from '../../../shared/contracts/index.js'
 import { storeMessageImageDataUrl } from '../message-image-storage.js'
 import { DataAccessError, prisma } from '../prisma.js'
@@ -15,20 +16,26 @@ import { attachDirectFollowRelations, attachMessageCards, buildPagination, conve
 export async function createDirectConversationData(
   viewerUserId: string,
   targetUserId: string,
+  transaction?: Prisma.TransactionClient,
 ): Promise<Conversation | null> {
-  await ensureUserExists(viewerUserId)
+  if (!transaction) return prisma.$transaction(tx => createDirectConversationData(viewerUserId, targetUserId, tx))
+  await ensureUserExists(viewerUserId, transaction)
 
   if (viewerUserId === targetUserId) {
     throw new DataAccessError(400, 'VALIDATION_ERROR', '不能给自己发私信。')
   }
 
-  const target = await prisma.user.findUnique({ where: { id: targetUserId }, select: { id: true } })
+  const target = await transaction.user.findUnique({ where: { id: targetUserId }, select: { id: true } })
   if (!target) {
     return null
   }
 
   // 已存在的双人直聊直接复用，避免重复建会话
-  const existing = await prisma.conversation.findFirst({
+  // Both composers share a pair lock to prevent a parallel first contact
+  // from creating a second conversation and a separate stranger quota.
+  const pair = JSON.stringify(['direct', ...[viewerUserId, targetUserId].sort()])
+  await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${pair}, 0))::text`
+  const existing = await transaction.conversation.findFirst({
     where: {
       type: 'direct',
       AND: [
@@ -40,11 +47,11 @@ export async function createDirectConversationData(
   })
 
   if (existing) {
-    const [enriched] = await attachDirectFollowRelations([toConversation(existing, viewerUserId)], viewerUserId)
+    const [enriched] = await attachDirectFollowRelations([toConversation(existing, viewerUserId)], viewerUserId, transaction)
     return enriched
   }
 
-  const created = await prisma.conversation.create({
+  const created = await transaction.conversation.create({
     data: {
       type: 'direct',
       members: {
@@ -54,7 +61,7 @@ export async function createDirectConversationData(
     include: conversationInclude,
   })
 
-  const [enriched] = await attachDirectFollowRelations([toConversation(created, viewerUserId)], viewerUserId)
+  const [enriched] = await attachDirectFollowRelations([toConversation(created, viewerUserId)], viewerUserId, transaction)
   return enriched
 }
 
@@ -157,17 +164,16 @@ export async function listMessagesData(userId: string, conversationId: string, p
 
 
 
-export async function sendMessageData(userId: string, conversationId: string, input: SendMessageRequest): Promise<Message | null> {
-  await assertGovernanceAllowed(userId, 'direct_message')
-  const conversation = await ensureConversationMember(userId, conversationId)
-  ensureNonEmptyText(input.content, 'content')
+export async function assertMessageAllowed(userId: string, conversationId: string, tx: Prisma.TransactionClient) {
+  await assertGovernanceAllowed(userId, 'direct_message', tx)
+  const conversation = await ensureConversationMember(userId, conversationId, tx)
 
   // 防骚扰：未互关的直聊属于陌生消息，单方最多发 3 条，互关后不限
   if (conversation.type === 'direct') {
     const counterpart = conversation.members.find((member) => member.userId !== userId)
 
     if (counterpart) {
-      const followBondCount = await prisma.userFollow.count({
+      const followBondCount = await tx.userFollow.count({
         where: {
           OR: [
             { followerId: userId, followingId: counterpart.userId },
@@ -177,7 +183,7 @@ export async function sendMessageData(userId: string, conversationId: string, in
       })
 
       if (followBondCount < 2) {
-        const sentCount = await prisma.message.count({
+        const sentCount = await tx.message.count({
           where: { conversationId, senderId: userId },
         })
 
@@ -192,7 +198,16 @@ export async function sendMessageData(userId: string, conversationId: string, in
     }
   }
 
-  const message = await prisma.$transaction(async (tx) => {
+}
+
+export async function sendMessageData(userId: string, conversationId: string, input: SendMessageRequest,
+  transaction?: Prisma.TransactionClient): Promise<Message | null> {
+  const save = async (tx: Prisma.TransactionClient) => {
+    // Keep the membership and stranger-quota checks in the serialized send.
+    await tx.$queryRaw`SELECT c.id FROM conversations c JOIN conversation_members m ON m.conversation_id = c.id
+      WHERE c.id = ${conversationId} AND m.user_id = ${userId} FOR UPDATE OF c`
+    await assertMessageAllowed(userId, conversationId, tx)
+    ensureNonEmptyText(input.content, 'content')
     // 图片消息：前端传 base64 数据 URL，落盘后正文只存图片地址，避免数据库膨胀
     const content = input.type === 'image' ? await storeMessageImageDataUrl(input.content) : input.content
     const created = await tx.message.create({
@@ -215,7 +230,8 @@ export async function sendMessageData(userId: string, conversationId: string, in
     })
 
     return created
-  })
+  }
+  const message = transaction ? await save(transaction) : await prisma.$transaction(save)
 
   // 回填卡片富数据：发送方乐观替换 pending 消息时直接拿到可渲染的卡片
   const [withCard] = await attachMessageCards([toMessage(message)])

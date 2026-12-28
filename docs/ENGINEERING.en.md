@@ -2,6 +2,17 @@
 
 English | [简体中文](./ENGINEERING.md) · [Development standards](./DEVELOPMENT-STANDARDS.en.md)
 
+## Xiaomo accounts, conversations and tasks
+
+- Under `api/lib/ink-assistant`, `catalog-query.ts` and `library.ts` look up the owner's projects. `lookup-tools.ts` handles model queries. `read-policy.ts` and `history.ts` check access when reading history, quotes and source material. A one-time grant covers only the original read.
+- `blank-book.ts` shares initialization with manual creation. `service.ts` and `work-orders.ts` resolve the author's target and ask for clarification on ambiguity. `ink_studio` discovers [writing tools](INK-WRITING-TOOLS.md). Its `prepare` action proposes a handoff for confirmation. Execution uses the Studio queue and existing permissions. Recovery checks the original session, task root, pause point and outstanding decisions.
+- `account-insights.ts` and `usage-insights.ts` separate plan percentages, rewards, recovery times and relative trends. The same limits apply to historical tool data. Admission stops unsent snapshots containing old ledger details. Dispatched attempts retain their original receipts for reconciliation.
+- `community-read*.ts` requires an explicit request for private message text. Notification and message previews preserve unread state. `community-send*.ts` binds an outgoing preview to its destination and body and rechecks access on confirmation. `studio-events.ts` refreshes affected sidebar and conversation data after commit.
+- **Context and sources.** `memory-context.ts` budgets recent dialogue and relevant notes separately. It selects up to six recent turns and looks up older conversations on demand. Sharing a decision across conversations requires checking the work and source revision. Text explicitly restricted to the local device must stay out of model requests and later history.
+- **Paging and caching.** The initial page targets 100 visible bubbles. Older pages target 50 and keep turns intact. The next page excludes the oldest turn on the current page. `src/features/ink-assistant/thread/use-ink-history.ts` reuses pages within a signed-in session and expires them two minutes after close. `history-window.ts` bounds the content mounted in a long conversation.
+- **Receipts.** `allowance.ts` separates trial, subscription and proactive analysis budgets. Unknown requests retain their reservation and identity. A late receipt needs evidence of spend at dispatch, even if other receipts have settled since then. Studio tasks and images retain their own billing records.
+- **Verification.** The `ink-assistant` suites in `tests/unit` and `tests/integration` cover intent, messaging and recovery, plus access checks, reads and persistence against an isolated database. Browser performance, actual notification delivery and live model behavior require separate acceptance checks.
+
 ## Studio Agent 5.0 · Local candidate
 
 ### Views and data boundaries

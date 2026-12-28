@@ -1,4 +1,4 @@
-import { inkApi } from './ink-client'
+import { inkApi, type InkNotice, type InkNoticeSetting } from './ink-client'
 import { backgroundLogin, noticeLogin, noticePreference, preferenceChanged } from './notice-preference'
 
 const scope = '/api/ink-assistant/notifications/'
@@ -6,10 +6,69 @@ const worker = scope + 'worker.js'
 const click = 'chevoink:open-ink'
 const loginScope = (binding: string) => scope + binding + '/'
 const script = (binding: string) => worker + '?login=' + binding
-export const supported = () => window.isSecureContext && 'Notification' in window
-const persistent = () => 'serviceWorker' in navigator && 'PushManager' in window
-const text = (kind: 'attention' | 'agreed' | 'both') => kind === 'both'
-  ? '约好的时间到了，还有创作任务等你确认。' : kind === 'attention' ? '有一项创作任务等你确认。' : '到约好的时间了，来看看小墨的消息吧。'
+export const supported = () => window.isSecureContext && typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function'
+const persistent = () => !!navigator.serviceWorker && 'PushManager' in window
+const granted = () => supported() && Notification.permission === 'granted'
+const applicationKey = (value: string) => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+export function noticeText({ kind, result }: InkNotice) {
+  if (!['agreed', 'attention', 'both', 'result'].includes(kind)) return ''
+  return [(kind === 'agreed' || kind === 'both') && '到约好的时间了。',
+    (kind === 'attention' || kind === 'both') && '有创作任务等你回复。',
+    (kind === 'result' || result === true) && '你关注或交办的事有了新消息。'].filter(Boolean).join('')
+}
+
+function sameLogin(reg: ServiceWorkerRegistration, binding: string) {
+  return reg.scope === location.origin + loginScope(binding) && reg.active?.scriptURL === location.origin + script(binding)
+}
+
+function usableSubscription(sub: PushSubscription, key: Uint8Array) {
+  if (!sub.endpoint || sub.expirationTime !== null && sub.expirationTime <= Date.now()) return false
+  const application = sub.options?.applicationServerKey
+  if (!application) return true
+  const saved = new Uint8Array(application)
+  return saved.length === key.length && saved.every((v, i) => v === key[i])
+}
+
+// Studio is outside the notification scope, so navigation does not reliably
+// check for a new script. Refresh the same registration, never its subscription.
+let lastUpdate: { binding: string; at: number } | undefined
+const recentlyChecked = (binding: string) => lastUpdate?.binding === binding && Date.now() - lastUpdate.at < 60 * 60_000
+async function updateWorker(reg: ServiceWorkerRegistration, binding: string) {
+  if (recentlyChecked(binding) || reg.installing || reg.waiting || typeof reg.update !== 'function') return
+  lastUpdate = { binding, at: Date.now() }
+  try { await reg.update() } catch { /* Offline checks leave the active worker and current subscription intact. */ }
+}
+
+// Server registration can outlive the browser's permission or subscription.
+// Checking the current login must not trigger a prompt or create a new one.
+export async function deviceNoticeMode(owner: string, setting: InkNoticeSetting, current = () => true): Promise<InkNoticeSetting['mode']> {
+  const { binding, mode, publicKey } = setting
+  if (setting.owner !== owner || !/^[a-f0-9]{64}$/.test(binding) || !granted()) return 'off'
+  if (mode === 'page') return backgroundLogin(owner) === binding ? 'page' : 'off'
+  if (mode !== 'push' || !publicKey || !persistent()) return 'off'
+  try {
+    const reg = await navigator.serviceWorker.getRegistration(loginScope(binding))
+    if (!reg || !sameLogin(reg, binding)) return 'off'
+    const applicationServerKey = applicationKey(publicKey)
+    if (reg.pushManager.permissionState &&
+      await reg.pushManager.permissionState({ userVisibleOnly: true, applicationServerKey }) !== 'granted') return 'off'
+    const sub = await reg.pushManager.getSubscription()
+    if (!sub || !usableSubscription(sub, applicationServerKey) || !granted() || !sameLogin(reg, binding) || !current()) return 'off'
+    void updateWorker(reg, binding)
+    return 'push'
+  } catch { return 'off' }
+}
+
+// Only a locally opted-in login needs a startup check. The authenticated
+// device settings must still agree, including after a login change in another tab.
+async function checkPushWorker(owner: string, signal: AbortSignal) {
+  const binding = noticeLogin(owner, 'push')
+  if (signal.aborted || !binding || !granted() || !persistent() || recentlyChecked(binding)) return
+  const setting = await inkApi.notices(signal)
+  const current = () => !signal.aborted && noticeLogin(owner, 'push') === binding
+  if (setting.mode === 'push' && setting.binding === binding && current()) await deviceNoticeMode(owner, setting, current)
+}
+
 function remember(owner: string, mode: string, binding: string) {
   try { localStorage.setItem(noticePreference(owner), mode + ':' + binding) } catch { /* Optional page fallback. */ }
   window.dispatchEvent(new Event(preferenceChanged))
@@ -42,28 +101,33 @@ async function registration(binding: string) {
 
 export async function enableNotice(owner: string, binding: string, publicKey: string | null) {
   if (!supported()) return 'unsupported'
-  if (await Notification.requestPermission() !== 'granted') return 'denied'
+  if (await Notification.requestPermission() !== 'granted' || !granted()) return 'denied'
   if (publicKey && persistent()) {
     const reg = await registration(binding)
-    const bytes = atob(publicKey.replace(/-/g, '+').replace(/_/g, '/'))
-    const applicationServerKey = Uint8Array.from(bytes, character => character.charCodeAt(0))
+    if (!sameLogin(reg, binding)) throw Error('Unavailable')
+    const applicationServerKey = applicationKey(publicKey)
     const prior = await reg.pushManager.getSubscription()
-    const sub = prior ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })
+    const reuse = prior && usableSubscription(prior, applicationServerKey)
+    if (prior && !reuse) await prior.unsubscribe()
+    const sub = reuse ? prior : await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })
     try {
       const keys = sub.toJSON().keys
-      if (!keys || !(await inkApi.enroll(binding, { mode: 'push', subscription: { endpoint: sub.endpoint,
-        keys: { auth: keys.auth, p256dh: keys.p256dh } } })).ok) throw Error('Unavailable')
+      if (!granted() || !usableSubscription(sub, applicationServerKey) || !keys) throw Error('Unavailable')
+      const subscription = { endpoint: sub.endpoint, keys: { auth: keys.auth, p256dh: keys.p256dh } }
+      if (!(await inkApi.enroll(binding, { mode: 'push', subscription })).ok) throw Error('Unavailable')
     } catch (error) {
-      if (!prior) await sub.unsubscribe().catch(() => false)
+      if (!reuse) await sub.unsubscribe().catch(() => false)
       throw error
     }
+    if (!granted()) return 'denied'
     remember(owner, 'push', binding)
     return 'push'
   }
   if ('serviceWorker' in navigator) await registration(binding).catch(() => null)
+  if (!granted()) return 'denied'
   if (!(await inkApi.enroll(binding, { mode: 'page' })).ok) throw Error('Unavailable')
   remember(owner, 'page', binding)
-  return 'page'
+  return backgroundLogin(owner) === binding ? 'page' : 'unsupported'
 }
 
 export async function disableNotice(owner: string, binding: string) {
@@ -79,13 +143,14 @@ export async function disableNotice(owner: string, binding: string) {
   } catch { /* The authenticated device has already been opted out. */ }
 }
 
-// This path is for an open background tab without a cloud push provider.
-// Never poll a user who has no pending event. Server claims are per device.
+// Push checks run on mount only. Background page delivery stays event-driven.
 export function listenForNotices(owner: string, open: () => void) {
-  let closed = false
+  const controller = new AbortController()
+  const { signal } = controller
+  queueMicrotask(() => { void checkPushWorker(owner, signal).catch(() => {}) })
   let timer = 0
   const focus = () => {
-    if (closed) return
+    if (signal.aborted) return
     window.focus()
     open()
   }
@@ -94,7 +159,7 @@ export function listenForNotices(owner: string, open: () => void) {
     if (login && event.data === click && event.origin === window.location.origin &&
       event.source && 'scriptURL' in event.source && event.source.scriptURL === location.origin + script(login)) focus()
   }
-  const current = () => !closed && document.visibilityState === 'hidden' ? backgroundLogin(owner) : undefined
+  const current = () => !signal.aborted && document.visibilityState === 'hidden' ? backgroundLogin(owner) : undefined
   async function check() {
     const login = current()
     if (!login) return
@@ -103,8 +168,10 @@ export function listenForNotices(owner: string, open: () => void) {
     if (login !== current()) return
     const info = await inkApi.nextNotice(login)
     if (!info || login !== current()) return
-    const options = { tag: 'ink-reminder', body: text(info.kind), icon: '/favicon-48.png' }
-    if (reg?.active && new URL(reg.scope).pathname === loginScope(login)) await reg.showNotification('启创墨域', options)
+    const body = noticeText(info)
+    if (!body) return
+    const options = { tag: 'ink-reminder', body, icon: '/favicon-48.png' }
+    if (reg && sameLogin(reg, login)) await reg.showNotification('启创墨域', options)
     else {
       const alert = new Notification('启创墨域', options)
       alert.onclick = () => { alert.close(); focus() }
@@ -122,7 +189,7 @@ export function listenForNotices(owner: string, open: () => void) {
   navigator.serviceWorker?.addEventListener('message', onMessage)
   changed()
   return () => {
-    closed = true
+    controller.abort()
     window.clearTimeout(timer)
     window.removeEventListener('chevoink:ink-updated', changed)
     window.removeEventListener(preferenceChanged, changed)

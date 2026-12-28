@@ -1,12 +1,19 @@
 // A fixed scope survives Studio's versioned asset prefix on release changes.
 export const noticeWorker = String.raw`// Notification-only scope. Never intercept navigations or cache author data.
+// This narrow scope has no app shell to coordinate with. Keep the subscription.
+self.addEventListener('install', event => event.waitUntil(self.skipWaiting()))
+
 self.addEventListener('push', event => {
-  let kind
-  try { kind = event.data?.json()?.kind } catch { return }
-  if (kind !== 'attention' && kind !== 'agreed') return
+  let notice
+  try { notice = event.data?.json() } catch { return }
+  const kind = notice?.kind
+  if (kind !== 'attention' && kind !== 'agreed' && kind !== 'result') return
+  const reminder = kind === 'agreed' || notice.agreed === true
+  const result = kind === 'result' || notice.result === true
+  const body = [reminder && '到约好的时间了。', kind === 'attention' && '有创作任务等你回复。',
+    result && '你关注或交办的事有了新消息。'].filter(Boolean).join('')
   event.waitUntil(self.registration.showNotification('启创墨域', {
-    body: kind === 'attention' ? '有一项创作任务等你确认。' : '到约好的时间了，来看看小墨的消息吧。',
-    icon: '/favicon-48.png', tag: 'ink-reminder-' + kind,
+    body, icon: '/favicon-48.png', tag: 'ink-reminder-' + kind,
   }))
 })
 

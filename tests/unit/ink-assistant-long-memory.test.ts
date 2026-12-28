@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto'
+import { describe, expect, it } from 'vitest'
+import { fixture, command, receipt } from './ink-assistant.fixture.js'
+import { relevantNotes } from '../../api/lib/ink-assistant/memory-notebook.js'
+import { compact, selectedNotes } from '../../api/lib/ink-assistant/memory-context.js'
+import { conversationContext } from '../../api/lib/ink-assistant/model.js'
+import { workReference } from '../../api/lib/ink-assistant/studio-context.js'
+import type { Note, RecordEntry } from '../../api/lib/ink-assistant/store.js'
+
+describe('decisions and personal memories in one long conversation', () => {
+  it('remembers a name and a voice preference in one natural message, retracting just the selected preference', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('以后叫我阿夏，汇报先说结果，少用表情。')
+    const initial = await f.service.memories('a')
+    expect(initial.items.map(n => n.value)).toEqual(['汇报先说结果，少用表情', '阿夏'])
+    expect(new Set(initial.items.map(n => n.origin))).toEqual(new Set([(await f.view()).turns.at(-1)!.id]))
+    expect(f.post).toHaveBeenCalledTimes(1)
+    const voice = JSON.stringify(f.model.prepare.mock.calls[0][0])
+    expect(voice).toContain('阿夏')
+    expect(voice).toContain('少用表情')
+    await f.say('这次详细讲讲')
+    expect((await f.view()).version).toBe(initial.version)
+    await f.say('恢复默认语气')
+    expect((await f.service.memories('a')).items).toMatchObject([{ label: '称呼', value: '阿夏' }])
+    f.state.plan = null
+    await f.say('忘掉刚才那个称呼')
+    expect((await f.service.memories('a')).items).toHaveLength(0)
+  })
+  it('keeps independent likes, updates a changed preference, and never changes a public profile', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('我喜欢推理小说。')
+    await f.say('我喜欢桂花乌龙茶。')
+    await f.say('我不喜欢推理小说。')
+    await f.say('我的笔名是望舒。')
+    const { items } = await f.service.memories('a')
+    expect(items.map(n => n.value)).toEqual(['望舒', '我不喜欢推理小说', '我喜欢桂花乌龙茶'])
+    expect(f.studio.account).not.toHaveBeenCalled()
+    expect(await f.service.workMemory('a', 'book', 'thread')).toMatchObject({ facts: [] })
+  })
+  it('keeps a deliberate clue scoped to a single book, corrects it and never turns a proposal into a decision', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('《雾港来信》周五停航，林汐却登了船，这是我埋的伏笔。')
+    const notes = () => f.store.read().account.notes
+    expect(notes()).toHaveLength(1)
+    const id = notes()[0].id
+    expect(workReference(notes(), 'book', '林汐在周五登船是时间矛盾吗？')).toContain('我埋的伏笔')
+    expect(workReference(notes(), 'elsewhere', '周五登船')).toBeNull()
+    await f.say('要不让林汐其实没上船？', 'book')
+    await f.say('试试结局 B', 'book')
+    await f.say('角色说「以后叫我阿夏」', 'book')
+    await f.say('这次只查时间线。', 'book')
+    expect(notes()).toHaveLength(1)
+    await f.say('我换主意了，周五那段确实写错了。', 'book')
+    expect(notes()).toMatchObject([{ id, value: '周五那段确实写错了' }])
+    expect(workReference(notes(), 'book', '核对周五')).not.toContain('我埋的伏笔')
+    await f.say('决定采用结局 B。', 'book')
+    expect(notes()).toHaveLength(2)
+    expect(workReference(notes(), 'book', '选定结局了吗')).toContain('结局 B')
+    expect(f.studio.send).not.toHaveBeenCalled()
+    expect(f.pictures.draw).not.toHaveBeenCalled()
+  })
+  it('revalidates source revisions, edits an exact item and does not add synthetic management messages', async () => {
+    const f = fixture()
+    await f.adopt()
+    const source = command({ kind: 'chat', text: '帮我看看第一章。', novelId: 'book' })
+    await f.service.execute('a', source)
+    const confirm = command({ kind: 'chat', text: '这是伏笔，别提前揭开。', replyTo: { turnId: source.id, side: 'ink' } })
+    await f.service.execute('a', confirm)
+    const live = await f.service.memories('a')
+    expect(live.items).toMatchObject([{ origin: confirm.id, scope: { kind: 'work', novelId: 'book' } }])
+    expect(live.items[0].stale).toBeUndefined()
+    f.studio.readable.mockResolvedValue({ books: new Set(['book']), sessions: new Map(), chapters: new Map() })
+    expect((await f.service.memories('a')).items[0].stale).toBe(true)
+    expect((await f.service.workMemory('a', 'book', 'thread'))?.facts).toEqual([])
+    const before = await f.view()
+    const note = live.items[0]
+    const update = { kind: 'remember', noteId: note.id, scope: note.scope, label: note.label, value: '新的设定', version: live.version } as const
+    const edit = command(update)
+    const saved = await f.service.execute('a', edit)
+    expect(saved.memoryChanged).toBe(true)
+    expect(await f.boot().execute('a', edit)).toEqual(saved)
+    expect((await f.act({ ...update, value: '旧设备' })).memoryChanged).toBeUndefined()
+    const changed = await f.service.memories('a')
+    expect(changed.items[0].stale).toBeUndefined()
+    expect(changed.items[0].origin).toBeUndefined()
+    expect((await f.service.workMemory('a', 'book', 'thread'))?.facts[0].value).toBe('新的设定')
+    const remove = await f.act({ kind: 'forget', version: changed.version, manage: true, noteId: note.id })
+    expect(remove.memoryChanged).toBe(true)
+    expect((await f.service.memories('a')).items).toEqual([])
+    expect((await f.view()).turns).toEqual(before.turns)
+    expect((await f.view()).inbox).toEqual(before.inbox)
+  })
+  it('paginates the memory notebook with equal timestamps and omits books after access is lost', async () => {
+    const f = fixture()
+    await f.adopt()
+    for (let i = 0; i < 35; i++) await f.say('记住：路线' + i + '：经过海岸', 'book')
+    const first = await f.service.memories('a')
+    expect(first.items).toHaveLength(30)
+    const next = await f.service.memories('a', first.before)
+    expect(next.items).toHaveLength(5)
+    expect(new Set([...first.items, ...next.items].map(n => n.id)).size).toBe(35)
+    expect((await f.service.memories('b')).items).toHaveLength(0)
+    expect((await f.service.memories('a', randomUUID())).items).toHaveLength(0)
+    f.state.allowed = false
+    expect((await f.service.memories('a')).items).toHaveLength(0)
+  })
+  it('searches exact old conversation terms without reviving retracted claims or sending the archive to the model', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.say('印章的暗号是木芙蓉。', 'book')
+    await f.say('记住，印章是木芙蓉。', 'book')
+    await f.say('叫我阿夏')
+    for (let i = 0; i < 27; i++) await f.say('闲聊第' + i + '句。', 'book')
+    const lookup = async () => {
+      f.post.mockResolvedValueOnce({ ...receipt(''), calls: [{ id: 'earlier', type: 'function',
+        function: { name: 'ink_find', arguments: JSON.stringify({ area: 'history', keyword: '印章' }) } }] })
+      await f.say('我隐约有点印象，能帮我想想吗？', 'book')
+      return JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages.filter(m => m.role === 'tool'))
+    }
+    expect(await lookup()).toContain('木芙蓉')
+    await f.say('忘掉印章', 'book')
+    expect(await lookup()).not.toContain('木芙蓉')
+    expect((await f.service.memories('a')).items).toMatchObject([{ value: '阿夏' }])
+  })
+  it('finds both a named subject and an older clue cited only in another note, across case differences', () => {
+    const notes = Array.from({ length: 96 }, (_, i): Note => ({ label: i ? '旁注' + i : '旧船票',
+      value: i === 1 ? '暗号写作 Bluebird' : '潮汐一览', id: 'm' + i, scope: { kind: 'personal' }, updated: i }))
+    expect(selectedNotes(notes, '旧船票和“BLUEBIRD”还记得吗？', 2).map(n => n.id)).toEqual(['m0', 'm1'])
+  })
+  it('validates the shortlisted chapter revisions and replaces a stale favorite without ever returning it', async () => {
+    const f = fixture()
+    const notes = Array.from({ length: 1200 }, (_, i): Note => ({ label: i ? '题记' + i : '旧船票',
+      value: '潮汐一览', id: 'm' + i, scope: { kind: 'work', novelId: 'book' }, updated: i,
+      basis: { chapterId: 'c' + i, savedAt: i } }))
+    const read = f.studio.readable.mockImplementation(async (_owner, refs) => ({
+      books: new Set(['book']), sessions: new Map(), chapters: new Map([...refs.chapters].map(id =>
+        [id, { novelId: 'book', savedAt: Number(id.slice(1)) }])),
+    }))
+    const find = () => relevantNotes(f.studio, 'a', notes, '旧船票', 'book', 3)
+    expect((await find()).map(n => n.id)).toEqual(['m0', 'm1199', 'm1198'])
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(read.mock.calls[0][1].chapters.size).toBe(3)
+    notes[0].basis!.savedAt++
+    expect((await find()).map(n => n.id)).toEqual(['m1199', 'm1198', 'm1197'])
+  })
+  it('bounds model input even after many long notes and keeps complete Unicode code points', () => {
+    const notes = Array.from({ length: 2000 }, (_, i): Note => ({ label: i ? '旁注' + i : '旧船票',
+      value: i ? '🧩'.repeat(310) : '暗号在背面', id: 'm' + i, scope: { kind: 'work', novelId: 'book' }, updated: i }))
+    const history = Array.from({ length: 24 }, () => ({ turn: { message: '🧩'.repeat(600), reply: { text: '长'.repeat(1200) } } })) as RecordEntry[]
+    const text = '之前的旧船票有什么线索？'
+    expect(selectedNotes(notes, text)[0].label).toBe('旧船票')
+    const input = JSON.stringify(conversationContext({ name: '小墨', look: 'ink' }, text, notes, history))
+    expect(input).toContain('暗号在背面')
+    expect(Buffer.byteLength(input)).toBeLessThan(12500)
+    expect(compact('🧩'.repeat(400), 150)).not.toMatch(/[\uD800-\uDFFF]/u)
+    expect(input).not.toMatch(/\\ud[89a-f]\w{2}/iu)
+  })
+})

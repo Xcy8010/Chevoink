@@ -1063,7 +1063,9 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
   const runId = params.runId
   const agent: AgentDefinition = getAgentDefinition(params.agentType ?? 'orchestrator')
   const controller = new AbortController()
-  const bus = createRunEventBus(runId, params.eventStartSeq ?? 0)
+  const bus = createRunEventBus(runId, params.eventStartSeq ?? 0, {
+    userId: params.userId, novelId: params.novelId, sessionId: params.sessionId,
+  })
 
   const registration = { controller, bus, sessionId: params.sessionId, userId: params.userId, eventStartSeq: params.eventStartSeq ?? 0, connectionStopReady: false }
   registerActiveRun(runId, registration)

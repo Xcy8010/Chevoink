@@ -135,7 +135,7 @@ export default function PersonalizationMemorySettings({ owner, memoryEnabled, se
     }
   }
 
-  return <PersonalizationGroup title="记忆">
+  return <PersonalizationGroup title="记忆" group="memory">
     <div className="studio-settings-row spacious">
       <div className="studio-settings-row-copy">
         <span className="studio-settings-row-title">全局记忆</span>

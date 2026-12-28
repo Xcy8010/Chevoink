@@ -9,6 +9,7 @@ export type SidebarTask = {
   lastActiveAt: string
   createdAt: string | null
   preview?: string
+  unstarted?: boolean
 }
 
 const dayNumber = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000

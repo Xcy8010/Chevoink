@@ -1,6 +1,7 @@
 import { auxiliaryTextModel } from './auxiliary-text-model.js'
 import { generateTextCompletion } from '../ai-service.js'
 import { prisma } from '../prisma.js'
+import { studioCommitted } from './studio-events.js'
 
 /**
  * 会话自动命名：用户首次对话且会话仍是默认标题时，让模型生成 6-12 字标题（仅一次）。
@@ -110,10 +111,11 @@ export async function autoNameSession(input: {
     }
 
     // Compare-and-set: a user/tool rename during generation wins atomically.
-    await prisma.agentSession.updateMany({
+    const changed = await prisma.agentSession.updateMany({
       where: { id: input.sessionId, userId: input.userId, novelId: input.novelId, title: session.title },
       data: { title },
     })
+    if (changed.count && title !== session.title) studioCommitted(input.userId, { novelId: input.novelId, sessionId: input.sessionId })
   } catch (error) {
     console.error('[agent-loop] 会话自动命名失败', input.sessionId, error)
   }

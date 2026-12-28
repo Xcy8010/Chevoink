@@ -22,6 +22,7 @@ import { limitedWritingDeliverySchema, limitedWritingOutcomeSchema } from './wri
 import { NEXT_PROMPT_MAX_LENGTH } from './next-prompt.js'
 import { hasIndependentObservation } from './execution-placement.js'
 import { contextUsageSchema } from '../../../shared/contracts/context-compaction-contracts.js'
+import { studioEventsCommitted } from './studio-events.js'
 
 /** Only this DB-locked allocator writes UI events for the durable protocol.
  * New source families retain their outbox rows until their projector is added;
@@ -109,7 +110,7 @@ async function priorFrameBodies(tx: RuntimeTx, sources: AgentExecutionOutbox[], 
 async function projectDurableBatch(userId: string, runId: string, limit: number, deadline?: number) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) runtimeError('RUNTIME_INPUT_INVALID', '事件批次大小无效。')
   const contentionScope = await readParentContentionScope(userId, runId)
-  return runtimeTransaction(async tx => {
+  const batch = await runtimeTransaction(async tx => {
     if (deadline !== undefined) {
       const remaining = deadline - Date.now()
       if (remaining <= 0) runtimeError('RUNTIME_CONTENTION_TIMEOUT', '数据库等待已超时，尚未执行。')
@@ -141,6 +142,8 @@ async function projectDurableBatch(userId: string, runId: string, limit: number,
     const latest = await tx.agentRunEvent.findFirst({ where: { runId }, orderBy: { seq: 'desc' }, select: { seq: true } })
     let seq = latest?.seq ?? 0
     const events: AgentStreamEvent[] = []
+    const current: AgentStreamEvent[] = []
+    const receipts = new Map<number, string>()
     const projectProviderPreview = createProviderPreviewProjector(tx)
     const prior = await priorFrameBodies(tx, sources, runId)
     const replayEvents: Prisma.AgentRunEventCreateManyInput[] = []
@@ -406,6 +409,10 @@ async function projectDurableBatch(userId: string, runId: string, limit: number,
         } else {
           await tx.agentRunEvent.create({ data: stored })
           await tx.agentEventProjection.create({ data: projection })
+          if ((!source.runId || source.runId === runId) && source.type !== 'provider.text.preview') {
+            current.push(event)
+            receipts.set(event.seq, source.id)
+          }
         }
         events.push(event)
       }
@@ -414,8 +421,11 @@ async function projectDurableBatch(userId: string, runId: string, limit: number,
       await tx.agentRunEvent.createMany({ data: replayEvents })
       await tx.agentEventProjection.createMany({ data: replayProjections })
     }
-    return { events, moreSources: consumed < sources.length || sources.length === limit }
+    return { events, moreSources: consumed < sources.length || sources.length === limit,
+      studio: { scope: { userId, novelId: root.novelId, sessionId: root.sessionId }, events: current, receipts } }
   }, { contentionScope: contentionScope ?? { userId, parentRootId: 'run:' + runId }, transactionDeadline: deadline })
+  if (batch.studio) studioEventsCommitted(batch.studio.scope, batch.studio.events, true, batch.studio.receipts)
+  return batch
 }
 
 /** A same-run bootstrap retry supersedes only its actual old pause. Both

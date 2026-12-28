@@ -7,20 +7,63 @@ function mount(component: InkComponent) {
   const paper = document.createElement('div')
   const act = vi.fn()
   const navigate = vi.fn()
+  const retryOne = vi.fn(async (_id: string) => {})
   const actions = { record: vi.fn(), paint: vi.fn(), forget: vi.fn() } as unknown as Parameters<typeof transcript>[1]
-  const list = transcript(paper, actions, { act, navigate, photo: vi.fn(), end: vi.fn() })
+  const list = transcript(paper, actions, { act, navigate, retryOne, photo: vi.fn(), end: vi.fn() })
   const turn: InkTurn = {
     id: 'delivery', resultOf: 'original', at: new Date().toISOString(),
     reply: { text: '我看过了。', component },
   }
   const render = (row = turn) => list.render([row])
   render()
-  return { paper, list, render, act, navigate, turn }
+  return { paper, list, render, act, navigate, turn, retryOne }
 }
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('assistant message controls', () => {
+  it.each(['unanswered', 'not-sent'] as const)('keeps %s outside speech, actions and reaction targets', delivery => {
+    const { paper, render, turn, retryOne } = mount({ kind: 'recheck' })
+    const sent = { ...turn, message: '你会啥？', resultOf: undefined }
+    render({ ...sent, reply: { text: '', delivery } })
+    const original = paper.querySelector('.bubble.user')
+    expect(original?.textContent).toBe(sent.message)
+    expect(paper.querySelector('.delivery.failed[role=status]')?.textContent).toBe('发送失败')
+    expect(paper.querySelector('.bubble.ink,.rx-tools,.message-options,[data-msg]')).toBeNull()
+    expect(paper.querySelectorAll('button')).toHaveLength(1)
+    const button = original!.querySelector<HTMLButtonElement>('.retry-one[aria-label="重试"]')!
+    button.click()
+    button.click()
+    expect(retryOne.mock.calls).toEqual([[sent.id]])
+    render({ ...sent, reply: { text: '要不要一起想想那个开头？' } })
+    expect(paper.querySelector('[role=status]')).toBeNull()
+    expect(paper.querySelectorAll('.bubble.ink')).toHaveLength(1)
+    expect(paper.querySelector('.bubble.user')).toBe(original)
+    expect(paper.querySelector('.retry-one')).toBeNull()
+  })
+  it('retries exactly the clicked message and leaves ordinary text and unrelated rechecks alone', () => {
+    const { list, turn, paper, retryOne } = mount({ kind: 'recheck' })
+    const sent = { ...turn, message: '你好', resultOf: undefined }
+    const first = { ...sent, id: 'first' }
+    const second = { ...sent, id: 'second', reply: { text: '', delivery: 'not-sent' as const } }
+    const text = '这条还没发出去。先留在这里，稍后再试吧。'
+    const normal = { ...sent, id: 'third', reply: { text } }
+    const other = { ...sent, id: 'fourth', reply: { text: '上次还在核对', component: { kind: 'recheck' as const, request: 'prior' } } }
+    list.render([first, second, normal, other])
+    expect(paper.querySelectorAll('.retry-one')).toHaveLength(2)
+    expect(paper.textContent).toContain(text)
+    expect(paper.textContent).toContain(other.reply.text)
+    const original = list.find('second')
+    original!.querySelector<HTMLButtonElement>('.retry-one')!.click()
+    expect(retryOne.mock.calls).toEqual([['second']])
+    list.render([first, { ...second, pending: true }, normal, other])
+    expect(list.find('second')).toBe(original)
+    expect(paper.querySelectorAll('.retry-one')).toHaveLength(1)
+    list.render([first, { ...second, reply: { text: '已收到' } }, normal, other])
+    expect(list.find('second')).toBe(original)
+    expect(paper.querySelectorAll('.bubble.user')).toHaveLength(4)
+    expect(list.find('first')?.querySelector('.retry-one')).toBeTruthy()
+  })
   it('keeps a picture command outside the message and sends its original source once', () => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
     const { paper, act, render, list } = mount({ kind: 'picture', url: '/api/ink-assistant/pictures/abc' })

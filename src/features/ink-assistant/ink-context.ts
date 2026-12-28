@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react'
 import type { InkInbox, InkView } from '../../../shared/contracts/ink-assistant'
 import type { InkIdentity, PetPreferences } from './ink-client'
+import type { PortraitScope } from './motion/portrait-journey'
+import type { DraftScope } from './thread/use-ink-draft'
 
 export type InkSessionState = {
   owner: string
@@ -10,6 +12,8 @@ export type InkSessionState = {
   full: boolean
   mini: boolean
   pet: PetPreferences
+  portrait: PortraitScope
+  draft: DraftScope
   setPet: (value: Partial<PetPreferences>) => void
   togglePet: () => void
   open: () => void
@@ -19,7 +23,8 @@ export type InkSessionState = {
   refresh: (broadcast?: boolean) => void
   updated: (view: InkView) => void
   novelId?: string
-  binding: { current: { open: () => void; settings: () => void; sessionId?: string } | null }
+  binding: { current: { open: () => void; settings: () => void; sessionId?: string
+    follow?: (path: string, sessionId?: string) => 'blocked' | 'selected' | undefined } | null }
 }
 export const InkContext = createContext<InkSessionState | null>(null)
 export const useInk = () => useContext(InkContext)

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { BOOTSTRAP_NOVEL_SUMMARY } from '../../shared/contracts/novel-publish.js'
 import { prisma } from '../../api/lib/prisma.js'
+import { queuePayload, studioBridge } from '../../api/lib/ink-assistant/workspace.js'
 import * as appReleases from '../../api/lib/app-releases.js'
 import * as credits from '../../api/lib/credits.js'
 import * as durableRollout from '../../api/lib/agent/fresh-durable-rollout.js'
@@ -92,6 +93,17 @@ describe.runIf(available)('completed durable question followup', () => {
         options: [{ label: '帮我设计一张封面，并设为作品封面。' }, { label: '开始写大纲' }] })
       if (!question) throw new Error('Expected completed followup question')
       const { requestId, callId } = question
+      const studio = studioBridge(prisma)
+      const target = (await studio.target(f.userId, f.novelId, f.sessionId))!
+      const order = { queueId: crypto.randomUUID(), target, sender: '小墨', mode: 'delegate' as const, prompt }
+      await prisma.agentQueuedRequest.create({ data: { id: order.queueId, userId: f.userId, sessionId: f.sessionId,
+        runId: f.runId, revision: 1, status: 'dispatched',
+        payload: { ...queuePayload(order), inkOrigin: { version: 1, name: order.sender } } } })
+      expect(await studio.inspect(f.userId, order)).toEqual({ kind: 'question', key: requestId })
+      const readStatus = () => studio.taskState(f.userId, f.novelId, f.sessionId, f.runId)
+      const list = () => studio.tasks(f.userId, { novelId: f.novelId, session: f.sessionId })
+      expect(await readStatus()).toMatchObject({ state: 'live', waiting: { kind: 'question', key: requestId } })
+      expect(await list()).toEqual([{ target, status: '等你回复' }])
       const offer = await prisma.agentExecutionOutbox.findUniqueOrThrow({ where: { id: requestId } })
       expect(offer).toMatchObject({ runId: f.runId, taskRootId: f.rootId, type: 'question.followup.offered' })
       await expect(resolveLoopRunQuestion(f.userId, f.runId, 'different-call', { answer: '开始写大纲' }, requestId))
@@ -139,6 +151,9 @@ describe.runIf(available)('completed durable question followup', () => {
         expect(await countRuns()).toBe(before + 1)
       }
       expect(await readQuestion()).toBeNull()
+      expect(await studio.inspect(f.userId, order)).toBe('done')
+      expect(await readStatus()).toMatchObject({ state: 'done' })
+      if (scenario === 'cancel') expect(await list()).toEqual([{ target, status: '已完成', completedRun: f.runId }])
       expect(sourceBefore.status).toBe('completed')
       expect(await prisma.agentRun.findUniqueOrThrow({ where: { id: f.runId }, select: { status: true, finishedAt: true, usage: true } })).toEqual(sourceBefore)
       expect(await prisma.agentProviderUsageReceipt.count({ where: { attempt: { operation: { taskRootId: f.rootId } } } })).toBe(usageBefore)

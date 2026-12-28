@@ -1,14 +1,19 @@
-import { cost, type Hold } from './allowance.js'
+import { cost, reservations, type Hold } from './allowance.js'
 import type { InkModel, ReceiptQuery } from './model.js'
-import type { Funding, InkStore } from './store.js'
+import type { ControlAccount, InkStore } from './store.js'
+
+export function reservationFor(account: ControlAccount, request: string) {
+  return [account, account.platform].flatMap(reservations).find(row => row.hold.request === request)
+}
 
 export function onResponse(store: InkStore, owner: string, request: string) {
   return async (id: string) => {
     if (!/^[0-9]{23}[0-9A-Za-z]{16}$/.test(id)) return
-    await store.locked(owner, async ({ account }) => {
-      const fund = account.platform.budget.hold?.request === request ? account.platform : account
-      const hold = fund.budget.hold
-      if (fund.proof || hold?.request !== request || hold.phase === 'prepared' ||
+    await store.control(owner, async ({ account }) => {
+      const row = reservationFor(account, request)
+      if (!row || row.slot.proof) return
+      const { hold } = row
+      if (hold.phase === 'prepared' ||
         hold.gateway || hold.dispatchedAt == null) return
       hold.gateway = { id, checks: 0, next: hold.dispatchedAt + 120_000 }
     })
@@ -31,21 +36,22 @@ export function claimReceipt(hold: Hold, now: number): Check | undefined {
 export async function recoverOriginal(store: InkStore, model: InkModel, owner: string, { request, ...query }: Check, now: () => number) {
   const proof = await model.recover?.(query).catch(() => null)
   if (!proof || proof.id !== query.id || !Number.isSafeInteger(proof.quota) || proof.quota <= 0) return false
-  return store.locked(owner, async ({ account }) => {
-    const fund: Funding = account.platform.budget.hold?.request === request ? account.platform : account
-    const hold = fund.budget.hold
-    if (fund.proof || hold?.request !== request || hold.phase !== 'unresolved' ||
+  return store.control(owner, async ({ account }) => {
+    const row = reservationFor(account, request)
+    if (!row || row.slot.proof) return false
+    const { hold, slot } = row
+    if (hold.phase !== 'unresolved' ||
       hold.gateway?.id !== query.id || hold.dispatchedAt !== query.dispatchedAt ||
       hold.tariff.routeRevision !== query.routeRevision || hold.tariff.model !== query.model) return false
     const observed = { request, receipt: 'yunshu:' + query.id, receivedAt: now() }
     if (proof.kind === 'refunded') {
-      fund.proof = { ...observed, refundedQuota: proof.quota,
+      slot.proof = { ...observed, refundedQuota: proof.quota,
         usage: { input: 0, output: 0, read: 0, shortWrite: 0, hourWrite: 0 } }
     } else {
       try {
         if (cost(hold.tariff, proof.usage) > hold.ceiling) return false
       } catch { return false }
-      fund.proof = { ...observed, usage: proof.usage }
+      slot.proof = { ...observed, usage: proof.usage }
     }
     return true
   })

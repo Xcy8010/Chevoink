@@ -1,4 +1,5 @@
 import { PlanName } from '@/components/PlanName'
+import { useLinkFocus } from '@/features/ink-assistant/ink-link-focus'
 import { MessageSquareMore, Share2, Trash2 } from 'lucide-react'
 import ReportAction from '@/features/governance/ReportAction'
 import { useMemo, useState } from 'react'
@@ -16,6 +17,7 @@ import { cn } from '@/lib/utils'
 
 type CommentListProps = {
   comments: Comment[]
+  destination?: { id: string; entry: string }
   /** 回复成功后的回调（供上层刷新评论列表） */
   onReplied?: () => void
   /** 提供时（手机端）回复按钮交给上层底部评论栏接管，不再展开内联回复框 */
@@ -75,7 +77,8 @@ function buildThreads(comments: Comment[]): { threads: CommentThread[]; byId: Ma
   }
 }
 
-export default function CommentList({ comments, onReplied, onReply }: CommentListProps) {
+export default function CommentList({ comments, onReplied, onReply, destination }: CommentListProps) {
+  const reveal = useLinkFocus<HTMLDivElement>(destination?.entry)
   const toast = useToast()
   const sessionUser = useShellStore((shell) => shell.sessionUser)
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null)
@@ -138,7 +141,10 @@ export default function CommentList({ comments, onReplied, onReply }: CommentLis
     const parent = options.isReply && comment.parentId ? byId.get(comment.parentId) ?? null : null
 
     return (
-      <div key={comment.id} className={cn('relative flex gap-3', options.isReply && 'pt-4')}>
+      <div key={comment.id} ref={destination?.id === comment.id ? reveal : undefined}
+        tabIndex={destination?.id === comment.id ? -1 : undefined}
+        className={cn('relative flex gap-3', options.isReply && 'pt-4',
+          destination?.id === comment.id && 'scroll-mt-32 rounded-lg focus:bg-[var(--surface-muted)]')}>
         {/* X 式关系线：顶层评论有回复时从头像下方引出，回复行的线穿过左侧连到下一条 */}
         {!options.isReply && options.hasReplies ? (
           <span aria-hidden className="absolute bottom-0 left-[17px] top-10 w-0.5 bg-[var(--border-subtle)]" />

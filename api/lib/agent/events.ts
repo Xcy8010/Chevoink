@@ -2,6 +2,7 @@ import { publicAgentProgressEvent } from '../../../shared/agent-progress.js'
 import { publicReviewExecution } from '../../../shared/review-lifecycle.js'
 import type { AgentStreamEvent, AgentStreamEventBody } from '../../../shared/contracts/index.js'
 import { prisma } from '../prisma.js'
+import { studioEventsCommitted, type StudioSession } from './studio-events.js'
 import type { Prisma } from '@prisma/client'
 
 /**
@@ -73,10 +74,13 @@ export class RunEventBus {
   private committingTerminal = false
   private terminalWrite: Promise<unknown> | null = null
 
-  constructor(runId: string, initialSeq = 0) {
+  private readonly studio?: StudioSession
+
+  constructor(runId: string, initialSeq = 0, studio?: StudioSession) {
     if (!Number.isSafeInteger(initialSeq) || initialSeq < 0) throw new Error('无效的事件序号')
     this.runId = runId
     this.seq = initialSeq
+    this.studio = studio
   }
 
   emit(body: AgentStreamEventBody): AgentStreamEvent {
@@ -117,6 +121,7 @@ export class RunEventBus {
       || this.pendingPersist.length || this.flushPromise) throw new Error('已持久启动事件不匹配当前事件顺序')
     this.seq = event.seq
     this.history.push(event)
+    studioEventsCommitted(this.studio, [event])
     for (const listener of this.listeners) {
       try { listener(event) } catch { /* Publication cannot undo committed start. */ }
     }
@@ -193,6 +198,7 @@ export class RunEventBus {
       }, options)
       this.terminalWrite = transaction
       const result = await transaction
+      studioEventsCommitted(this.studio, events)
       let published = false
       return { result, publish: () => {
         if (published) return
@@ -271,15 +277,16 @@ export class RunEventBus {
       })
       // Only the confirmed prefix is removed; emits during await remain queued.
       this.pendingPersist.splice(0, batch.length)
+      studioEventsCommitted(this.studio, batch)
     }
   }
 }
 
 const busByRun = new Map<string, RunEventBus>()
 
-export function createRunEventBus(runId: string, initialSeq = 0): RunEventBus {
+export function createRunEventBus(runId: string, initialSeq = 0, studio?: StudioSession): RunEventBus {
   if (busByRun.has(runId)) throw new Error('事件总线尚未完成清理，不能覆盖')
-  const bus = new RunEventBus(runId, initialSeq)
+  const bus = new RunEventBus(runId, initialSeq, studio)
   busByRun.set(runId, bus)
   return bus
 }

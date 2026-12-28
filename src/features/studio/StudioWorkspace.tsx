@@ -7,6 +7,9 @@ import { StudioPresence } from './components/StudioPresence'
 import { createPortal } from 'react-dom'
 import { defaultWorkConversation, useDesktopConversationHost, WorkConversationContext } from './components/work-conversation-context'
 import { useInk } from '@/features/ink-assistant/ink-context'
+import { studioDestination } from '@/features/ink-assistant/ink-destinations'
+import { reconcileInkStudio } from '@/features/ink-assistant/ink-studio-sync'
+import { newerBookTitle, newerTaskTitles } from '@/features/ink-assistant/ink-studio-titles'
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ComponentProps } from 'react'
@@ -620,8 +623,10 @@ export default function StudioWorkspace() {
     onBack: () => workspaceBack.current?.(),
     onResume: () => {
       // SSE 以 seq 去重续传；这里只失效查询缓存，不重新启动 run，避免 APP 切后台造成重复写入。
-      void queryClient.invalidateQueries({ queryKey: ['studio', activeNovelId] })
-      refreshWorkspaceNavigation()
+      if (!bufferedEditor.current() && !isNovelFormDirty(currentNovelStateRef.current, novelFormStateRef.current)) {
+        void queryClient.invalidateQueries({ queryKey: ['studio', activeNovelId], exact: true })
+      }
+      if (!reconcileInkStudio(queryClient)) refreshWorkspaceNavigation()
     },
   }), [activeNovelId, queryClient, refreshWorkspaceNavigation])
 
@@ -1979,6 +1984,12 @@ export default function StudioWorkspace() {
   }, [currentNovel, myNovelsQuery.data, navigationSessionsQuery.data?.items])
   const activeNovelOptions = useMemo(() => novelOptions.filter(novel => novel.status !== 'archived'), [novelOptions])
 
+  useEffect(() => {
+    const items = navigationSessionsQuery.data?.items
+    if (!items?.length || !taskUiUserId || agentStateNovelId !== activeNovelId || agentSessionsResolving) return
+    setAgentTaskWindows(current => newerTaskTitles(current, items, taskUiUserId, activeNovelId))
+  }, [navigationSessionsQuery.data?.items, taskUiUserId, activeNovelId, agentStateNovelId, agentSessionsResolving])
+
   const activityChapters = useMemo(() => new Map(
     chapters.filter(chapter => chapter.novelId === activeNovelId).map(chapter => [chapter.id, chapter]),
   ), [activeNovelId, chapters])
@@ -2292,6 +2303,8 @@ export default function StudioWorkspace() {
       title: taskWindow.title,
       updatedAt: taskWindow.updatedAt,
       temporary: taskWindow.temporary,
+      unstarted: taskWindow.temporary && !taskWindow.sessionId && !taskWindow.customNamed && !taskWindow.firstPromptSubmitted &&
+        !taskWindow.prompt && !taskWindow.artifacts.length,
       prompt: taskWindow.prompt,
       artifactsCount: taskWindow.artifacts.length,
     })).sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime()),
@@ -2757,6 +2770,22 @@ export default function StudioWorkspace() {
       window.clearTimeout(timeoutId)
     }
   }, [novelDirty, novelForm, currentNovel?.id, activeNovelId, saveNovelMutation])
+
+  useEffect(() => {
+    if (!taskUiUserId || !currentNovel || !novelForm || currentNovel.id !== activeNovelId ||
+      saveNovelMutation.isPending || studioQuery.isPlaceholderData || studioQuery.isFetching) return
+    const row = myNovelsQuery.data?.find(item => item.id === activeNovelId)
+    const next = row && newerBookTitle(currentNovel, novelForm, row, taskUiUserId)
+    if (!next) return
+    setCurrentNovel(next.novel)
+    setNovelForm(next.form)
+    const oldCover = currentNovel.displayTitle?.trim() || currentNovel.title
+    setCoverForm(form => form?.novelTitle === oldCover ? { ...form, novelTitle: next.cover } : form)
+    syncStudioPayload(prior => prior?.novel.id === activeNovelId ? { ...prior, novel: {
+      ...prior.novel, title: row.title, displayTitle: row.displayTitle, updatedAt: row.updatedAt,
+    } } : prior)
+  }, [activeNovelId, currentNovel, myNovelsQuery.data, novelForm, saveNovelMutation.isPending,
+    studioQuery.isPlaceholderData, studioQuery.isFetching, syncStudioPayload, taskUiUserId])
 
   function handleSaveNovel() {
     if (!novelForm || saveNovelMutation.isPending) {
@@ -4288,13 +4317,35 @@ export default function StudioWorkspace() {
     openStudioSurface({ kind: 'settings', section, depth: (studioSettings?.depth ?? 0) + 1 })
   }
 
+  const openInspector = useCallback((tab: 'skills' | 'context', mobile: boolean) => {
+    if (mobile) setMobileView(tab)
+    else if (workspacePerspective === 'work') {
+      setWorkInspectorTab(tab)
+      setWorkRightOpen(true)
+    } else {
+      setIdeSidebarTab(tab)
+      setIdeTreeOpen(true)
+    }
+  }, [workspacePerspective, setIdeSidebarTab, setIdeTreeOpen, setWorkInspectorTab, setWorkRightOpen])
+
   useEffect(() => {
-    if (searchParams.get('settings') !== 'companion' || !currentNovel || !activeAgentTaskWindow) return
+    const destination = studioDestination(searchParams.get('settings'))
+    if (!destination || currentNovel?.id !== activeNovelId || !activeAgentTaskWindow || studioQuery.isPlaceholderData ||
+      agentStateNovelId !== activeNovelId || agentSessionsResolving || searchParams.has('session')) return
     const params = new URLSearchParams(searchParams)
     params.delete('settings')
+    if (destination.panel) {
+      if (destination.panel === 'work-memory') {
+        if (!requestStudioPhoneVerification()) openInspector('context', !desktopLayout)
+      } else {
+        queryClient.setQueryData(['studio-skills-library-tab'], destination.panel === 'styles')
+        openInspector('skills', !desktopLayout)
+      }
+    }
     setSearchParams(params, { replace: true, state: { ...location.state, workspaceVisit: makeVisit(activeAgentTaskWindow, workspacePerspective),
-      studioSurface: { kind: 'settings', section: 'companion', depth: 1 } }, preventScrollReset: true })
-  }, [searchParams, setSearchParams, currentNovel, activeAgentTaskWindow, location.state, workspacePerspective, makeVisit])
+      studioSurface: destination.section ? { kind: 'settings', ...destination, depth: 1 } : undefined }, preventScrollReset: true })
+  }, [searchParams, setSearchParams, currentNovel, activeAgentTaskWindow, location.state, workspacePerspective, makeVisit,
+    activeNovelId, studioQuery.isPlaceholderData, agentStateNovelId, agentSessionsResolving, desktopLayout, queryClient, openInspector])
 
   function allowInspectorTab(tab: string) {
     return (tab !== 'memory' && tab !== 'context') || !requestStudioPhoneVerification()
@@ -4831,20 +4882,7 @@ export default function StudioWorkspace() {
           hideHeader={false}
           referenceOptions={composerReferenceOptions}
           onOpenStudioSettings={openStudioSettings}
-          onOpenSkills={() => {
-            // 「+」菜单里的“管理技能”：按当前视角把技能面板所在的侧栏直接展开
-            if (mobileIntegratedHeader) {
-              setMobileView('skills')
-              return
-            }
-            if (workspacePerspective === 'work') {
-              setWorkInspectorTab('skills')
-              setWorkRightOpen(true)
-              return
-            }
-            setIdeSidebarTab('skills')
-            setIdeTreeOpen(true)
-          }}
+          onOpenSkills={() => openInspector('skills', mobileIntegratedHeader)}
         />
       )
   }
@@ -5056,7 +5094,17 @@ export default function StudioWorkspace() {
     && pendingMobileNovelAction.epoch === workspaceOwnerRef.current.epoch
     ? mobileActions.find(action => action.key === pendingMobileNovelAction.key)
     : undefined
-  const inkOutlet = <InkWorkspace sessionId={activeAgentTaskWindow?.sessionId ?? undefined} onOpen={() => {
+  const inkOutlet = <InkWorkspace sessionId={activeAgentTaskWindow?.sessionId ?? undefined} workspace={{
+    owner: taskUiUserId, novelId: activeNovelId, sessionId: agentSessionId, draftScope: taskUiScope,
+    ready: workPanelReady && !switchingWork && !agentSessionsResolving && !sessionResolutionError && !workspaceDialogBusy &&
+      !studioQuery.isError && activeAgentTaskWindow?.sessionId === agentSessionId,
+    dual: featureFlags.dualWorkspace, perspective: workspacePerspective,
+    change: value => {
+      setWorkspacePerspective(value)
+      if (!desktopLayout) setMobileView(value === 'work' ? 'assistant' : 'editor')
+      rememberWorkspaceVisit(makeVisit(activeAgentTaskWindow, value))
+    },
+  }} onOpen={() => {
     if (ink?.full && !studioSettings) return
     const prior = makeVisit(activeAgentTaskWindow, workspacePerspective)
     rememberWorkspaceVisit(prior)
@@ -5066,7 +5114,25 @@ export default function StudioWorkspace() {
     navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, {
       state: { ...location.state, workspaceVisit: prior, studioSurface: undefined }, preventScrollReset: true,
     })
-  }} onSettings={() => openStudioSettings('companion')} />
+  }} onSettings={() => openStudioSettings('companion')} onFollow={(path, sessionId) => {
+    const base = '/studio/novel/' + activeNovelId
+    const sameWork = path === base || path.startsWith(base + '?')
+    if (agentRunState.active && (!sameWork || (sessionId && sessionId !== agentSessionId))) {
+      toast.info('当前任务正在生成，请稍后再切换。')
+      return 'blocked'
+    }
+    if (!sameWork || !sessionId) return
+    // Session query parameters hydrate a new workspace only. In a mounted
+    // work, use the sidebar's draft-safe selector, including its error path.
+    if (agentSessionsResolving || switchingWork || workspaceDialogBusy || agentStateNovelId !== activeNovelId) {
+      toast.info('创作区正在切换，请稍后再试。')
+      return 'blocked'
+    }
+    if (!desktopLayout) setMobileView('assistant')
+    else if (workspacePerspective === 'ide') setIdeAgentOpen(true)
+    void handleSelectAgentTaskWindow(sessionId)
+    return 'selected'
+  }} />
   const mobileConversationOwner = workspaceOwnerRef.current
   return (
     <>
@@ -5638,6 +5704,7 @@ export default function StudioWorkspace() {
         <StudioSettingsDialog
           open={studioSettingsOpen}
           section={studioSettings?.section ?? 'general'}
+          focus={studioSettings?.focus}
           onSectionChange={openStudioSettings}
           onClose={returnFromSettings}
           onOpenImportHistory={importHistoryAvailable ? () => { openImportHistory(); returnFromSettings() } : undefined}

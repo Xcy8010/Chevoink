@@ -37,6 +37,8 @@ import { beginDurableChat, type DurableChatExecution } from './agent/runtime-pro
 import { validateModelCursor } from './agent/runtime-model-cursor.js'
 import { PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_QUOTA_EXCEEDED_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE } from '../../shared/agent-interruption.js'
 import type { ToolHistoryReceipt } from './agent/runtime-model-history.js'
+import { unsafeCreditSnapshot } from './agent/tools/account-credit-snapshot.js'
+import { withVerifiedCreditPages } from './agent/tools/account-credit-archive.js'
 import { projectPersonalizedMessages, type PersonalizationContext } from './agent/personalization-context.js'
 import { STALE_PERSONALIZATION_REQUEST } from './agent/runtime-personalization.js'
 import type { settleProviderOperation } from './agent/runtime-settlement.js'
@@ -1109,7 +1111,9 @@ async function sendChatWithTools(params: ChatWithToolsParams, useConfirmedAltern
     .update(JSON.stringify(['responses-tool-continuation', ...routeIdentity,
       params.durableExecution?.lease.taskRootId ?? params.usageLog.agentRunId ?? null,
       params.usageLog.targetId ?? null])).digest('hex') : undefined
-  const projectedMessages = frozenRequest ? params.messages : projectPersonalizedMessages(params.modelHistory ?? params.messages, params.personalization)
+  const taskRootId = params.durableExecution?.lease.taskRootId
+  const projectedMessages = frozenRequest ? params.messages : await withVerifiedCreditPages(prisma, taskRootId,
+    verified => projectPersonalizedMessages(params.modelHistory ?? params.messages, params.personalization, verified))
   if (!frozenRequest && params.textOnlyModel && params.textOnlyWebQuestionRequired) {
     projectedMessages.push({ role: 'system', content: textOnlyWebQuestionGuidance })
   }
@@ -1239,6 +1243,10 @@ async function sendChatWithTools(params: ChatWithToolsParams, useConfirmedAltern
     price: params.durableExecution.price ?? await resolveDurableTokenPrice(params.durableExecution.lease, params.durableExecution.operationKey,
       tier, params.usageLog.multiplierBps ?? 10000),
     admit: async () => {
+      // Only an unsent attempt reaches admission. Keep its frozen body and any earlier receipt intact.
+      if (frozenRequest && await withVerifiedCreditPages(prisma, taskRootId, verified => unsafeCreditSnapshot(frozenRequest.body, verified))) {
+        throw new DataAccessError(409, 'RUNTIME_ACCOUNT_CONTEXT_STALE', '原请求里有旧版额度明细，已停止发送。请在原会话重新查询最新用量。')
+      }
       await assertGovernanceAllowed(params.usageLog.userId, 'agent')
       params.signal?.throwIfAborted()
       ensureTextProviderConfigured(params.providerApiKey)

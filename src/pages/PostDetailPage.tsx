@@ -31,7 +31,8 @@ function PostDetailContent({ postId }: { postId?: string }) {
   const queryClient = useQueryClient()
   const viewerId = useShellStore(shell => shell.sessionUser?.id)
   const refreshThread = () => postId && refreshComments(queryClient, 'post', postId, viewerId)
-  const { state } = useLocation()
+  const { state, search, key } = useLocation()
+  const commentId = new URLSearchParams(search).get('commentId')
   const communitySearch = typeof state?.communitySearch === 'string' && state.communitySearch.startsWith('?')
     ? state.communitySearch
     : ''
@@ -184,9 +185,12 @@ function PostDetailContent({ postId }: { postId?: string }) {
             </div>
 
             <div className="mobile-empty-column mt-5">
+              {commentId && !detailQuery.isFetching && !comments.some(item => item.id === commentId) &&
+                <p role="status" className="py-2 text-sm text-[var(--text-secondary)]">这条评论暂时不可见。</p>}
               {comments.length > 0 ? (
                 <CommentList
                   comments={comments}
+                  destination={commentId ? { id: commentId, entry: key } : undefined}
                   onReplied={refreshThread}
                   onReply={isDesktop ? undefined : handleReplyComment}
                 />

@@ -282,14 +282,15 @@ export async function getPostDetailData(postId: string, viewerUserId?: string | 
 
 
 
-export async function createPostData(userId: string, input: CreatePostRequest): Promise<Post> {
-  await assertGovernanceAllowed(userId, 'post')
-  await ensureUserExists(userId)
+export async function createPostData(userId: string, input: CreatePostRequest, transaction?: Prisma.TransactionClient): Promise<Post> {
+  const db = transaction ?? prisma
+  await assertGovernanceAllowed(userId, 'post', db)
+  await ensureUserExists(userId, db)
   ensureNonEmptyText(input.content, 'content')
 
   // 分享作者卡片：先校验目标用户存在，避免外键报错变成 500
   if (input.sharedUserId) {
-    const sharedUser = await prisma.user.findUnique({ where: { id: input.sharedUserId } })
+    const sharedUser = await db.user.findUnique({ where: { id: input.sharedUserId } })
     if (!sharedUser) {
       throw new DataAccessError(404, 'USER_NOT_FOUND', '未找到要分享的作者。')
     }
@@ -298,7 +299,7 @@ export async function createPostData(userId: string, input: CreatePostRequest): 
   // 服务端解析 # 为准（方案 18 §3.2）：自动创建缺失话题，单帖上限 5 个
   const topicNames = extractTopicNames(input.content)
 
-  const post = await prisma.$transaction(async (tx) => {
+  const create = async (tx: Prisma.TransactionClient) => {
     const topicIds: string[] = []
     for (const name of topicNames) {
       const existing = await tx.topic.findUnique({ where: { name } })
@@ -360,8 +361,8 @@ export async function createPostData(userId: string, input: CreatePostRequest): 
     })
 
     return created
-  })
-
+  }
+  const post = transaction ? await create(transaction) : await prisma.$transaction(create)
   return toPost(post)
 }
 

@@ -1,132 +1,289 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
-import type { InkAction, InkCommand, InkReply, InkSource, InkTurn } from '../../../shared/contracts/ink-assistant'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ToastContext } from '@/components/ui/toast-context'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import type { InkAction, InkReply, InkView } from '../../../shared/contracts/ink-assistant'
 import { useShellStore } from '@/store/useShellStore'
 import { coverQuestionForDraft, useMessageSequence } from './thread/use-message-sequence'
-import { choiceMessage } from '../../../shared/ink-dialogue'
+import { useReactions } from './thread/use-reactions'
+import { useInkHistory } from './thread/use-ink-history'
+import { accessLost } from './thread/history-checks'
+import { bindDrawing, createInkOutbox, ordinaryChat, projectOutbox, type Submission } from './thread/ink-outbox'
+import { pendingChatSave } from './thread/ink-retry-cache'
 import { useInk } from './ink-context'
 import { command, inkApi } from './ink-client'
+import { prepareInkSettings, useRefreshInkSettings } from './ink-device-settings'
+import { useInkCreditReceipts } from './ink-credit-receipts'
+import { publishInkStudio } from './ink-studio-sync'
 
-type Local = { command: InkCommand; at: string; reply?: InkReply; uncertain?: boolean }
-type Updates = { next?: { emoji: string | null }; revision: number }
+function sendError(error: unknown) {
+  if (!navigator.onLine) return '网络已断开，请联网后重试。'
+  const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  if (code === 'INK_UNAVAILABLE') return '暂时联系不上小墨，请稍后再试。'
+  if (code === 'ACCOUNT_FEATURE_RESTRICTED') return '当前账号使用受限，请查看处置通知。'
+  if (code === 'AUTH_PHONE_VERIFICATION_REQUIRED') return '请先完成账号验证。'
+  if (code === 'AUTH_ACTIVITY_SESSION_CHANGED') return '登录账号已切换，请刷新页面。'
+  if (code === 'AUTH_SESSION_UNAVAILABLE' || code === 'AUTH_REVOCATION_UNAVAILABLE') return '暂时无法验证登录状态，请稍后再试。'
+  if (status === 408 || status === 504 || (error instanceof Error && error.name === 'TimeoutError'))
+    return '请求超时，发送结果待确认。'
+  if (status === 400) return '消息内容有误，请检查后再试。'
+  if (status === 401) return '登录已过期，请重新登录。'
+  if (status === 403) return '当前账号无权执行此操作。'
+  if (status === 404) return '未找到原消息或服务。'
+  if (status === 405) return '当前服务不支持此操作。'
+  if (status === 409) return '消息状态已变化，请刷新后查看。'
+  if (status === 413) return '消息或附件过大，请精简后再发。'
+  if (status === 429) return '请求过于频繁，请稍后重试。'
+  if (typeof status === 'number' && status >= 500) return '服务暂时不可用，请稍后重试。'
+  if (error instanceof TypeError) return '连接失败，请检查网络后重试。'
+  return '暂时无法确认发送结果，原消息已保留。'
+}
+
+function retryAttempt(reply: InkReply) {
+  if (reply.delivery === 'not-sent' && reply.component?.kind !== 'recheck' &&
+    reply.failure !== 'unknown' && reply.failure !== 'stale') return reply.retryAttempt
+}
+
+function deliveryError(reply: InkReply) {
+  switch (reply.failure) {
+    case 'unavailable': return '暂时联系不上小墨，请稍后再试。'
+    case 'refused': return '小墨未能处理这条消息，请稍后再试。'
+    case 'unknown': return '发送结果待确认，请稍后查看。'
+    case 'stale': return '消息状态已变化，请查看最新结果。'
+    case 'quota': return '小墨的可用额度不足，请查看用量。'
+  }
+  if (reply.delivery === 'not-sent') return '发送失败，请稍后重试。'
+  if (reply.delivery === 'unanswered' || reply.component?.kind === 'recheck') return '发送结果待确认，请稍后查看。'
+}
 
 export function useInkThread() {
+  const toast = useContext(ToastContext)
   const ink = useInk()!
   const { owner, updated, refresh } = ink
   const epoch = ink.identity!.epoch
   const nickname = useShellStore(s => s.sessionUser?.id === owner ? s.sessionUser.nickname?.trim() : '')
   const client = useQueryClient()
+  const refreshSettings = useRefreshInkSettings(owner)
   const queryKey = ['ink', owner, 'thread', epoch] as const
-  const query = useInfiniteQuery({
+  const shared = ink.draft?.outbox
+  const outbox = useMemo(() => shared?.owner === owner && shared.epoch === epoch
+    ? shared : createInkOutbox(owner, epoch), [shared, owner, epoch])
+  const local = useSyncExternalStore(outbox.subscribe, outbox.read, outbox.read)
+  const unseen = local.sending && [...local.slots.values()].some(item => item?.turn.pending)
+  const active = useRef<typeof outbox>()
+  const historyRefresh = useRef(new Map<string, number>())
+  useLayoutEffect(() => {
+    active.current = outbox
+    const queued = historyRefresh.current
+    return () => { active.current = undefined; queued.clear() }
+  }, [outbox])
+  const query = useQuery({
     queryKey,
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ signal, pageParam }) => inkApi.view(signal, pageParam),
-    getNextPageParam: page => page.turns.length === 40 ? page.turns[0].id : undefined,
+    queryFn: async ({ signal }) => {
+      const page = await inkApi.view(signal)
+      const prior = client.getQueryData<InkView>(queryKey)
+      // An earlier refresh may finish after an event or a command receipt.
+      if (prior && (prior.epoch > page.epoch || prior.epoch === page.epoch &&
+        (prior.version > page.version || prior.inbox.received > page.inbox.received))) return prior
+      return page
+    },
     retry: 1,
     refetchOnWindowFocus: true,
-    refetchInterval: q => q.state.data?.pages[0]?.turns.some(t => t.pending) ? 6000 : false,
+    refetchInterval: q => unseen || q.state.data?.turns.some(t => t.pending) ? 6000 : false,
     gcTime: 120_000,
   })
-  const top = query.data?.pages[0]
+  const top = accessLost(query.error) ? undefined : query.data
   useLayoutEffect(() => { if (top) updated(top) }, [top, updated])
   const view = top?.epoch === epoch ? top : undefined
-  const [local, setLocal] = useState<Local>()
+  const { isFetching, refetch } = query
+  // Older servers can publish a quick acknowledgement before the command
+  // returns, without an event. Share one early check across the whole burst.
+  useEffect(() => {
+    if (!unseen) return
+    const timer = window.setTimeout(() => {
+      if (navigator.onLine && !document.hidden) void refetch({ cancelRefetch: false })
+    }, 500)
+    return () => window.clearTimeout(timer)
+  }, [outbox, unseen, refetch])
+  const attempted = useRef('')
+  const identity = ink.identity!
+  useEffect(() => {
+    // Identity has its own low-frequency refresh. Catch up once if it saw a
+    // delivery that the event stream missed, without polling the transcript.
+    if (!view || isFetching || !navigator.onLine || document.hidden) return
+    const { received, seen } = identity.inbox
+    if (identity.version <= view.version && received <= view.inbox.received && seen <= view.inbox.seen) {
+      attempted.current = ''
+      return
+    }
+    const key = [owner, epoch, identity.version, received, seen].join(':')
+    if (attempted.current === key) return
+    attempted.current = key
+    void refetch({ cancelRefetch: false })
+  }, [owner, epoch, identity, view, isFetching, refetch])
   const [notice, setNotice] = useState('')
   const [offline, setOffline] = useState(!navigator.onLine)
-  const flight = useRef(false)
-  const tags = useRef(new Map<string, Updates>())
-  const connected = useRef(false)
+  const { persisted, older, loadingOlder, olderFailed, recheck, watchHistory } =
+    useInkHistory(owner, view, refresh, ink.draft, query.dataUpdatedAt)
+  // A retry can advance the live version. Wait for that version's history
+  // scanner before checking a saved turn outside the newest page.
+  useLayoutEffect(() => {
+    if (!view) return
+    for (const [id, version] of historyRefresh.current) {
+      if (view.version < version) continue
+      historyRefresh.current.delete(id)
+      void recheck(id, view)
+    }
+  }, [view, recheck])
+  const receive = useCallback((id: string, reply: InkReply) => {
+    const notified = publishInkStudio(client, owner, id, reply)
+    if (reply.settingsChanged && (!notified || reply.settingsChanged !== 'library') && outbox.receiveSettings(id)) {
+      void refreshSettings(reply.settingsChanged)
+    }
+  }, [client, owner, outbox, refreshSettings])
+  useLayoutEffect(() => {
+    if (accessLost(query.error)) outbox.clear()
+    else if (view) {
+      // An interrupted POST can still have committed. Only reconcile receipts
+      // belonging to this outbox, never a historical change on a new login.
+      outbox.reconcile(persisted, receive)
+    }
+  }, [outbox, local.restored, view, persisted, query.error, receive])
+  const credits = useInkCreditReceipts(owner, epoch, persisted)
+  const { react, considering, interrupt, history } = useReactions(owner, epoch, persisted, refresh, toast?.error ?? setNotice)
   useEffect(() => {
-    connected.current = true
     const online = () => { setOffline(false); refresh() }
-    const lost = () => setOffline(true)
+    const lost = () => { setOffline(true); interrupt() }
     window.addEventListener('online', online)
     window.addEventListener('offline', lost)
     return () => {
-      connected.current = false
       window.removeEventListener('online', online)
       window.removeEventListener('offline', lost)
     }
-  }, [refresh])
-  const persisted = new Map<string, InkTurn>()
-  // Pages are newest first, each page is chronological. If a new turn
-  // shifts a page boundary the newer version of that turn always wins.
-  for (const page of [...(query.data?.pages ?? [])].reverse()) {
-    if (page.epoch === epoch) for (const turn of page.turns) persisted.set(turn.id, turn)
-  }
-  const history = Array.from(persisted.values())
-  const active = local?.command.epoch === epoch && !persisted.has(local.command.id) ? local : undefined
-  if (active && !active.uncertain) {
-    const { action, id } = active.command
-    history.push({
-      id, at: active.at, message: 'text' in action ? action.text : choiceMessage(action),
-      acknowledgement: action.kind === 'apply-cover' ? '我来换封面。' : undefined,
-      replyTo: action.kind === 'chat' ? action.replyTo : undefined,
-      pending: !active.reply, reply: active.reply ?? { text: '' },
-    })
-  }
-  const { turns, displayed, composing, opening } = useMessageSequence(history, view?.inbox, local?.command.id)
-  const coverQuestionId = coverQuestionForDraft(view?.coverQuestionId, active && !active.uncertain ? history.at(-1) : undefined)
+  }, [refresh, interrupt])
+  const { rows, retries, ephemeral } = projectOutbox(history, persisted, local)
+  const { turns, displayed, composing, opening } = useMessageSequence(view ? rows : [], view?.inbox, local.arrival)
+  const last = rows.at(-1)
+  const coverQuestionId = coverQuestionForDraft(view?.coverQuestionId, last && ephemeral.has(last.id) ? last : undefined)
   const profileChoice = nickname && view ? { nickname, version: view.version } : undefined
-  const live = useRef({ persisted, epoch })
-  live.current = { persisted, epoch }
-  const react = useCallback(async (target: InkSource, emoji: string | null) => {
-    const key = target.turnId + ':' + target.side
-    const data = live.current.persisted.get(target.turnId)
-    if (!data) return
-    const prior = tags.current.get(key)
-    if (prior) { prior.next = { emoji }; return }
-    const batch: Updates = { revision: data.reactions?.[target.side]?.revision ?? 0 }
-    tags.current.set(key, batch)
-    try {
-      let next: Updates['next'] = { emoji }
-      // Keep the very last tap if the author changes their mind during a write.
-      while (next && connected.current && live.current.epoch === epoch) {
-        delete batch.next
-        const change = await inkApi.react({ epoch, target, revision: batch.revision, emoji: next.emoji })
-        if (!change.ok || !change.tag) break
-        batch.revision = change.tag.revision
-        next = batch.next
-      }
-    } catch {
-      setNotice('表情没能送达，稍后再试试。')
-    } finally {
-      tags.current.delete(key)
-      refresh(true)
-    }
-  }, [epoch, refresh])
+  const pending = [...turns].reverse().find(t => t.pending)
 
-  async function dispatch(record: Local) {
-    if (flight.current || record.command.epoch !== epoch) return
-    flight.current = true
-    setNotice('')
-    setLocal(record)
+  function report(reply: InkReply) {
+    const message = deliveryError(reply)
+    if (message && active.current === outbox) toast?.error(message)
+  }
+  async function dispatch(record: Submission, retry: boolean) {
+    const { id } = record.command
+    let result: InkReply | 'uncertain' | undefined = 'uncertain'
     try {
-      const reply = await inkApi.execute(record.command)
-      // Include non-persisted outcomes (e.g. an exhausted allowance) without
-      // inserting them into the permanent history or acknowledging other turns.
-      setLocal({ ...record, reply })
+      // A lost response can hide a committed change. Only the same session's
+      // missing command or an already-applied device receipt can be posted.
+      const writing = !retry && record.command.action.kind === 'chat' && pendingChatSave(outbox)
+      if (writing) {
+        await writing
+        if (!outbox.active(id)) return
+      }
+      let known: InkReply | undefined
+      if (retry) {
+        const status = await inkApi.status(id, epoch)
+        if (!outbox.active(id) || active.current !== outbox || !outbox.read().slots.get(id)) return
+        if (status.absent || status.deviceReady) {
+          if (status.failure || status.delivery || status.component || (record.deviceApplied ? !status.deviceReady : !status.absent)) {
+            result = { text: '', delivery: 'unanswered', failure: 'stale' }
+            report(result)
+            refresh()
+            return
+          }
+        } else known = status
+      }
+      let reply = known ?? await inkApi.execute(record.command)
+      if (!outbox.active(id)) return
+      if (record.prepare && reply.deviceReady === true && !known) {
+        const applied = await record.prepare(reply)
+        if (!applied || !outbox.active(id)) { result = undefined; return }
+        record = { command: { ...record.command, action: applied }, deviceApplied: true }
+        reply = await inkApi.execute(record.command)
+        if (!outbox.active(id)) return
+      }
+      result = reply
+      report(reply)
+      if (record.command.action.kind === 'redeem') credits.receive(record.command.id, reply)
+      receive(id, reply)
+      // A late answer can already be stored under a separate follow-up id.
+      // Let that page take precedence over a provisional, inline answer.
       refresh(true)
       await client.refetchQueries({ queryKey, exact: true, type: 'active' })
-    } catch {
-      setLocal({ ...record, uncertain: true })
-      refresh()
+      const { action } = record.command
+      if (outbox.active(id) && action.kind === 'withdraw') await recheck(action.deliveryId, client.getQueryData(queryKey))
+    } catch (error) {
+      if (outbox.active(id)) {
+        if (result === 'uncertain' && active.current === outbox) toast?.error(sendError(error))
+        refresh()
+      }
     } finally {
-      flight.current = false
+      outbox.finish(record, result)
     }
   }
-  function send(action: InkAction) {
-    if (flight.current || !view || !navigator.onLine) return false
-    void dispatch({ command: command(epoch, action), at: new Date().toISOString() })
+  async function retryOne(id: string) {
+    if (!view || active.current !== outbox || outbox.active(id)) return
+    if (!navigator.onLine) { toast?.error(sendError(null)); return }
+    const original = retries.find(row => row.command.id === id)
+    if (original) {
+      if (!submit(original, true)) toast?.error('暂时无法重试，请稍后再试。')
+      return
+    }
+    const row = persisted.get(id) ?? local.slots.get(id)?.turn
+    if (!row?.message || row.pending || !row.reply.delivery && row.reply.component?.kind !== 'recheck') return
+    if (!outbox.check(id)) return
+    const attempt = retryAttempt(row.reply)
+    let receipt: InkReply | undefined
+    setNotice('')
+    try {
+      const status = await inkApi.status(id, epoch)
+      if (active.current !== outbox || !outbox.active(id)) return
+      if (attempt && retryAttempt(status) === attempt) {
+        receipt = await inkApi.retryOne(epoch, id, attempt)
+        if (active.current === outbox && outbox.active(id)) receive(id, receipt)
+      } else receipt = status
+      if (active.current !== outbox || !outbox.active(id)) return
+      report(receipt)
+      refresh(true)
+      await client.refetchQueries({ queryKey, exact: true, type: 'active' })
+      const latest = client.getQueryData<InkView>(queryKey)
+      if (active.current === outbox && latest?.epoch === epoch && !latest.turns.some(turn => turn.id === id)) {
+        historyRefresh.current.set(id, latest.version)
+      }
+    } catch (error) {
+      if (active.current === outbox) { toast?.error(sendError(error)); refresh() }
+    } finally { outbox.checked(id, receipt) }
+  }
+  function submit(record: Submission, retry = false) {
+    if (active.current !== outbox || !view || record.command.epoch !== epoch || !navigator.onLine ||
+      !retry && pending && !ordinaryChat(record.command.action) || !outbox.start(record, retry)) return false
+    interrupt()
+    setNotice('')
+    if (record.command.action.kind === 'redeem') credits.track(record.command.id)
+    void dispatch(record, retry)
     return true
   }
-  const pending = [...turns].reverse().find(t => t.pending)
+  function send(action: InkAction) {
+    if (!view) return false
+    const next = command(epoch, action)
+    const { input, prepare } = prepareInkSettings(ink, action, view.profile?.name, next.id)
+    next.action = input
+    bindDrawing(next, rows, view.profile?.name ?? '小墨')
+    return submit({ command: next, prepare })
+  }
+  const unlisted = retries.filter(r => !local.slots.get(r.command.id)?.turn.message)
   return {
-    view, turns, displayed, composing, opening, profileChoice, coverQuestionId, notice, setNotice, react, pending, send, ephemeral: active?.command.id,
-    older: query.hasNextPage && !query.isFetching ? () => query.fetchNextPage({ cancelRefetch: false }) : undefined,
-    retry: active?.uncertain ? () => void dispatch({ command: active.command, at: active.at }) : undefined,
-    reconnect: offline || query.isError,
-    reload: () => void query.refetch(),
+    view, turns, displayed, composing, opening, profileChoice, coverQuestionId, notice, setNotice, react, considering, pending, send, ephemeral,
+    older, loadingOlder, olderFailed, sending: local.sending, watchHistory,
+    retryOne,
+    retry: view && retries.length ? () => { submit(unlisted[0] ?? retries[0], true) } : undefined,
+    retryNotice: unlisted.length,
+    uncertainCount: retries.length,
+    reconnect: offline || query.isError || olderFailed,
+    reload: () => olderFailed && older ? void older() : void query.refetch(),
   }
 }
 export type InkThread = ReturnType<typeof useInkThread>

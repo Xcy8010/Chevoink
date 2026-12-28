@@ -1,15 +1,18 @@
 import { studioInert, useStudioPresence } from './use-studio-presence'
-import { cloneElement, useId, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react'
+import { cloneElement, useContext, useId, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react'
+import { StudioSettingsFocus, useLinkFocus, type SettingsFocus } from '@/features/ink-assistant/ink-link-focus'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import './compact-confirm.css'
 
-export function PersonalizationGroup({ title, children }: { title: string; children: ReactNode }) {
+export function PersonalizationGroup({ title, children, group }: { title: string; children: ReactNode; group?: SettingsFocus }) {
   const id = useId()
+  const focus = useContext(StudioSettingsFocus)
+  const reveal = useLinkFocus<HTMLHeadingElement>(focus === group ? group : undefined)
   return <section className="studio-settings-group" aria-labelledby={id}>
-    <h2 id={id}>{title}</h2>
+    <h2 id={id} tabIndex={group ? -1 : undefined} ref={reveal}>{title}</h2>
     <div className="studio-settings-card">{children}</div>
   </section>
 }

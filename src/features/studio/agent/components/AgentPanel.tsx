@@ -1,5 +1,6 @@
 import SelectionAction from '../../components/SelectionAction'
 import { InkOrigin } from '../../../ink-assistant/InkOrigin'
+import { wakeInkConversation } from '../../../ink-assistant/ink-studio-sync'
 import { deviceRequestId } from '../device-runtime-support'
 import { useDeviceHealth } from '../device-execution-client'
 import { executionWaitLabel, executionWaitTarget } from '../execution-wait'
@@ -468,6 +469,7 @@ export function AgentPanel({
   const pendingConversation = useRef<{ sessionId: string; again: boolean } | null>(null)
   const refreshConversation = useCallback((changedSessionId: string) => {
     if (viewSession.current !== changedSessionId || document.visibilityState === 'hidden') return
+    if (wakeInkConversation(queryClient, changedSessionId)) return
     if (pendingConversation.current?.sessionId === changedSessionId) {
       pendingConversation.current.again = true
       return
@@ -630,6 +632,11 @@ export function AgentPanel({
       const now = useAgentStore.getState()
       if (now.loadedSessionId !== sessionId || (now.runId !== live.runId && isRunActive(now.phase))) return
       if (payload.activeRunId && now.runId === payload.activeRunId && isRunActive(now.phase)) {
+        const existing = new Map(now.messages.map(message => [message.id, message]))
+        if (payload.messages.some(message => message.liveInput && message.role === 'user' &&
+          (!existing.has(message.id) || message.inkSender && existing.get(message.id)?.inkSender !== message.inkSender))) {
+          captureRemoteViewport()
+        }
         now.mergeLiveInputs(sessionId, payload.messages)
         if (payload.messages.some(message => message.id === head.liveInputMessageId)) observedLiveInput.current = head.liveInputMessageId ?? null
         return

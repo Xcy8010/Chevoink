@@ -778,7 +778,9 @@ async function advanceDurableFrame(token: RunLeaseToken, signal: AbortSignal, de
   const responses = resolveResponsesEndpoint(recoveredResponsesProtocol ? { ...route, toolCallingProtocol: 'responses' } : route)
   const requireToolReasoning = !responses && requiresToolReasoning({ provider: runtime.provider ?? env.aiTextProvider,
     model: route.model, providerBaseUrl: route.baseUrl, reasoningEffort: route.reasoningEffort, thinkingEnabled: runtime.thinkingEnabled })
-  const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(history(messages), personalization),
+  // Count whole archive pages when sizing. Dispatch checks their original
+  // source before including them, so the projected request can only shrink.
+  const estimate = (messages: ChatMessage[]) => requestOverhead + estimateProviderMessagesTokens(prepared ? messages : projectPersonalizedMessages(history(messages), personalization, () => true),
     textOnlyModel, requireToolReasoning)
   const estimatedTokens = prepared?.admittedContext?.estimatedTokens ?? estimate(frame.state.messages)
   if (!prepared && inputLimit > 0 && estimatedTokens >= compactAtTokens && (!briefAuthorReply || estimatedTokens > inputLimit)) {

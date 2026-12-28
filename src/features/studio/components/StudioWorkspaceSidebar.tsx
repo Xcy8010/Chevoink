@@ -17,6 +17,8 @@ import { useToast } from '@/components/ui/toast-context'
 import { COPY_TASK_ID_LABEL, UNSAVED_TASK_ID_HINT, copyStudioTaskId } from '../lib/copy-task-id'
 import { cn } from '@/lib/utils'
 import { groupTimelineTasks, type SidebarTask } from './studio-task-timeline'
+import { canOpenBookDraft } from '@/features/ink-assistant/ink-studio-titles'
+import { hasComposerDraft } from '../agent/composer-drafts'
 import { useShellStore } from '@/store/useShellStore'
 import type { AgentSession, Novel, UserMePayload } from '../../../../shared/contracts/index.js'
 import { deleteNovelWorkspace, updateNovelMeta } from '../api'
@@ -254,7 +256,8 @@ export default function StudioWorkspaceSidebar(props: Props) {
     return result
   }, [sessions])
   const localTasks = useMemo<SidebarTask[]>(() => props.currentTasks.map((task) => ({
-    id: task.id, novelId: props.currentTasksNovelId, title: task.title, updatedAt: task.updatedAt,
+    id: task.id, novelId: props.currentTasksNovelId, title: task.unstarted ? '新对话' : task.title, updatedAt: task.updatedAt,
+    unstarted: task.unstarted,
     pinnedAt: null, temporary: task.temporary, isBranch: false, lastActiveAt: task.updatedAt, createdAt: null, preview: task.prompt,
   })), [props.currentTasksNovelId, props.currentTasks])
   useLayoutEffect(() => {
@@ -541,7 +544,13 @@ export default function StudioWorkspaceSidebar(props: Props) {
     // 同 id 任务以服务端为准（快照只补服务端尚没有的本地临时任务）：
     // 快照→服务端合并时 updatedAt 不再漂移，切换作品后任务列表不重排跳动
     const remoteIds = new Set(remote.map((task) => task.id))
-    return sortWorkspaceItemsByLatest([...remote, ...(novelId === props.currentTasksNovelId ? localTasks : taskSnapshots[novelId] ?? []).filter((task) => !remoteIds.has(task.id))])
+    const local = novelId === props.currentTasksNovelId ? localTasks : taskSnapshots[novelId] ?? []
+    return sortWorkspaceItemsByLatest([...remote, ...local.filter(task => {
+      if (remoteIds.has(task.id)) return false
+      if (!task.unstarted || !remote.some(row => row.createdAt && row.createdAt > task.updatedAt)) return true
+      const owner = novels.find(book => book.id === novelId)?.author?.id
+      return !owner || hasComposerDraft(owner + ':' + novelId + ':' + task.id)
+    })])
   }
   const pinnedNovels = sortWorkspaceItemsByLatest(novels.filter((item) => item.pinnedAt))
   const pinnedSessions = sortWorkspaceItemsByLatest(sessions.filter((item) => item.pinnedAt))
@@ -689,6 +698,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
           {props.novelsLoading && novels.length === 0 ? <p className="px-2.5 py-3 text-xs text-[var(--text-tertiary)]">正在读取作品…</p> : novels.map((novel) => {
             const title = novelTitle(novel)
             const tasks = projectTasks(novel.id)
+            const blank = !tasks.length && sessionsQuery.isSuccess && canOpenBookDraft(novel)
             const expanded = !collapsedProjects.has(novel.id)
             const showAll = expandedTaskLists.has(novel.id)
             const hiddenCount = tasks.length - VISIBLE_PROJECT_TASKS
@@ -704,13 +714,13 @@ export default function StudioWorkspaceSidebar(props: Props) {
                   <button
                     type="button"
                     onClick={() => {
-                      if (!tasks.length) props.onSelectNovel(novel.id)
+                      if (!tasks.length && !blank) props.onSelectNovel(novel.id)
                       else setCollapsedProjects(current => toggleExpandedId(current, novel.id))
                     }}
                     onContextMenu={(event) => openContext(event, target)}
-                    disabled={!tasks.length && props.taskSwitchLocked}
-                    aria-expanded={tasks.length ? expanded : undefined}
-                    aria-controls={tasks.length ? taskListId : undefined}
+                    disabled={!tasks.length && !blank && props.taskSwitchLocked}
+                    aria-expanded={tasks.length || blank ? expanded : undefined}
+                    aria-controls={tasks.length || blank ? taskListId : undefined}
                     className={cn(
                       sidebarRowClass,
                       'font-medium group-hover/novel:pr-[54px] group-focus-within/novel:pr-[54px] disabled:opacity-50',
@@ -719,9 +729,9 @@ export default function StudioWorkspaceSidebar(props: Props) {
                   >
                     <BookOpenText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="min-w-0 flex-1 truncate">{title}</span>
-                    {tasks.length ? (
+                    {tasks.length || blank ? (
                       <span className="inline-flex shrink-0 items-center gap-1.5 text-[10px] tabular-nums text-[var(--text-tertiary)] group-hover/novel:hidden group-focus-within/novel:hidden" aria-hidden="true">
-                        {tasks.length}
+                        {tasks.length || 1}
                         <ChevronRight className={cn('h-3 w-3 motion-safe:transition-transform', expanded && 'rotate-90')} />
                       </span>
                     ) : null}
@@ -750,8 +760,13 @@ export default function StudioWorkspaceSidebar(props: Props) {
                     </button>
                   </div>
                 </div>
-                {tasks.length ? (
+                {tasks.length || blank ? (
                   <TaskDisclosure id={taskListId} label={title + '的任务'} open={expanded}>
+                    {blank && <button type="button" aria-label={title + '的新对话'} disabled={props.taskSwitchLocked}
+                      onClick={() => props.onSelectNovel(novel.id)}
+                      className={cn(sidebarRowClass, 'pl-8 text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] disabled:opacity-50')}>
+                      新对话
+                    </button>}
                     {tasks.map((task, index) => hiddenCount <= 0 || index < VISIBLE_PROJECT_TASKS - 1 ? taskRow(task) : (
                       <TaskDisclosure key={task.id} open={showAll || visibleTasks.includes(task)}>
                         {taskRow(task)}

@@ -1,4 +1,5 @@
 import { ResetCardSection } from '@/features/account/ResetCards'
+import { useLinkFocus } from '@/features/ink-assistant/ink-link-focus'
 import ActivityTrend from './ActivityTrend'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -23,7 +24,8 @@ function ReadError({ children, retry }: { children: string; retry: () => void })
   return <div role="alert" className="membership-usage-error"><span>{children}</span><button type="button" className="membership-usage-action" onClick={retry}>重试</button></div>
 }
 
-function Balance({ account }: { account: CreditAccountSummary }) {
+function Balance({ account, cardsEntry }: { account: CreditAccountSummary; cardsEntry?: string }) {
+  const reveal = useLinkFocus<HTMLDivElement>(cardsEntry)
   const quota = membershipQuota(account)
   const rewards = account.formalMembership?.extraRemaining ?? account.formalMembership?.bonusRemaining ?? account.bonusRemaining
   return <>
@@ -55,15 +57,17 @@ function Balance({ account }: { account: CreditAccountSummary }) {
         </div>
       </div>
     </section>
-    {account.resetCards && <ResetCardSection cards={account.resetCards} />}
+    {cardsEntry ? <div id="reset-cards" tabIndex={-1} ref={reveal}>
+      {account.resetCards ? <ResetCardSection cards={account.resetCards} /> : <p role="status">当前账号暂时没有可查看的重置卡信息。</p>}
+    </div> : account.resetCards && <ResetCardSection cards={account.resetCards} />}
   </>
 }
 
-function UsageOverview() {
+function UsageOverview({ cardsEntry }: { cardsEntry?: string }) {
   const summary = useModelCreditSummary()
   return <>
     {summary.isError && <ReadError retry={() => void summary.refetch()}>无法更新额度概览</ReadError>}
-    {summary.data ? <Balance account={summary.data} /> : summary.isPending && <AccountUsageSkeleton />}
+    {summary.data ? <Balance account={summary.data} cardsEntry={cardsEntry} /> : summary.isPending && <AccountUsageSkeleton />}
     <div className="membership-usage-packs">
       <span>额度包</span>
       <AccountDestinationLink href="/packs" className="membership-usage-action">购买额度包<ExternalLink size={14} aria-hidden /></AccountDestinationLink>
@@ -187,7 +191,7 @@ function UsageAnalytics() {
   </>
 }
 
-export function AccountUsagePanel() {
+export function AccountUsagePanel({ cardsEntry }: { cardsEntry?: string }) {
   const [view, setView] = useState<'overview' | 'analytics'>('overview')
   return <div className="membership-usage">
     <p className="usage-intro">跟踪创作活动，查看套餐限额。</p>
@@ -195,6 +199,6 @@ export function AccountUsagePanel() {
       <button type="button" aria-pressed={view === 'overview'} onClick={() => setView('overview')}>概览</button>
       <button type="button" aria-pressed={view === 'analytics'} onClick={() => setView('analytics')}>分析</button>
     </div>
-    {view === 'overview' ? <UsageOverview /> : <UsageAnalytics />}
+    {view === 'overview' ? <UsageOverview cardsEntry={cardsEntry} /> : <UsageAnalytics />}
   </div>
 }

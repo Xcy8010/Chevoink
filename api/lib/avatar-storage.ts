@@ -5,7 +5,7 @@ import path from 'node:path'
 import { PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_MAX_MB } from '../../shared/contracts/api.js'
 import { env } from '../config/env.js'
 import { allowPublicUploadDirectory, writePublicUploadFile } from './public-upload-files.js'
-import { transcodeAvatarImage } from './image-transcode.js'
+import { transcodeAvatarImage, type TranscodedImage } from './image-transcode.js'
 import { DataAccessError } from './prisma.js'
 
 const MANAGED_AVATAR_PREFIX = '/api/uploads/avatars/'
@@ -54,22 +54,43 @@ export function getUploadsStaticDirectory() {
   return getUploadsRoot()
 }
 
-export async function storeAvatarDataUrl(dataUrl: string): Promise<string> {
-  const { mimeType, buffer } = parseAvatarDataUrl(dataUrl)
+async function avatarDirectoryForWrite() {
   const avatarDirectory = getAvatarDirectory()
-
   await mkdir(avatarDirectory, { recursive: true })
   await allowPublicUploadDirectory(avatarDirectory)
+  return avatarDirectory
+}
 
+// Publish only the already-transcoded bytes the owner previewed. Never
+// re-encode a preview or leave a half-written main/thumbnail pair behind.
+export async function storePreparedAvatar({ main, thumb }: TranscodedImage, reserve?: (url: string) => Promise<void>): Promise<string> {
+  if ([main, thumb].some(value => value.length < 12 || value.length > PROFILE_IMAGE_MAX_BYTES ||
+      value.toString('ascii', 0, 4) !== 'RIFF' || value.toString('ascii', 8, 12) !== 'WEBP')) {
+    throw new DataAccessError(400, 'VALIDATION_ERROR', '头像图片不可用。')
+  }
+  const filename = `${randomUUID()}.webp`
+  const url = `${MANAGED_AVATAR_PREFIX}${filename}`
+  // A journal transaction can bind its conditional update first, so a stale
+  // confirmation never creates a public file. A write failure aborts the tx.
+  await reserve?.(url)
+  const avatarDirectory = await avatarDirectoryForWrite()
+  try {
+    await writePublicUploadFile(path.join(avatarDirectory, filename), main)
+    await writePublicUploadFile(path.join(avatarDirectory, filename.replace(/\.webp$/, '.thumb.webp')), thumb)
+    return url
+  } catch (error) {
+    await removeManagedAvatar(url).catch(() => undefined)
+    throw error
+  }
+}
+
+export async function storeAvatarDataUrl(dataUrl: string): Promise<string> {
+  const { mimeType, buffer } = parseAvatarDataUrl(dataUrl)
   // 优先 sharp 转 WebP（trim+flatten+缩放）+ 缩略图；失败时降级原样落盘
   const transcoded = await transcodeAvatarImage(buffer)
-  if (transcoded) {
-    const filename = `${randomUUID()}.webp`
-    await writePublicUploadFile(path.join(avatarDirectory, filename), transcoded.main)
-    await writePublicUploadFile(path.join(avatarDirectory, filename.replace(/\.webp$/, '.thumb.webp')), transcoded.thumb)
-    return `${MANAGED_AVATAR_PREFIX}${filename}`
-  }
+  if (transcoded) return storePreparedAvatar(transcoded)
 
+  const avatarDirectory = await avatarDirectoryForWrite()
   const extension = MIME_TO_EXTENSION[mimeType]
   const filename = `${randomUUID()}.${extension}`
   await writePublicUploadFile(path.join(avatarDirectory, filename), buffer)

@@ -1,4 +1,5 @@
 import { assertGovernanceAllowed } from '../governance-access.js'
+import { studioCommitted } from '../agent/studio-events.js'
 /**
  * 作品域数据访问
  * 由 data-access.ts 按域拆分而来（声明顺序与原文件一致）；
@@ -72,12 +73,29 @@ export async function getNovelByIdData(novelId: string): Promise<Novel | null> {
 export async function createNovelData(userId: string, input: CreateNovelRequest): Promise<Novel> {
   if (input.status && input.status !== 'draft' && input.visibility !== 'private') await assertGovernanceAllowed(userId, 'novel_publish')
   await ensureUserExists(userId)
+  const novel = await prisma.$transaction(tx => insertNovel(tx, userId, input))
+  studioCommitted(userId, { novelId: novel.id, library: true, created: true })
+  return toNovel(novel, userId)
+}
+
+// The same author, slug allocation, counter and first volume as the Studio
+// form, committed together with the originating assistant turn or queue row.
+export async function insertPrivateStudioDraft(tx: Prisma.TransactionClient, userId: string, title: string, id?: string) {
+  const { BOOTSTRAP_NOVEL_SUMMARY } = await import('../../../shared/contracts/novel-publish.js')
+  await ensureUserExists(userId, tx)
+  const book = await insertNovel(tx, userId, {
+    title, summary: BOOTSTRAP_NOVEL_SUMMARY, tags: [], visibility: 'private', status: 'draft',
+  }, id)
+  return { novelId: book.id, title: book.title }
+}
+
+async function insertNovel(tx: Prisma.TransactionClient, userId: string, input: CreateNovelRequest, id?: string) {
   const baseSlug = buildSlug(input.title)
   // 靠 count 推算后缀会撞车：删过中间的作品后，count+1 可能正好是还存在的 slug（唯一约束报错）。
   // 这里把同前缀的已占用 slug 全拿回来，逐个试到第一个空位为止。
   const occupiedSlugs = new Set(
     (
-      await prisma.novel.findMany({
+      await tx.novel.findMany({
         where: { slug: { startsWith: baseSlug } },
         select: { slug: true },
       })
@@ -88,41 +106,38 @@ export async function createNovelData(userId: string, input: CreateNovelRequest)
     slug = `${baseSlug}-${suffix}`
   }
 
-  const novel = await prisma.$transaction(async (tx) => {
-    const created = await tx.novel.create({
-      data: {
-        title: ensureNonEmptyText(input.title, 'title'),
-        displayTitle: input.displayTitle?.trim() || null,
-        slug,
-        summary: ensureNonEmptyText(input.summary, 'summary'),
-        categoryId: input.categoryId ?? null,
-        categoryName: null,
-        tagNames: input.tags ?? [],
-        visibility: input.visibility ?? 'public',
-        status: input.status ?? 'draft',
-        authorId: userId,
-        publishedAt: input.status === 'published' ? new Date() : null,
-      },
-      include: novelInclude,
-    })
-
-    await tx.user.update({
-      where: { id: userId },
-      data: {
-        novelCount: {
-          increment: 1,
-        },
-      },
-    })
-
-    await tx.volume.create({
-      data: { novelId: created.id, title: DEFAULT_VOLUME_TITLE, orderIndex: 1 },
-    })
-
-    return created
+  const created = await tx.novel.create({
+    data: {
+      ...(id && { id }),
+      title: ensureNonEmptyText(input.title, 'title'),
+      displayTitle: input.displayTitle?.trim() || null,
+      slug,
+      summary: ensureNonEmptyText(input.summary, 'summary'),
+      categoryId: input.categoryId ?? null,
+      categoryName: null,
+      tagNames: input.tags ?? [],
+      visibility: input.visibility ?? 'public',
+      status: input.status ?? 'draft',
+      authorId: userId,
+      publishedAt: input.status === 'published' ? new Date() : null,
+    },
+    include: novelInclude,
   })
 
-  return toNovel(novel, userId)
+  await tx.user.update({
+    where: { id: userId },
+    data: {
+      novelCount: {
+        increment: 1,
+      },
+    },
+  })
+
+  await tx.volume.create({
+    data: { novelId: created.id, title: DEFAULT_VOLUME_TITLE, orderIndex: 1 },
+  })
+
+  return created
 }
 
 

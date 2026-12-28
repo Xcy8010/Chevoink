@@ -4,10 +4,20 @@ import type { InkAction } from './contracts/ink-assistant.js'
 // away. The visible text itself is never sufficient to perform an action.
 export function choiceMessage(action: InkAction) {
   switch (action.kind) {
+    case 'profileAvatarConfirm': return '确认更换公开头像'
+    case 'draftBook': return action.accept ? '确认新建作品' : '取消'
+    case 'global-memory': return action.accept ? '确认这次操作' : '取消'
+    case 'studioConfirm': return '确认交办'
+    case 'studioCancel': return '取消交办'
+    case 'authorModelConfirm': return '确认'
+    case 'communitySendConfirm': return '确认发送'
+    case 'profileAvatarCancel':
+    case 'authorModelCancel':
+    case 'communitySendCancel': return '取消'
     case 'choose-book': return '用作封面'
     case 'apply-cover': return '确认更换'
     case 'redeem': return '确认使用一张重置卡'
-    case 'remember': if (action.scope.kind === 'personal' && action.label === '称呼') return '叫我' + action.value + '吧'
+    case 'remember': if (!action.noteId && action.scope.kind === 'personal' && action.label === '称呼') return '叫我' + action.value + '吧'
   }
 }
 
@@ -21,22 +31,6 @@ export function casualReaction(value: string) {
   return null
 }
 
-// Deliberately narrow. Laughter, sadness, surprised faces, curiosity, etc.
-// may be about a passage in a story and should not be treated as criticism.
-export function feedbackQuestion(emoji: string | null, subject: string, picture = false) {
-  const face = emoji?.replace(/\ufe0e|\ufe0f|\p{Emoji_Modifier}/gu, '')
-  if (!face) return
-  if (['🤨', '❓', '❔', '😕', '🧐'].includes(face)) {
-    if (picture) return '画面里哪儿看着有点奇怪？'
-    if (/日期|周[一二三四五六日]|时间/u.test(subject)) return '是这两个时间没对上，还是我漏看了一段？'
-    return '我刚才哪儿没说清楚？'
-  }
-  if (!['👎', '😠', '😡', '😤', '🙅'].includes(face)) return
-  if (picture) return '这张没画到你想的感觉吧？最想改哪儿？'
-  if (/结尾|线索|揭晓|寄信人|邮戳|悬念/u.test(subject)) return '你原本想让读者在哪儿猜出来？'
-  if (/记下|记住|记好/u.test(subject)) return '我记错哪一处了？'
-  return '我可能理解偏了。你想改哪一处？'
-}
 
 export const workLabels = {
   thinking: '正在思考', checking: '正在核对原文', reading: '正在读章节',

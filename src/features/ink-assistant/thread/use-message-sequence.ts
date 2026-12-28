@@ -9,7 +9,7 @@ export function coverQuestionForDraft(snapshot: string | undefined, provisional?
 
 // Both greetings are committed together. Reveal each delivery only once,
 // and never acknowledge the second one while the dots are still on screen.
-export function useMessageSequence(history: InkTurn[], inbox?: InkInbox, outgoing?: string) {
+export function useMessageSequence(history: InkTurn[], inbox?: InkInbox, outgoing?: { id: string; until: number }) {
   const only = history.length === 1 ? history[0] : undefined
   const greeting = only?.reply.component?.kind === 'greeting' && inbox?.received === 2 ? only : undefined
   const [opened, setOpened] = useState<{ id: string; step: number }>()
@@ -35,20 +35,21 @@ export function useMessageSequence(history: InkTurn[], inbox?: InkInbox, outgoin
 
   // Let an outgoing bubble settle before appending a fast local answer.
   // This changes presentation only. Dispatch and persistence never wait.
-  const arrival = step === 1 ? intro : outgoing
+  const arrival = step === 1 ? intro : outgoing?.id
+  const until = step === 1 ? undefined : outgoing?.until
   const [settled, setSettled] = useState('')
   useEffect(() => {
     if (!arrival) return
-    const timer = window.setTimeout(() => setSettled(arrival), 350)
+    const timer = window.setTimeout(() => setSettled(arrival), until ? Math.max(0, until - Date.now()) : 350)
     return () => window.clearTimeout(timer)
-  }, [arrival])
+  }, [arrival, until])
   if (intro && greeting && inbox) {
     const staged = { ...greeting, pending: true, acknowledgement: step ? greeting.acknowledgement : undefined }
     return { turns: [staged], displayed: { ...inbox, received: step }, opening: true,
       composing: step === 1 && settled !== intro ? intro : undefined }
   }
   const last = history.at(-1)
-  if (last && last.id === outgoing && settled !== outgoing && last.message) {
+  if (last && last.id === outgoing?.id && settled !== outgoing.id && outgoing.until > Date.now() && last.message) {
     const sent = { ...last, pending: true, acknowledgement: undefined }
     return { turns: [...history.slice(0, -1), sent], composing: last.id }
   }

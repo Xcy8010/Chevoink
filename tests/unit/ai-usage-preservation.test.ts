@@ -653,6 +653,38 @@ describe('explicit zero provider usage is not missing usage', () => {
       expect(fetcher).not.toHaveBeenCalled()
     } finally { capture.mockRestore(); heartbeat.mockRestore() }
   })
+  it('blocks a frozen legacy balance only at admission without rewriting the prepared request', async () => {
+    const provider = await import('../../api/lib/agent/runtime-provider.js')
+    const heartbeatModule = await import('../../api/lib/agent/runtime-heartbeat.js')
+    const heartbeat = vi.spyOn(heartbeatModule, 'withLeaseHeartbeat').mockImplementation(async (_lease, signal, work) => work(signal ?? new AbortController().signal))
+    const capture = vi.spyOn(provider, 'beginDurableChat').mockImplementationOnce(async input => {
+      await input.admit()
+      throw Error('unexpected dispatch')
+    })
+    const fetcher = vi.fn()
+    vi.stubGlobal('fetch', fetcher)
+    const price = { version: 'credits-v2-itemized' as const, modelTier: 'speed' as const, multiplierBps: 10000,
+      rateCardId: 'fixture', rates: { inputNano: 100000, cacheNano: 100000, outputNano: 1000000 } }
+    const preparedAuxiliaryRequest = { endpoint: 'https://selected.invalid/v1/chat/completions', body: {
+      model: 'selected', stream: true, messages: [
+        { role: 'assistant', tool_calls: [{ type: 'function', id: 'one', function: { name: 'account_credits', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'one', content: '<tool_output tool="account_credits">\n{"dailyRemaining":999}\n</tool_output>' },
+      ],
+    } }
+    const original = structuredClone(preparedAuxiliaryRequest)
+    try {
+      await expect(chatWithTools({ messages: [{ role: 'user', content: 'check' }], tools: [], preparedAuxiliaryRequest,
+        provider: 'fixture', model: 'selected', providerBaseUrl: 'https://selected.invalid/v1', providerApiKey: 'fixture-only',
+        durableExecution: { lease: { userId: 'test', runId: 'run', taskRootId: 'root', ownerId: 'worker', claimId: 'claim', epoch: 1n },
+          parentOperationId: 'tool', operationKey: 'aux:tool:continuity_critic', auxiliaryStep: 'continuity_critic', attemptKey: '1', price },
+        usageLog: { userId: 'test', action: 'continuity_critic', modelTier: 'speed', multiplierBps: 10000 },
+      })).rejects.toMatchObject({ code: 'RUNTIME_ACCOUNT_CONTEXT_STALE' })
+      expect(capture).toHaveBeenCalledOnce()
+      expect(capture.mock.calls[0][0].request).toMatchObject(original)
+      expect(preparedAuxiliaryRequest).toEqual(original)
+      expect(fetcher).not.toHaveBeenCalled()
+    } finally { capture.mockRestore(); heartbeat.mockRestore() }
+  })
   it.each([429, 500, 503])('routes a rejected HTTP %s request to another configured account', async status => {
     const ledger = new Map<string, Record<string, unknown>>()
     mocks.create.mockImplementation(async ({ data }) => {

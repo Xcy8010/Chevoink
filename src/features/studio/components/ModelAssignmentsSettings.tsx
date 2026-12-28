@@ -1,6 +1,7 @@
 import { modelPriceOptionText } from '../../../../shared/model-price-format'
 import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary } from './ModelPriceDetails'
-import { useState } from 'react'
+import { useContext, useState } from 'react'
+import { StudioSettingsFocus } from '@/features/ink-assistant/ink-link-focus'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiClientError, requestJson } from '@/app/api-client'
 import { fetchCustomModels } from '@/features/account/credits-api'
@@ -17,7 +18,8 @@ function modelKey(selection: AgentModelSelection | null | undefined) { return se
 
 export default function ModelAssignmentsSettings({ novelId, novelTitle }: { novelId?: string; novelTitle?: string }) {
   const novelScopeLabel = `当前作品（${novelTitle?.trim() || '未命名作品'}）`
-  const [scope, setScope] = useState<'global' | 'novel'>(novelId ? 'novel' : 'global')
+  const entry = useContext(StudioSettingsFocus)
+  const [scope, setScope] = useState<'global' | 'novel'>(novelId && entry !== 'global-models' ? 'novel' : 'global')
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [saving, setSaving] = useState<string | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})

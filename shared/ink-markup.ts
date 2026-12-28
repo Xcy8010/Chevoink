@@ -124,8 +124,5 @@ export function inkPresentation(raw: string) {
     return block.rows.slice(1).map(row => row.join('，')).join('\n')
   })
   const readable = [text, ...lines].filter(Boolean).join('\n\n')
-  if (readable) return { text: readable }
-  if (legacy?.control?.kind === 'draw') return { text: '想画什么？' }
-  if (legacy?.control?.kind === 'remind') return { text: '什么时候提醒你？' }
-  return { text: '刚才那段没说清楚。你最想先看哪一点？' }
+  return { text: readable }
 }

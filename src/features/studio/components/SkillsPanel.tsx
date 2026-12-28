@@ -1,6 +1,6 @@
 import { LibraryTip } from './LibraryTip'
 import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Import, LoaderCircle, MoreHorizontal, Plus, Search, Wrench } from 'lucide-react'
 import type { AgentSkillListItem, ResearchWorkbenchPayload, StudioPayload } from '../../../../shared/contracts'
 import type { AgentModelSelection } from '../../../../shared/contracts/agent-model-assignments'
@@ -70,7 +70,7 @@ export default function SkillsPanel({ novelId, chapters, model, className }: {
   const client = useQueryClient()
   const toast = useToast()
   const [dialog, open] = useState<'create'|'import'|'settings'|AgentSkillListItem|null>(null)
-  const [library, setLibrary] = useState(() => client.getQueryData<boolean>(['studio-skills-library-tab']) ?? false)
+  const { data: library } = useQuery<boolean>({ queryKey: ['studio-skills-library-tab'], queryFn: skipToken, initialData: false })
   const [sampleId, select] = useState<string>()
   const [search, setSearch] = useState('')
   const key = ['studio', novelId, 'skills']
@@ -95,7 +95,6 @@ export default function SkillsPanel({ novelId, chapters, model, className }: {
     <header className="flex shrink-0 flex-wrap items-center gap-1 px-3 pb-2 pt-3">
       <div className="studio-library-tabs mr-auto bg-[var(--surface-muted)]" data-library={library}>
         {['技能','文笔库'].map((label,i) => <button key={label} aria-pressed={library === Boolean(i)} onClick={() => {
-          setLibrary(Boolean(i))
           client.setQueryData(['studio-skills-library-tab'], Boolean(i))
         }}
           className={cn('rounded-[7px] text-[13px]', library === Boolean(i) ? 'font-medium' : 'text-[var(--text-secondary)]')}>{label}</button>)}

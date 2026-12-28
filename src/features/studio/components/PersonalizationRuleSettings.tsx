@@ -124,7 +124,7 @@ export default function PersonalizationRuleSettings({ owner, saved, disabled, bu
     }
   }
 
-  return <PersonalizationGroup title="权限">
+  return <PersonalizationGroup title="权限" group="permissions">
     <button type="button" ref={manageButton} aria-haspopup="dialog" onClick={() => { setFeedback(null); setOpen(true) }} className="studio-settings-row studio-settings-row-link spacious">
       <span className="studio-settings-row-copy">
         <span className="studio-settings-row-title">自定义规则</span>

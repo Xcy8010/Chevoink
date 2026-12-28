@@ -175,3 +175,15 @@
 @media (prefers-reduced-transparency:reduce){
   .im-shell::backdrop{background:rgb(0 0 0 / 65%);backdrop-filter:none}
 }
+.im-shell[data-step="8"]{
+  top:var(--im-offset);bottom:calc(100% - var(--im-offset) - var(--im-visible));
+  max-height:calc(var(--im-visible) - 20px)
+}
+.im-shell[data-step="8"][data-compact] .im-screen{min-height:min(var(--im-h),calc(var(--im-visible) - 24px))}
+.im-shell[data-compact] .im-naming{padding-block:14px 16px;gap:8px}
+.im-shell[data-compact] .im-naming .im-copy{gap:9px}
+.im-shell[data-compact] .im-naming .im-slot{--size:clamp(44px,calc(var(--im-visible) - 218px),160px)}
+@media(max-width:698px){
+  .im-shell[data-short] .im-naming .im-figure{position:absolute;right:12px;top:9px}
+  .im-shell[data-short] .im-naming .im-copy h2{padding:5px 36px;font-size:17px}
+}

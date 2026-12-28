@@ -1,0 +1,87 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { InkComposer } from '@/features/ink-assistant/InkComposer'
+import { InkContext, type InkSessionState } from '@/features/ink-assistant/ink-context'
+import { useInkDraftScope } from '@/features/ink-assistant/thread/use-ink-draft'
+import type { InkThread } from '@/features/ink-assistant/use-ink-thread'
+
+function mount() {
+  const send = vi.fn(() => true)
+  const thread = { view: { epoch: 1 }, send, setNotice: vi.fn() } as unknown as InkThread
+  function Host({ layout }: { layout: string }) {
+    const draft = useInkDraftScope('me', 1)
+    const state = { owner: 'me', draft, binding: { current: null } } as unknown as InkSessionState
+    return <InkContext.Provider value={state}>
+      <InkComposer key={layout} thread={thread} latest={vi.fn()} processed={vi.fn()} target={() => undefined}/>
+    </InkContext.Provider>
+  }
+  const ui = render(<Host layout="mini"/>, { reactStrictMode: true })
+  return { send, expand: () => ui.rerender(<Host layout="full"/>) }
+}
+
+const field = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: '发送消息' })
+const remove = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+const picture = () => new File(['pixels'], '风景.png', { type: 'image/png' })
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it('pastes a picture without a visible filename and restores the same plain composer on removal', async () => {
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 20, height: 10, close: vi.fn() }))
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/webp;base64,AAAA')
+  const ui = mount()
+  const input = field()
+  fireEvent.change(input, { target: { value: '看这张图' } })
+  expect(fireEvent.paste(input, { clipboardData: { files: [picture()] } })).toBe(false)
+  const image = await screen.findByRole('img', { name: '待发送图片' })
+  const description = screen.getByText('风景.png')
+  expect(description.hidden).toBe(true)
+  expect(image.getAttribute('aria-describedby')).toBe(description.id)
+  expect(input.form?.classList.contains('withAttachments')).toBe(true)
+  remove('移除图片')
+  expect(field()).toBe(input)
+  expect(input.value).toBe('看这张图')
+  expect(input.form?.className).toBe('composer')
+  expect(screen.queryByRole('group', { name: '待发送附件' })).toBeNull()
+  expect(ui.send).not.toHaveBeenCalled()
+})
+
+it('releases mixed previews across windows and sends the remaining text file inline', async () => {
+  const live = new Map<string, Blob>()
+  let next = 0
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL(file: Blob) {
+      const url = 'blob:preview-' + ++next
+      live.set(url, file)
+      return url
+    }
+    static revokeObjectURL(url: string) { live.delete(url) }
+  })
+  const ui = mount()
+  const image = picture()
+  const name = '笔记'.repeat(35) + '.md'
+  const file = Object.assign(new File(['正文'], name), { text: async () => '正文' })
+  fireEvent.change(field(), { target: { value: '提炼重点' } })
+  fireEvent.paste(field(), { clipboardData: { files: [image, file] } })
+  const first = await screen.findByRole<HTMLImageElement>('img', { name: '待发送图片' })
+  expect(live.get(first.src)).toBe(image)
+  expect(screen.getByText('风景.png').hidden).toBe(true)
+  expect(screen.getByText(name).title).toBe(name)
+  ui.expand()
+  expect(first.isConnected).toBe(false)
+  expect(live.has(first.src)).toBe(false)
+  expect([...live.values()]).toEqual([image])
+  expect(field().value).toBe('提炼重点')
+  expect(ui.send).not.toHaveBeenCalled()
+  remove('移除附件 风景.png')
+  await waitFor(() => expect(live.size).toBe(0))
+  expect(screen.getByRole('button', { name: '移除文档' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  expect(ui.send).toHaveBeenCalledWith(expect.objectContaining({ text: '提炼重点', document: { name, text: '正文' } }))
+  expect(field().form?.className).toBe('composer')
+})

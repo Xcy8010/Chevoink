@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useLocation } from 'react-router-dom'
 import { Gift, UserPlus } from 'lucide-react'
 
 import Button from '@/components/ui/Button'
@@ -9,6 +10,8 @@ import { fetchReferral } from './credits-api'
 import InviteCreditsDialog from './InviteCreditsDialog'
 
 export default function AccountUsagePage() {
+  const { hash, key } = useLocation()
+  const cardsEntry = hash === '#reset-cards' ? key : undefined
   const [inviteOpen, setInviteOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const autoCopyInviteRef = useRef(false)
@@ -34,7 +37,7 @@ export default function AccountUsagePage() {
     <div className="aw-page">
       <div className="mx-auto max-w-[840px]">
         <header className="aw-page-head"><h1>使用情况</h1></header>
-        <AccountUsagePanel />
+        <AccountUsagePanel key={cardsEntry} cardsEntry={cardsEntry} />
         <section className="membership-usage-invite flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border-subtle)] py-4">
           <h2 className="flex items-center gap-2 text-sm font-semibold"><Gift size={17} aria-hidden />邀请好友获得额外额度</h2>
           <Button size="sm" variant="primary" onClick={() => {

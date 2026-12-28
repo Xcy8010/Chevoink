@@ -4,6 +4,7 @@ import { requestJson } from '@/app/api-client'
 import { DEFAULT_CREATIVE_FREEDOM, agentWindowConfigurationSchema, type AgentWindowConfigurationPayload, type AgentWindowConfiguration } from '../../../../shared/contracts/agent-window-configuration.js'
 
 type Changes = Partial<AgentWindowConfiguration>
+type StillCurrent = (before?: AgentWindowConfigurationPayload) => boolean
 type Pending = { tail: Promise<unknown>; changes: Map<symbol, Changes>; confirmed?: AgentWindowConfigurationPayload }
 const pending = new Map<string, Pending>()
 export const windowConfigurationQueryKey = (sessionId: string) => ['agent', 'window-configuration', sessionId] as const
@@ -14,7 +15,7 @@ function publish(client: QueryClient, sessionId: string, value: AgentWindowConfi
 }
 
 /** Serialize writes from the composer and settings against the same server revision. */
-export function saveWindowConfiguration(client: QueryClient, sessionId: string, patch: Changes) {
+export function saveWindowConfiguration(client: QueryClient, sessionId: string, patch: Changes, stillCurrent?: StillCurrent) {
   const key = windowConfigurationQueryKey(sessionId)
   const queue: Pending = pending.get(sessionId) ?? { tail: Promise.resolve(), changes: new Map(), confirmed: client.getQueryData<AgentWindowConfigurationPayload>(key) }
   pending.set(sessionId, queue)
@@ -25,7 +26,11 @@ export function saveWindowConfiguration(client: QueryClient, sessionId: string, 
   const work = queue.tail.catch(() => {}).then(async () => {
     await client.cancelQueries({ queryKey: key })
     try {
+      // A caller tied to a visible task can lose its scope in the queue
+      // or while reading the latest revision. Never issue a stale PATCH.
+      if (stillCurrent && !stillCurrent()) throw new Error('当前任务窗口已变化。')
       const before = await requestJson<AgentWindowConfigurationPayload>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/configuration`)
+      if (stillCurrent && !stillCurrent(before)) throw new Error('当前任务窗口或配置已变化。')
       queue.confirmed = before
       const value = await requestJson<AgentWindowConfigurationPayload>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/configuration`, {
         method: 'PATCH', body: JSON.stringify({ expectedRevision: before.revision, ...patch }),
@@ -75,7 +80,8 @@ export function useAgentWindowConfiguration(novelId: string, sessionId: string |
   })
   const dataForScope = query.data?.sessionId === scope ? query.data : undefined
   const configuration = dataForScope?.configuration ?? { model: null, creativeFreedom: DEFAULT_CREATIVE_FREEDOM }
-  const update = (patch: Changes) => {
+  const update = (patch: Changes, stillCurrent?: StillCurrent) => {
+    if (stillCurrent && !stillCurrent()) return Promise.reject(new Error('当前任务窗口已变化。'))
     setSaveError(null)
     if (!sessionId) {
       const current = client.getQueryData<AgentWindowConfigurationPayload>(key) ?? { sessionId: scope, novelId, title: '', revision: 0, configuration }
@@ -85,7 +91,7 @@ export function useAgentWindowConfiguration(novelId: string, sessionId: string |
       catch { setSaveError({ scope, message: '窗口配置无法保存到本机，请检查浏览器存储权限。' }) }
       return Promise.resolve(next)
     }
-    const work = saveWindowConfiguration(client, sessionId, patch)
+    const work = saveWindowConfiguration(client, sessionId, patch, stillCurrent)
     void work.catch(error => setSaveError({ scope, message: error instanceof Error ? error.message : '窗口配置保存失败。' }))
     return work
   }

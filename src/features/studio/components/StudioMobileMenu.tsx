@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronLeft, ChevronRight, Folder, FolderOpen, History, MessageSquareText, MoreHorizontal, Pin, Plus, type LucideIcon } from 'lucide-react'
 import type { AgentSession, Novel } from '../../../../shared/contracts/index.js'
 import { cn } from '@/lib/utils'
+import { canOpenBookDraft } from '@/features/ink-assistant/ink-studio-titles'
 import { fetchAgentSessions, searchAgentSessions } from '../agent/agentApi'
 import StudioMobileConversationActions, { type MobileConversationChange } from './StudioMobileConversationActions'
 import StudioMobileSheet from './StudioMobileSheet'
@@ -131,8 +132,9 @@ function ConversationHistory({ novel, viewerId, archivedNovelIds, activeSessionI
   </div>
 }
 
-function BookConversations({ novelId, viewerId, recent, activeSessionId, showAll, onToggleAll, onSelect, onActions }: {
+function BookConversations({ novelId, viewerId, recent, activeSessionId, showAll, onToggleAll, onSelect, onActions, openDraft }: {
   novelId: string; viewerId: string; recent: AgentSession[]; activeSessionId?: string | null; showAll: boolean
+  openDraft?: () => void
   onToggleAll: () => void; onSelect: (session: AgentSession) => void; onActions: (target: ConversationTarget) => void
 }) {
   // A short global list may omit older conversations from this particular work.
@@ -156,7 +158,9 @@ function BookConversations({ novelId, viewerId, recent, activeSessionId, showAll
     <ConversationRows items={visible} nested onSelect={onSelect} onActions={onActions} activeSessionId={activeSessionId} />
     {loadWorkSessions && sessions.isPending && (showAll || !items.length) && <p role="status" className="px-2 py-3 text-xs text-[var(--text-tertiary)]">正在加载对话…</p>}
     {loadWorkSessions && sessions.isError && <button type="button" className={rowClass} onClick={() => { void sessions.refetch() }}>加载失败，点击重试</button>}
-    {!items.length && (!loadWorkSessions || sessions.isSuccess) && <p className="px-2 py-3 text-xs text-[var(--text-tertiary)]">暂无对话</p>}
+    {!items.length && (!loadWorkSessions || sessions.isSuccess) && (openDraft
+      ? <button type="button" className={rowClass} onClick={openDraft}>新对话</button>
+      : <p className="px-2 py-3 text-xs text-[var(--text-tertiary)]">暂无对话</p>)}
     {hasMore && <button type="button" aria-expanded={showAll} onClick={onToggleAll} className="flex min-h-11 w-full items-center gap-1 rounded-lg px-2 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]">
       {showAll ? '收起全部对话' : '展开全部对话'}
       <ChevronDown aria-hidden="true" className={cn('h-3.5 w-3.5 transition-transform motion-reduce:transition-none', showAll && 'rotate-180')} />
@@ -310,6 +314,7 @@ export default function StudioMobileMenu({ currentNovel, novels, loading, busy, 
             {onCreateSessionInNovel && <button type="button" onClick={() => { onClose(); onCreateSessionInNovel(novel.id) }} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"><Plus aria-hidden="true" className="h-4 w-4" />新建对话</button>}
             <BookConversations
               novelId={novel.id} viewerId={viewerId}
+              openDraft={canOpenBookDraft(novel) ? () => selectNovel(novel.id) : undefined}
               recent={ownedSessions.filter(item => item.novelId === novel.id).sort(sortConversations)}
               activeSessionId={activeSessionId} showAll={showAll}
               onToggleAll={() => setAllConversationsBooks(previous => {

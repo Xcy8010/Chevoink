@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type PropsWithChildren } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { InkView } from '../../../shared/contracts/ink-assistant'
@@ -6,6 +6,11 @@ import { assistantRoute, inkApi, readPetPreferences, type InkIdentity, type PetP
 import { InkContext, type InkSessionState } from './ink-context'
 import { listenForNotices } from './ink-notices'
 import { inboxReader, inboxSync } from './inbox-reader'
+import { useShellStore } from '@/store/useShellStore'
+import { useInkDraftScope } from './thread/use-ink-draft'
+import { keepFailedChats } from './thread/ink-retry-cache'
+import { keepComposition } from './thread/draft-storage'
+import { useInspectorSession } from './thread/use-activity-panel'
 
 const InkDock = lazy(() => import('./InkDock'))
 const InkPetDialog = lazy(() => import('./InkPetDialog'))
@@ -41,12 +46,12 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
     void feed.current.sync.request()
     if (broadcast) channel.current?.postMessage('changed')
   }, [owner])
-  const updated = useCallback(({ inbox, epoch, version, profile, silence }: InkView) => {
+  const updated = useCallback(({ inbox, epoch, version, profile, silence, quietOnce }: InkView) => {
     reader.current?.receive(inbox)
     client.setQueryData<InkIdentity>(['ink', owner, 'identity'], prior => {
       if (prior && (prior.epoch > epoch || prior.epoch === epoch && (
         prior.version > version || prior.inbox.received > inbox.received || prior.inbox.seen > inbox.seen))) return prior
-      return { inbox, epoch, version, profile, silence }
+      return { inbox, epoch, version, profile, silence, quietOnce }
     })
   }, [client, owner])
   useLayoutEffect(() => {
@@ -148,20 +153,37 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
     return () => window.removeEventListener('keydown', hotkey)
   }, [owner, togglePet])
 
+  // The router can defer navigation. Retire the mini window only once the
+  // workspace owns the conversation, without visiting the desktop in between.
+  useLayoutEffect(() => { if (full) changeMini(false) }, [full, changeMini])
   useEffect(() => {
     if (!adopted || !owner) return
     return listenForNotices(owner, () => {
       setInvited(false)
-      changeMini(false)
       if (binding.current) binding.current.open()
       else navigate('/studio?assistant=ink')
     })
-  }, [owner, adopted, changeMini, navigate])
+  }, [owner, adopted, navigate])
 
+  const available = adopted && pet.show && (pet.scope === 'all' || /^\/studio(?:\/|$)/.test(pathname))
+    && !/^\/(?:login|register|checkout|packs|plan)(?:\/|$)/.test(pathname)
+  const present = adopted && (available || mini || full)
+  const epoch = identity.data?.epoch
+  useInspectorSession(owner, epoch)
+  const device = useShellStore(state => state.sessionUser?.id === owner ? state.deviceSessionId : null)
+  const draft = useInkDraftScope(owner, epoch, device)
+  useEffect(() => keepFailedChats(draft.outbox, device), [draft, device])
+  useLayoutEffect(() => keepComposition(draft, device), [draft, device])
+  const fish = identity.data?.profile?.look === 'fish'
+  // Same player across route and Shadow DOM changes, never across accounts or resets.
+  const portrait = useMemo<InkSessionState['portrait']>(() => ({ owner, epoch, fish, present }), [owner, epoch, fish, present])
+  useLayoutEffect(() => () => {
+    portrait.current?.dispose()
+    portrait.current = undefined
+  }, [portrait])
   if (!owner) return <InkContext.Provider value={null}>{children}</InkContext.Provider>
   function open() {
     setInvited(false)
-    changeMini(false)
     if (binding.current) { binding.current.open(); return }
     navigate('/studio?assistant=ink')
   }
@@ -173,10 +195,8 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
       navigate({ pathname, search: params.toString() }, { replace: true, preventScrollReset: true })
     }
   }
-  const available = adopted && pet.show && (pet.scope === 'all' || /^\/studio(?:\/|$)/.test(pathname))
-    && !/^\/(?:login|register|checkout|packs|plan)(?:\/|$)/.test(pathname)
   return <InkContext.Provider value={{
-    owner, full, mini, novelId, identity: identity.data, failed: identity.isError, pet, unread: count, binding,
+    owner, full, mini, novelId, identity: identity.data, failed: identity.isError, pet, portrait, draft, unread: count, binding,
     togglePet, setPet, open, leave, changeMini, viewed: inbox => { void reader.current?.viewed(inbox) }, refresh, updated,
   }}>
     {children}

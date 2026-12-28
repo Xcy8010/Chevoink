@@ -2,13 +2,13 @@ import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { getPublicSessionUserId, requireDeviceIdentity, requireSessionUserId } from '../auth-session.js'
 import { assertGovernanceAllowed } from '../governance-access.js'
-import { hasForegroundSession } from '../live-configuration.js'
+import { hasForegroundSession, notifyInkStudioCommitted } from '../live-configuration.js'
 import { buildSuccess, createRequestId } from '../http.js'
 import { parseBody } from '../parse-body.js'
 import { sendRouteError } from '../route-error.js'
 import { DataAccessError } from '../prisma.js'
 import { inkStorageReady } from './availability.js'
-import { inkCommand, inkReaction, inkSeen } from '../../../shared/contracts/ink-assistant.js'
+import { inkCommand, inkHistoryCheck, inkReaction, inkRetry, inkSeen } from '../../../shared/contracts/ink-assistant.js'
 import { noticeWorker } from './worker.js'
 import { inkNotices, noticeClaim, noticeSetting } from './notices.js'
 import { snapshot } from './inbox.js'
@@ -18,6 +18,7 @@ import { postgresInkStore } from './store.js'
 import { studioBridge } from './workspace.js'
 import { directPictures } from './pictures.js'
 import { readArt, readUpload } from './private-art.js'
+import { renderForClient } from './client-controls.js'
 import { createInkService } from './service.js'
 import type { PrismaClient } from '@prisma/client'
 import type { Policy } from './allowance.js'
@@ -29,7 +30,7 @@ export function inkAssistantModule(db: PrismaClient, policy: Policy, approvedMod
   if (approvedModelId !== undefined && !approvedModelId.trim()) throw Error('A pinned assistant model is required')
   const studio = studioBridge(db)
   const service = createInkService({
-    store: postgresInkStore(db, committed), studio, pictures: directPictures(db),
+    store: postgresInkStore(db, committed, notifyInkStudioCommitted), studio, pictures: directPictures(db),
     model: managedInkModel(db, approvedModelId), policy,
   })
   const notices = inkNotices(db, { present: hasForegroundSession,
@@ -39,6 +40,19 @@ export function inkAssistantModule(db: PrismaClient, policy: Policy, approvedMod
     res.setHeader('Cache-Control', 'no-cache')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.type('application/javascript').send(noticeWorker)
+  })
+  router.get('/avatar-previews/:id', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store')
+    res.set('X-Content-Type-Options', 'nosniff')
+    res.set('Cross-Origin-Resource-Policy', 'same-site')
+    try {
+      const owner = requireSessionUserId(req)
+      await assertGovernanceAllowed(owner, 'agent')
+      if (!await inkStorageReady(db)) { res.status(404).end(); return }
+      const body = await (await import('./profile-avatar.js')).readAvatarPreview(db, owner, req.params.id)
+      if (body) { res.type('image/webp').send(body); return }
+    } catch { /* missing and unauthorized previews share a response */ }
+    res.status(404).end()
   })
   router.get('/uploads/:id', async (req, res) => {
     res.set('Cache-Control', 'private, no-store')
@@ -81,16 +95,22 @@ export function inkAssistantModule(db: PrismaClient, policy: Policy, approvedMod
       } catch (error) { sendRouteError(res, requestId, error) }
     })
   }
-  routes('get', '/', (owner, req) => {
+  const render = (req: Request, result: Parameters<typeof renderForClient>[0]) => renderForClient(result, req.get('X-Ink-Controls'))
+  routes('get', '/', async (owner, req) => {
     const query = parseBody(z.strictObject({ before: z.uuid().optional() }), req.query, '未找到这段对话。')
-    return service.view(owner, query.before)
+    return render(req, await service.view(owner, query.before))
+  })
+  routes('get', '/memories', (owner, req) => {
+    const query = parseBody(z.strictObject({ before: z.uuid().optional() }), req.query, '未找到这段记忆。')
+    return service.memories(owner, query.before)
   })
   routes('get', '/identity', async owner => {
-    const [row] = await db.$queryRaw<Pick<Account, 'profile' | 'epoch' | 'version' | 'inbox' | 'silence'>[]>`
+    const [row] = await db.$queryRaw<Pick<Account, 'profile' | 'epoch' | 'version' | 'inbox' | 'silence' | 'quietOnce'>[]>`
       SELECT data->'profile' AS profile, (data->>'epoch')::int AS epoch, (data->>'version')::int AS version,
-        data->'inbox' AS inbox, data->'silence' AS silence FROM ink_assistant_accounts WHERE owner = ${owner}
+        data->'inbox' AS inbox, data->'silence' AS silence, data->'quietOnce' AS "quietOnce" FROM ink_assistant_accounts WHERE owner = ${owner}
     `
-    return { profile: row?.profile ?? null, epoch: row?.epoch ?? 0, version: row?.version ?? 0, inbox: snapshot(row), silence: row?.silence ?? null }
+    return { profile: row?.profile ?? null, epoch: row?.epoch ?? 0, version: row?.version ?? 0, inbox: snapshot(row), silence: row?.silence ?? null,
+      ...(row?.quietOnce && row.quietOnce.end > Date.now() && { quietOnce: row.quietOnce }) }
   })
   routes('get', '/access', async owner => {
     const plan = await studio.plan(owner)
@@ -100,17 +120,25 @@ export function inkAssistantModule(db: PrismaClient, policy: Policy, approvedMod
   routes('post', '/notices', (_, req) => notices.enroll(requireDeviceIdentity(req),
     parseBody(noticeSetting, req.body, '请检查这台设备的通知设置。')))
   routes('post', '/notices/next', (_, req) => notices.take(requireDeviceIdentity(req),
-    parseBody(noticeClaim, req.body, '请检查这台设备的通知设置。').binding))
+    parseBody(noticeClaim, req.body, '请检查这台设备的通知设置。').binding, req.query.results === '1'))
   routes('get', '/inbox', owner => service.inbox(owner))
+  routes('post', '/history/check', async (owner, req) =>
+    render(req, await service.checkHistory(owner, parseBody(inkHistoryCheck, req.body, '未能核对会话。'))))
   routes('post', '/seen', (owner, req) =>
     service.seen(owner, parseBody(inkSeen, req.body, '未能更新已读状态。')))
   routes('post', '/reactions', (owner, req) =>
     service.react(owner, parseBody(inkReaction, req.body, '表情没有送达，请再试一次。')))
-  routes('post', '/commands', (owner, req) =>
-    service.execute(owner, parseBody(inkCommand, req.body, '请检查消息内容后再试。')))
-  routes('get', '/status/:request', (owner, req) => {
+  routes('post', '/reactions/review', (owner, req) =>
+    service.reviewReaction(owner, parseBody(inkReaction, req.body, '请检查这条消息的表情。')))
+  routes('post', '/commands', async (owner, req) =>
+    render(req, await service.execute(owner, parseBody(inkCommand, req.body, '请检查消息内容后再试。'))))
+  routes('post', '/retry', async (owner, req) =>
+    render(req, await service.retry(owner, parseBody(inkRetry, req.body, '请确认要重试的消息。'))))
+  routes('get', '/status/:request', async (owner, req) => {
     const request = parseBody(z.uuid(), req.params.request, '未找到这条消息。')
-    return service.status(owner, request)
+    const epoch = req.query.epoch === undefined ? undefined
+      : parseBody(z.coerce.number().int().nonnegative(), req.query.epoch, '请检查当前会话。')
+    return render(req, await service.status(owner, request, epoch))
   })
   return { router, service, notices }
 }

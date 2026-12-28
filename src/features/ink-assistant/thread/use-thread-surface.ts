@@ -10,6 +10,11 @@ import { photoViewer } from './photo-viewer.js'
 import { rail } from './rail.js'
 import { transcript } from './transcript'
 import { prepareArrival } from './message-motion'
+import { historyRetention } from './use-ink-history'
+import type { DraftScope } from './use-ink-draft'
+
+type Anchor = { line: string; offset: number; at: number }
+const anchors = new WeakMap<DraftScope, Anchor>()
 
 function placement(sheet: HTMLElement, owner: string, full: boolean) {
   const prefix = 'chevoink:ink:placement:' + owner + ':'
@@ -73,7 +78,7 @@ type Surface = {
   render(): void
   escape(): boolean
   latest(): void
-  jump(id: string): void
+  jump(id: string, side?: InkSource['side']): void
 }
 export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: boolean,
   toggleDrawer: (open: boolean) => void, editImage: (text: string, file: File, reference?: File) => string | undefined) {
@@ -84,7 +89,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
   current.current = { ink, thread, blocked, drawer, toggleDrawer, navigate, editImage }
   const sheetRef = useRef<HTMLElement>(null)
   const surface = useRef<Surface | null>(null)
-  const { owner, full } = ink
+  const { owner, full, draft } = ink
   useLayoutEffect(() => {
     const sheet = sheetRef.current!
     const main = sheet.querySelector<HTMLElement>('.thread')!
@@ -97,6 +102,8 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     const position = placement(sheet, owner, full)
     let opened = current.current.drawer
     const panel = rail(sheet, side, log, { ...position, open: () => opened, reduced })
+    const overlay = () => !full || innerWidth <= 900
+    const moving = () => !side.hidden && (side.inert || side.getAnimations?.().some(a => a.pending || a.playState === 'running'))
     function layout() {
       panel.layout()
       position.place()
@@ -110,20 +117,41 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         layout()
         current.current.toggleDrawer(on)
       })
+      void Promise.allSettled(side.getAnimations?.().map(a => a.finished) ?? []).then(() => {
+        if (!signal.aborted) check()
+      })
     }
     layout()
     let checkFrame = 0
     let shown = false
     let viewer: (() => void) | undefined
     const covers = new MutationObserver(check)
+    const inView = new Set<HTMLElement>()
+    const bubbles = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const node = entry.target as HTMLElement
+        if (entry.isIntersecting && node.isConnected) inView.add(node)
+        else inView.delete(node)
+      }
+      check()
+    }, { root: log })
     function check() {
       cancelAnimationFrame(checkFrame)
       checkFrame = requestAnimationFrame(() => {
         const { thread, ink, blocked } = current.current
         covers.disconnect()
+        const visible = log.inert ? actions.focusedMessages() : undefined
+        const ids = visible ? Array.from(visible, key => key.split(':')[0]) : []
+        const target = actions.replyTarget()
+        if (target) ids.push(target.turnId)
+        if (shown && !log.inert && !(opened && overlay())) for (const node of inView) {
+          if (node.dataset.turn) ids.push(node.dataset.turn)
+          if (node.dataset.topic) ids.push(node.dataset.topic.split(':')[0])
+        }
+        thread.watchHistory(ids)
         const displayed = thread.displayed
         if (!shown || !displayed || displayed.received <= displayed.seen || blocked || viewer ||
-          (opened && (!full || sheet.clientWidth < 680)) || !document.hasFocus() ||
+          (opened && overlay()) || moving() || !document.hasFocus() ||
           document.visibilityState !== 'visible' || !sheet.isConnected || (!log.inert && !flow.following())) return
         const modal = Array.from(document.querySelectorAll<HTMLElement>('dialog[open],[aria-modal="true"]'))
           .some(el => !el.closest('[aria-hidden="true"],[hidden],[inert]') && el.getClientRects().length > 0)
@@ -135,7 +163,6 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
           return
         }
         if (!log.inert) return ink.viewed(displayed)
-        const visible = actions.focusedMessages()
         if (!visible) return
         let through = displayed.seen
         for (const item of thread.view?.unread ?? []) {
@@ -159,9 +186,21 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
       onReaction: (target, emoji) => void current.current.thread.react(target, emoji),
     })
     const list = transcript(paper, actions, {
+      watch(node) {
+        bubbles.observe(node)
+        return () => { bubbles.unobserve(node); inView.delete(node) }
+      },
       end() { flow.end(); check() },
+      async retryOne(id) {
+        if (!sheet.isConnected || current.current.ink.owner !== owner || current.current.ink.identity?.epoch !== ink.identity?.epoch) return
+        await current.current.thread.retryOne(id)
+      },
       act(action) { if (current.current.thread.send(action)) { actions.hide(); flow.end(true) } },
       navigate(path, sessionId) {
+        const live = current.current.ink
+        if (!sheet.isConnected || live.owner !== owner || live.identity?.epoch !== ink.identity?.epoch) return
+        const handled = live.binding?.current?.follow?.(path, sessionId)
+        if (handled === 'blocked') return
         if (sessionId) {
           // Studio can stay mounted behind the assistant. Wake just this
           // observer so a completed handoff needn't wait for its next poll.
@@ -172,46 +211,121 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
             if (initial) void client.invalidateQueries(filter, { cancelRefetch: false })
           })
         }
-        current.current.ink.changeMini(false)
-        current.current.navigate(path)
+        live.changeMini(false)
+        if (handled !== 'selected') current.current.navigate(path)
       },
       photo,
     })
     const visibility = new IntersectionObserver(entries => { shown = entries[0].isIntersecting; check() })
     visibility.observe(log)
-    const resize = new ResizeObserver(() => { panel.layout(); position.place(); check() })
+    const resize = new ResizeObserver(() => { panel.layout(); position.place(); list.scroll(); check() })
     resize.observe(sheet)
     const intent = new AbortController()
     const { signal } = intent
-    const obscured = new MutationObserver(check)
+    const obscured = new MutationObserver(() => { list.scroll(); check() })
     obscured.observe(log, { attributes: true, attributeFilter: ['inert'] })
     window.addEventListener('resize', layout, { signal })
     window.addEventListener('focus', check, { signal })
     document.addEventListener('visibilitychange', check, { signal })
     let first = ''
     let loaded = false
-    log.addEventListener('scroll', () => {
-      check()
-      if (log.scrollTop <= 40 && !flow.following()) void current.current.thread.older?.()
-    }, { passive: true, signal })
+    const startOfReading = () => Math.max(log.getBoundingClientRect().top, sheet.querySelector('.identity')!.getBoundingClientRect().bottom)
+    function rememberPosition() {
+      if (!draft || !loaded) return
+      anchors.delete(draft)
+      if (flow.following()) return
+      const top = startOfReading()
+      let best: Anchor | undefined
+      for (const item of inView) {
+        const box = item.getBoundingClientRect()
+        if (!item.dataset.msg || box.bottom < top || !item.isConnected) continue
+        const offset = box.top - top
+        if (!best || Math.abs(offset) < Math.abs(best.offset)) best = { line: item.dataset.msg, offset, at: Date.now() }
+      }
+      if (best) anchors.set(draft, best)
+    }
+    function restorePosition() {
+      const mark = draft && anchors.get(draft)
+      if (!mark) return
+      anchors.delete(draft)
+      if (Date.now() - mark.at >= historyRetention) return
+      const node = list.line(mark.line)
+      if (!node) return
+      log.scrollTop += node.getBoundingClientRect().top - startOfReading() - mark.offset
+      // A different window width changes line wrapping in nearby blocks.
+      // Reconcile those measurements before the first visible frame.
+      list.scroll()
+      if (node.isConnected) log.scrollTop += node.getBoundingClientRect().top - startOfReading() - mark.offset
+      flow.interrupt()
+      previousTop = log.scrollTop
+    }
+    let previousTop = log.scrollTop
     let jumpFrame = 0
+    let destination: InkSource | undefined
+    let navigating = false
+    let latest = false
+    const stopJump = () => { destination = undefined; navigating = latest = false; cancelAnimationFrame(jumpFrame) }
+    for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+      log.addEventListener(type, stopJump, { passive: true, signal })
+    }
+    log.addEventListener('scrollend', () => { navigating = false }, { signal })
+    log.addEventListener('scroll', () => {
+      list.scroll()
+      check()
+      const top = log.scrollTop
+      if (!destination && !navigating && !latest && top < previousTop && top <= 40 && !moving() && !flow.following()) void current.current.thread.older?.()
+      previousTop = top
+    }, { passive: true, signal })
+    function locate() {
+      if (!destination && !latest) return
+      cancelAnimationFrame(jumpFrame)
+      jumpFrame = requestAnimationFrame(() => {
+        // The drawer keeps the previous reading distance during its slide.
+        // Position the requested message after that anchor is released.
+        if (moving()) { locate(); return }
+        if (latest) { latest = false; flow.end(true); check(); return }
+        if (!destination) return
+        const { turnId, side } = destination
+        const target = list.find(turnId, side)
+        const { older, loadingOlder, olderFailed, turns } = current.current.thread
+        if (!target && loadingOlder) return
+        if (!target && older && !olderFailed && !turns.some(t => t.id === turnId)) { void older(); return }
+        destination = undefined
+        if (!target) return
+        flow.interrupt()
+        navigating = true
+        const far = Math.abs(target.getBoundingClientRect().top - log.getBoundingClientRect().top) > log.clientHeight * 4
+        target.scrollIntoView({ block: 'center', behavior: reduced() || far ? 'instant' : 'smooth' })
+        target.focus({ preventScroll: true })
+        if (!reduced()) target.animate([{ outline: '2px solid transparent' }, { outline: '2px solid #91b2db' },
+          { outline: '2px solid transparent' }], { duration: 1400 })
+      })
+    }
     surface.current = {
       open, target: actions.replyTarget,
       render() {
-        const { pending, reconnect, turns, ephemeral, profileChoice, composing, opening } = current.current.thread
+        const { pending, considering, reconnect, turns, ephemeral, profileChoice, composing, opening } = current.current.thread
         const before = first && turns[0]?.id !== first ? paper.querySelector<HTMLElement>('[data-turn]') : null
-        const offset = before?.offsetTop
+        const offset = before?.getBoundingClientRect().top
         const animate = loaded && !before && !log.inert && !reduced() && flow.following()
           ? prepareArrival(paper, log) : undefined
-        list.render(turns, ephemeral, profileChoice, composing)
-        loaded = !!current.current.thread.view
+        const { older, loadingOlder } = current.current.thread
+        const paged = !!older || loadingOlder
+        const openingPage = !current.current.thread.view && !turns.length && !reconnect
+        log.classList.toggle('has-older', paged || openingPage)
+        log.setAttribute('aria-busy', String(loadingOlder || openingPage))
+        list.render(turns, ephemeral, profileChoice, composing, paged, considering)
         first = turns[0]?.id || ''
-        if (before?.isConnected && offset !== undefined) log.scrollTop += before.offsetTop - offset
-        flow.work(pending?.activity?.kind || (pending && !opening && !composing ? 'thinking' : ''))
+        if (before?.isConnected && offset !== undefined) log.scrollTop += before.getBoundingClientRect().top - offset
+        const thinking = considering || !opening && turns.some(turn => turn.pending && turn.id !== composing)
+        flow.work(pending?.activity?.kind || (thinking ? 'thinking' : ''))
         flow.reconnect(reconnect)
         flow.end()
+        if (!loaded && current.current.thread.view) restorePosition()
+        loaded = !!current.current.thread.view
         animate?.()
         check()
+        locate()
       },
       escape() {
         if (viewer) { viewer(); return true }
@@ -219,23 +333,21 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         if (opened) { open(false); return true }
         return false
       },
-      latest() { flow.end(true); check() },
-      jump(id) {
+      latest() {
+        stopJump()
+        if (moving()) { latest = true; locate() }
+        else { flow.end(true); check() }
+      },
+      jump(id, side = 'user') {
+        stopJump()
         actions.hide()
-        if (!full || sheet.clientWidth < 680) open(false)
-        cancelAnimationFrame(jumpFrame)
-        jumpFrame = requestAnimationFrame(() => {
-          const target = Array.from(paper.querySelectorAll<HTMLElement>('[data-turn]')).find(node => node.dataset.turn === id)
-          if (!target) return
-          flow.interrupt()
-          target.scrollIntoView({ block: 'center', behavior: reduced() ? 'instant' : 'smooth' })
-          target.focus({ preventScroll: true })
-          if (!reduced()) target.animate([{ outline: '2px solid transparent' }, { outline: '2px solid #91b2db' },
-            { outline: '2px solid transparent' }], { duration: 1400 })
-        })
+        if (overlay()) open(false)
+        destination = { turnId: id, side }
+        locate()
       },
     }
     return () => {
+      rememberPosition()
       viewer?.()
       surface.current = null
       intent.abort()
@@ -243,6 +355,8 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
       obscured.disconnect()
       resize.disconnect()
       visibility.disconnect()
+      bubbles.disconnect()
+      inView.clear()
       cancelAnimationFrame(jumpFrame)
       cancelAnimationFrame(checkFrame)
       list.dispose()
@@ -251,7 +365,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
       position.dispose()
       flow.dispose()
     }
-  }, [owner, full, client])
+  }, [owner, full, draft, client, ink.identity?.epoch])
   useLayoutEffect(() => { surface.current?.render() })
   return { sheetRef, surface }
 }

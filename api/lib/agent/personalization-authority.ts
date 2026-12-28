@@ -5,6 +5,7 @@ import { readHumanAdmission } from './goal-activation-authority.js'
 import { readGoalConsentSourceRun } from './goal-consent.js'
 import { PERSONALIZATION_WRITE_ACTIONS } from './personalization-operations.js'
 import { identifyMemory } from './personalization.js'
+import { isSensitiveMemory } from './sensitive-memory.js'
 import type { RuntimeTx } from './runtime-common.js'
 import type { ToolContext } from './tools/types.js'
 
@@ -26,7 +27,6 @@ export async function readPersonalizationAuthor(tx: RuntimeTx, ctx: Scope) {
 type Author = NonNullable<Awaited<ReturnType<typeof readPersonalizationAuthor>>>
 type WriteAdmission = 'direct' | 'confirm' | 'reject'
 const untrustedMemorySource = /[\n\r「」『』“”`]|(?:引用|台词|角色|示例|假设|转述|不要记|别记|不必记|暂时|这次|本次|这一章|本书设定)/u
-const sensitiveMemory = /(?:身份证|密码|密钥|住址|地址|电话|手机号|银行卡|病历|诊断|政治倾向|性取向|宗教)|[a-z\d._%+-]+@[a-z\d.-]+\.\w{2,}|\d{6,}/iu
 const standalone = (prompt: string) => prompt.trim().replace(/[。.!！]+$/u, '')
 const memorization = z.object({ text: agentPersonalizationMemoryTextSchema, pinned: z.boolean().optional() })
 const degrees = [
@@ -68,7 +68,7 @@ export function personalizationWriteAdmission(action: string, args: unknown, aut
     const explicit = /^(?:请)?(?:(?:一直|永远|固定)记住|记住|记下)[:：,，]?\s*(.+)$/u.exec(main)
     const demonstrablyPinned = /^(?:请)?(?:一直|永远|固定)记住/u.test(main)
     if (author.hasAttachments || untrustedMemorySource.test(author.prompt)) return 'reject'
-    if (sensitiveMemory.test(author.prompt)) return explicit && standalone(text) === standalone(explicit[1]) ? 'confirm' : 'reject'
+    if (isSensitiveMemory(author.prompt)) return explicit && standalone(text) === standalone(explicit[1]) ? 'confirm' : 'reject'
     if (pinned && !demonstrablyPinned) return 'confirm'
     if (explicit && standalone(text) === standalone(explicit[1])) return 'direct'
     if (standalone(text) !== main || /[。!?！？;；]/u.test(main)) return 'reject'
@@ -76,7 +76,7 @@ export function personalizationWriteAdmission(action: string, args: unknown, aut
     return identity.protected || /^(?:我(?:平时|通常|一贯|长期|一直)(?:偏好|喜欢|习惯|倾向|会)|(?:今后|以后)(?:请|希望)(?:优先|尽量|总是))/u.test(main)
       ? 'direct' : 'reject'
   }
-  if (action === 'account_preferences_update' && !author.hasAttachments && !untrustedMemorySource.test(author.prompt) && !sensitiveMemory.test(author.prompt)) {
+  if (action === 'account_preferences_update' && !author.hasAttachments && !untrustedMemorySource.test(author.prompt) && !isSensitiveMemory(author.prompt)) {
     const value = patchAgentPersonalizationSchema.safeParse(args)
     if (value.success) {
       const { expectedRevision: _observed, ...changes } = value.data

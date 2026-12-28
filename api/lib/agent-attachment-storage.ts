@@ -91,8 +91,9 @@ export async function assertManagedAttachmentsAccess(attachments: readonly Pick<
 }
 
 /** Bounded local read shared by HTTP, tool calls and main-model vision inputs. */
-export async function readAuthorizedAgentAttachment(url: string, userId: string): Promise<Buffer> {
-  const access = await assertManagedAttachmentAccess(url, userId)
+export async function readAuthorizedAgentAttachment(url: string, userId: string,
+  db: Pick<typeof prisma, 'legacyAgentAttachmentGrant'> = prisma): Promise<Buffer> {
+  const access = await assertManagedAttachmentAccess(url, userId, db)
   try {
     const root = await realpath(getAgentAttachmentDirectory())
     const actual = await realpath(access.diskPath)

@@ -2,7 +2,8 @@ import { isWebClient } from '@/lib/web-client'
 import { ChevronRight, Copy, Check, KeyRound, Phone, CalendarDays, Settings2, LogOut } from 'lucide-react'
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { SiteLink as Link } from '@/components/EmbeddedRouteLink'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { useLinkFocus } from '@/features/ink-assistant/ink-link-focus'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { ApiClientError, requestJson } from '@/app/api-client'
@@ -69,6 +70,8 @@ export default function AccountProfilePage() {
   const setGuest = useShellStore((state) => state.setGuest)
   const toast = useToast()
   const navigate = useNavigate()
+  const { hash, key } = useLocation()
+  const securityHeading = useLinkFocus<HTMLHeadingElement>(hash === '#security' ? key : undefined)
 
   const [nickname, setNickname] = useState('')
   const [bio, setBio] = useState('')
@@ -247,7 +250,7 @@ export default function AccountProfilePage() {
         </div>
         {user?.email && <ReturnEmailPreference key={user.id + ':' + user.email} owner={user.id}/>}
       </section>
-      <section className="aw-settings-section"><h2>登录与安全</h2>
+      <section className="aw-settings-section"><h2 id="security" tabIndex={-1} ref={securityHeading}>登录与安全</h2>
         {securityRows}
       </section>
       {advanced}
@@ -311,7 +314,7 @@ export default function AccountProfilePage() {
 
           </div>
           <div className="aw-profile-group">
-            <h2 className="mt-10 text-xl font-semibold tracking-[-.02em]">账户安全</h2>
+            <h2 id="security" tabIndex={-1} ref={securityHeading} className="mt-10 text-xl font-semibold tracking-[-.02em]">账户安全</h2>
             <section className="aw-panel mt-5 overflow-hidden rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-default)]">
               {securityRows}
               {user?.email && <ReturnEmailPreference key={user.id + ':' + user.email} owner={user.id}/>}

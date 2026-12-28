@@ -29,7 +29,9 @@ export const subscription = z.strictObject({
   keys: z.strictObject({ p256dh: key(65), auth: key(16) }),
 })
 export type Subscription = z.infer<typeof subscription>
-export type Notice = { turnId: string; kind: 'agreed' | 'attention' }
+const noticeKind = z.enum(['agreed', 'attention', 'result'])
+export type Notice = { turnId: string; kind: z.infer<typeof noticeKind> }
+export type PushNotice = Notice & { agreed?: true; result?: true }
 
 export function vapidConfig() {
   const { inkPushPublicKey: publicKey, inkPushPrivateKey: privateKey, inkPushSubject: subject } = env
@@ -38,12 +40,14 @@ export function vapidConfig() {
   return { publicKey, privateKey, subject }
 }
 
-export async function sendBrowserNotice(target: Subscription, notice: Notice) {
+export async function sendBrowserNotice(target: Subscription, notice: PushNotice) {
   const config = vapidConfig()
   if (!config) return 503
   const { generateRequestDetails } = await import('web-push')
   // No account identifier, author text, nickname, task id or outbound href.
-  const request = generateRequestDetails(subscription.parse(target), JSON.stringify({ kind: notice.kind }),
+  const packet = { kind: noticeKind.parse(notice.kind), ...(notice.agreed === true && { agreed: true }),
+    ...(notice.result === true && { result: true }) }
+  const request = generateRequestDetails(subscription.parse(target), JSON.stringify(packet),
     { TTL: 90, urgency: 'normal', vapidDetails: config })
   if (!request.body || request.endpoint !== target.endpoint) throw Error('Invalid notification')
   const dispatcher = new Agent({ connections: 1, maxHeaderSize: 16384, allowH2: false,

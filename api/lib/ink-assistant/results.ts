@@ -14,11 +14,13 @@ const display = z.object({ toolResult: z.object({
     z.object({ kind: z.literal('coverImages'), images: z.array(z.object({ id: z.string(), url: z.string() })).max(2) }),
   ]),
 }) })
-const publicPart = z.object({ type: z.literal('text'), text: z.string() })
+// Match only the public Agent text contract. Private reasoning, nested calls
+// and uncommitted deltas can carry a text field as well.
+const publicPart = z.strictObject({ type: z.literal('text'), text: z.string(), afterTools: z.literal(true).optional() })
 export function finalCopy(parts: unknown) {
   if (!Array.isArray(parts)) return
   const last = publicPart.safeParse(parts.at(-1)).data?.text.trim()
-  if (!last || !dialogueCopy(last) || /(?:\b(?:runId|callId|coverAssetId|tool_calls|web_search|cover_generate|taskRootId|modelConfigId)\b|<(?:think|system|tool_call)\b|https?:\/\/|^(?:system|developer)\s*[:：])/imu.test(last)) return
+  if (!last || !dialogueCopy(last) || /(?:我是|使用的?是|模型是|底层|服务商|提供商|由).{0,20}(?:Claude|Anthropic|OpenAI|haiku|gemini|gpt[- ]?\d)/iu.test(last) || /(?:\b(?:runId|callId|coverAssetId|tool_calls|web_search|cover_generate|taskRootId|modelConfigId)\b|<(?:think|system|tool_call)\b|https?:\/\/|^(?:system|developer)\s*[:：])/imu.test(last)) return
   return last.length <= 420 ? last : Array.from(last).slice(0, 390).join('') + '…'
 }
 export function readDisplay(result: unknown) { return display.safeParse(result).data?.toolResult.display }
@@ -66,7 +68,12 @@ export async function readResult(db: PrismaClient, owner: string, delivery: Deli
         for (const item of panel.results) {
           if (item.eligible === false || links.size >= 4) continue
           let url
-          try { url = parsePublicHttpUrl(item.url) } catch { continue }
+          try {
+            url = parsePublicHttpUrl(item.url)
+            if (!dialogueCopy(decodeURIComponent(url.href))) continue
+          } catch { continue }
+          if (!dialogueCopy(item.title) ||
+              [...url.searchParams.keys()].some(key => /^(?:token|key|password|secret|sig|signature|authorization|api[-_]?key|access[-_]?token)$/iu.test(key))) continue
           links.set(url.href, item.title.replace(/\s+/gu, ' ').trim().slice(0, 100) || url.hostname)
         }
       }

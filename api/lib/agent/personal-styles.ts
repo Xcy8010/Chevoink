@@ -88,10 +88,10 @@ export async function listOtherStyles(db: Db, userId: string, novelId: string): 
   })
 }
 
-export async function changePersonalStyle(userId: string, novelId: string, raw: PersonalStyleAction) {
+export async function changePersonalStyle(userId: string, novelId: string, raw: PersonalStyleAction, transaction?: Db) {
   const input = personalStyleSchema.parse(raw)
-  await assertAccess(userId, novelId)
-  return prisma.$transaction(async tx => {
+  await assertAccess(userId, novelId, false, transaction)
+  const change = async (tx: Db) => {
     await lockNovel(tx, userId, novelId)
     await assertAccess(userId, novelId, input.action === 'apply', tx)
     if (input.action === 'remove') {
@@ -115,7 +115,8 @@ export async function changePersonalStyle(userId: string, novelId: string, raw: 
       userId, novelId, kind: 'corpus', name: '个人文笔引用', confirmed: true, sampleCount: 0, sampleChars: 0,
       sourceId: job.sourceId, contentHash: job.contentHash, stats: { type: personalLinkType, jobId: job.jobId },
     } })
-  })
+  }
+  return transaction ? change(transaction) : prisma.$transaction(change)
 }
 
 // Only called while committing a new ready result under the same book lock

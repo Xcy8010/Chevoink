@@ -25,7 +25,10 @@ export const uploadPath = (id: string, secondary = false) =>
   '/api/ink-assistant/uploads/' + z.uuid().parse(id) + (secondary ? '-aux' : '')
 async function allowedSource(tx: Prisma.TransactionClient, owner: string, source?: RecordEntry) {
   if (!source || source.hidden) return false
-  const studio = { readable: (user: string, refs: Parameters<typeof resolveReadable>[2]) => resolveReadable(tx, user, refs) }
+  const studio = {
+    readable: (user: string, refs: Parameters<typeof resolveReadable>[2]) => resolveReadable(tx, user, refs),
+    accountAllowed: async (user: string, tools: string[]) => (await import('./account-context.js')).accountToolsAllowed(tx, user, tools),
+  }
   return !!await readableSource(studio, owner, source)
 }
 

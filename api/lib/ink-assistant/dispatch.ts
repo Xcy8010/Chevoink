@@ -77,14 +77,20 @@ export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize
       const [account] = await db.$queryRaw<{ epoch: number }[]>`
         SELECT (data->>'epoch')::int AS epoch FROM ink_assistant_accounts
         WHERE owner = ${owner} AND data->>'profile' IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(data->'bookAttention') rule
+            WHERE rule->>'novelId' = ${novelId} AND (rule->>'muted' = 'true' OR (rule->>'since')::bigint >= ${row.at}))
           AND COALESCE((data->>'observationsAfter')::bigint, 0) < ${row.at}
           AND COALESCE((data->>'observedAt')::bigint, 0) <= ${now() - 21_600_000}
-          AND data#>>'{budget,hold}' IS NULL AND data#>>'{platform,budget,hold}' IS NULL
+          -- A missing receipt is retained under the account lock, but must
+          -- not block all future saves after its spend window has expired.
+          AND (data#>>'{budget,hold}' IS NULL OR data#>>'{budget,hold,phase}' = 'unresolved' AND data->>'proof' IS NULL)
+          AND (data#>>'{platform,budget,hold}' IS NULL OR
+               data#>>'{platform,budget,hold,phase}' = 'unresolved' AND data#>>'{platform,proof}' IS NULL)
       `
       if (!account || stopped) continue
       try { await allow(owner) } catch { continue }
       const chapter = await db.chapter.findFirst({
-        where: { id: chapterId, authorId: owner, novelId, archivedAt: null, revision },
+        where: { id: chapterId, authorId: owner, novelId, volume: { novelId, archivedAt: null }, archivedAt: null, revision },
         select: { updatedAt: true },
       })
       if (chapter && !stopped) {

@@ -131,9 +131,10 @@ export async function listCommentsData(
 
 
 
-export async function createCommentData(userId: string, input: CreateCommentRequest): Promise<Comment> {
-  await assertGovernanceAllowed(userId, input.targetType === 'post' ? 'post_comment' : 'novel_comment')
-  await ensureUserExists(userId)
+export async function createCommentData(userId: string, input: CreateCommentRequest, transaction?: Prisma.TransactionClient): Promise<Comment> {
+  const db = transaction ?? prisma
+  await assertGovernanceAllowed(userId, input.targetType === 'post' ? 'post_comment' : 'novel_comment', db)
+  await ensureUserExists(userId, db)
   const targetIds = buildCommentTargetIds(input.targetType, input.targetId)
   ensureNonEmptyText(input.content, 'content')
 
@@ -155,7 +156,7 @@ export async function createCommentData(userId: string, input: CreateCommentRequ
 
   // 作品根评论一人只能发一条，重复发表引导去编辑/删除
   if (isNovelRootComment) {
-    const existing = await prisma.comment.findFirst({
+    const existing = await db.comment.findFirst({
       where: { targetType: 'novel', targetId: input.targetId, userId, parentId: null },
       select: { id: true },
     })
@@ -167,7 +168,7 @@ export async function createCommentData(userId: string, input: CreateCommentRequ
   // 回复：校验父评论存在并从父评论派生 rootId（父为根评论时 rootId 为空，父即根）
   let replyRootId: string | null = null
   if (input.parentId) {
-    const parent = await prisma.comment.findUnique({
+    const parent = await db.comment.findUnique({
       where: { id: input.parentId },
       select: { id: true, rootId: true },
     })
@@ -177,7 +178,7 @@ export async function createCommentData(userId: string, input: CreateCommentRequ
     replyRootId = parent.rootId ?? parent.id
   }
 
-  const comment = await prisma.$transaction(async (tx) => {
+  const create = async (tx: Prisma.TransactionClient) => {
     const created = await tx.comment.create({
       data: {
         userId,
@@ -248,8 +249,8 @@ export async function createCommentData(userId: string, input: CreateCommentRequ
     })
 
     return created
-  })
-
+  }
+  const comment = transaction ? await create(transaction) : await prisma.$transaction(create)
   return toComment(comment)
 }
 

@@ -11,6 +11,7 @@ export function chatFlow({sheet,log,paper,onLatest}){
  const orb=anchor.firstElementChild
  thread.querySelector('footer').prepend(anchor)
  let job='',offline=false,returnFrame=0,measureFrame=0,previous=0,following=true
+ let height=0,viewport=0
  const distance=()=>Math.max(0,log.scrollHeight-log.clientHeight-log.scrollTop)
  function measure(){
    measureFrame=0
@@ -48,7 +49,9 @@ export function chatFlow({sheet,log,paper,onLatest}){
  }
  function end(force=false){
    if(force){interrupt();following=true}
-   if(following&&!returnFrame)log.scrollTop=log.scrollHeight
+   const changed=height!==log.scrollHeight||viewport!==log.clientHeight
+   height=log.scrollHeight;viewport=log.clientHeight
+   if((force||changed)&&following&&!returnFrame)log.scrollTop=height
    queue()
  }
  function sync(){

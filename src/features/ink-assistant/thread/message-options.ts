@@ -12,6 +12,26 @@ export function messageOptions(id: string, item: InkComponent | undefined, event
     icon: 'ArrowUpRight', label: '升级套餐', select: () => events.navigate('/plan?from=companion'),
   }
   switch (item?.kind) {
+    case 'authorModel':
+      return [{ icon: 'RotateCw', label: item.label, select: () => events.act({ kind: 'authorModelConfirm', offerId: id }) },
+        ...item.cancellable ? [{ icon: 'RotateCw' as const, label: '取消', select: () => events.act({ kind: 'authorModelCancel', offerId: id }) }] : []]
+    case 'global-memory':
+      return [{ icon: 'BookMarked', label: item.label, select: () => events.act({ kind: 'global-memory', id: item.id, offerId: id, accept: true }) },
+        { icon: 'RotateCw', label: '取消', select: () => events.act({ kind: 'global-memory', id: item.id, offerId: id, accept: false }) }]
+    case 'communitySend':
+      return [{ icon: 'ArrowUpRight', label: item.label, select: () => events.act({ kind: 'communitySendConfirm', offerId: id }) },
+        { icon: 'RotateCw', label: '取消', select: () => events.act({ kind: 'communitySendCancel', offerId: id }) }]
+    case 'profileAvatar':
+      return [{ icon: 'UserRound', label: '确认更换公开头像', select: () => events.act({ kind: 'profileAvatarConfirm', offerId: id }) },
+        { icon: 'RotateCw', label: '取消', select: () => events.act({ kind: 'profileAvatarCancel', offerId: id }) }]
+    case 'draftBook':
+      return [{ icon: 'BookOpen', label: '确认新建作品', select: () => events.act({ kind: 'draftBook', offerId: id, accept: true }) },
+        { icon: 'RotateCw', label: '取消', select: () => events.act({ kind: 'draftBook', offerId: id, accept: false }) }]
+    case 'studio':
+      return [{ icon: 'ArrowUpRight', label: item.label, select: () => events.act({ kind: 'studioConfirm', offerId: id }) },
+        { icon: 'RotateCw', label: '取消', select: () => events.act({ kind: 'studioCancel', offerId: id }) }]
+    case 'craft':
+      return [{ icon: 'BookMarked', label: item.label, select: () => events.act({ kind: 'craftConfirm', offerId: id }) }]
     case 'greeting':
       return profile?.nickname ? [{
         icon: 'UserRound', label: profile.nickname,

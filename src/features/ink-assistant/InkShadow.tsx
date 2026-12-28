@@ -12,6 +12,8 @@ export function InkShadow({ id, css, docked, children }: PropsWithChildren<{ id:
     setRoot(node.shadowRoot ?? node.attachShadow({ mode: 'open' }))
   }, [])
   return <div id={id} ref={host} data-ink-ui={isWindowsDesktopApp() ? 'windows' : 'studio'} data-docked={docked ? '' : undefined}>
-    {root && createPortal(<><style>{css}</style>{children}</>, root)}
+    {/* Keep sizing rules installed through child layout cleanups that read
+        the departing portrait. React removes portal siblings in tree order. */}
+    {root && createPortal(<>{children}<style>{css}</style></>, root)}
   </div>
 }

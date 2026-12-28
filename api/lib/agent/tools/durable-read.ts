@@ -5,7 +5,26 @@ import { runtimeError, runtimeJson } from '../runtime-common.js'
 import { prepareToolCursorOperation, rejectToolCursorCall } from '../runtime-tool-cursor.js'
 import { commitOperationEffect, recordToolFailure } from '../runtime-operations.js'
 import { failedToolResultSchema, readFailedToolResult, reduceExecutionReceipt } from '../runtime-reducer.js'
-import { DataAccessError } from '../../prisma.js'
+import { DataAccessError, prisma } from '../../prisma.js'
+import { withVerifiedCreditPages } from './account-credit-archive.js'
+import { creditAction, creditApprovalRefused, creditNotice, unsafeCreditObservation } from './account-credit-projection.js'
+
+function visibleResult(action: string, result: ToolResult): ToolResult {
+  if (!creditAction(action)) return result
+  if (result.outcome && (result.failureCode === 'TOOL_APPROVAL_DENIED' || result.failureCode === 'TOOL_APPROVAL_EXPIRED')) {
+    return { output: creditApprovalRefused, outcome: result.outcome, failureCode: result.failureCode,
+      summary: result.failureCode === 'TOOL_APPROVAL_DENIED' ? '用户拒绝本次操作' : '审批超时，未执行' }
+  }
+  // Replaying an existing receipt does not rerun the read callback. Preserve
+  // its outcome without returning old summaries, display data or raw values.
+  const hidden = unsafeCreditObservation(action, result.output)
+  return {
+    output: hidden ? creditNotice : result.output,
+    summary: hidden ? '旧额度记录已隐藏' : result.outcome ? '未找到读取目标'
+      : action === 'account_credits' ? '已读取当前账户额度' : '已读取创作区用量占比与趋势',
+    ...(result.outcome && { outcome: result.outcome }),
+  }
+}
 
 /** DB-only reads: the returned observation and baseline are committed together.
  * Never use for paid network, subprocess, filesystem, or a tool with external effects. */
@@ -25,12 +44,14 @@ export async function executeDurableRead(ctx: ToolContext, action: 'model_list' 
       await reduceExecutionReceipt(lease, { expectedRevision: rejected.pending.revision, expectedHash: rejected.pending.snapshotHash, operationId: rejected.operation.id })
       return { rejected: readFailedToolResult(rejected.receipt.result) }
     })
-  if ('rejected' in prepared) return prepared.rejected
+  if ('rejected' in prepared) return visibleResult(action, prepared.rejected)
+  let fresh: string | undefined
   const receipt = await commitOperationEffect(lease, prepared.operation.id, prepared.operation.inputHash, async tx => {
     ctx.signal.throwIfAborted()
     const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })
     if (root.novelId !== ctx.novelId || root.sessionId !== ctx.sessionId) runtimeError('RUNTIME_SCOPE_MISMATCH', '读取不属于原任务范围。')
     const result = await read(tx)
+    fresh = result.output
     if (result.outcome === 'failed') throw new DataAccessError(409, 'TOOL_READ_NOT_FOUND', result.output)
     ctx.signal.throwIfAborted()
     return runtimeJson({ toolResult: { ...result, summary: result.summary ?? '读取完成' } }).value
@@ -42,5 +63,9 @@ export async function executeDurableRead(ctx: ToolContext, action: 'model_list' 
   const failure = failedToolResultSchema.safeParse(receipt.result)
   const result = z.object({ toolResult: z.object({ output: z.string(), summary: z.string() }).passthrough() }).parse(receipt.result)
   await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
-  return failure.success ? { ...failure.data.toolResult, outcome: 'failed' } : result.toolResult as ToolResult
+  if (action === 'execution_context_read' && fresh !== result.toolResult.output && await withVerifiedCreditPages(prisma, lease.taskRootId,
+    verified => unsafeCreditObservation(action, result.toolResult.output, verified))) {
+    return { output: creditNotice, summary: '旧额度记录已隐藏', ...(failure.success && { outcome: 'failed' as const }) }
+  }
+  return visibleResult(action, failure.success ? { ...failure.data.toolResult, outcome: 'failed' } : result.toolResult as ToolResult)
 }

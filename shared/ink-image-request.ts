@@ -9,8 +9,8 @@ export type ImageRequest =
 
 // Only a direct user instruction can open this short clarification. The caller
 // binds it to the previous visible turn, account, work, revision and time.
-const direct = /^(?:请(?:你)?\s*)?(?:(?:帮我|给我|替我|为我)\s*)?(?:直接|现在|再)?(?:[为给]《[^《》\n]{1,80}》\s*)?(画|绘制|绘|生成|做|制作|设计|出)(?:一下|一[张幅个]|1[张幅个]|[张幅个])?(.+)$/su
-const medium = /插图|插画|图像|图片|封面|肖像|场景图|海报|壁纸|头像|配图|横幅图|风景图|一幅画|^图(?:$|[，、。 ！])/u
+const direct = /^(?:(?:请你?|你(?=帮我|给我|替我|为我))\s*)?(?:(?:帮我|给我|替我|为我)\s*)?(?:直接|现在|再)?(?:[为给]《[^《》\n]{1,80}》\s*)?(画|绘制|绘|生成|做|制作|设计|出)(?:一下|一[张幅个]|1[张幅个]|[张幅个])?(.+)$/su
+const medium = /插图|插画|图像|图片|照片|封面|肖像|场景图|海报|壁纸|头像|配图|横幅图|风景图|一幅画|^图(?:$|[，、。 ！])/u
 const excluded = /[?？]|多久|先不|暂不|别急|先别|等等|先等|别动手|暂停|取消|撤回|不要(?:再|真|直接|实际|现在)?(?:画|生成|做|出图)(?:吧|了|[啊哦呀，。！\s]|$)|别(?:画|生成|出图)(?:了|吧|[，。！\s]|$)|暂时|提示(?:词|语)|关键词|咒语|文案|方案|脚本|教程|怎么|如何|多少|什么|为什么|哪[个种些]|能否|要不要|能不能|可不可以|可以吗|行吗|需要吗|要花|需要花|预算|价格|费用|收费|付费|扣费|额度|报价|例如|举例|假如|如果|假设|比如|只是|示例|模拟|计划|这句话|这句台词|的意思|翻译|改写|润色|指令|命令|建议|流程|先说|先问|先给我看|再决定|不生成|不用画|不必画|不想画|不画了|只讨论|不要执行|不执行|不要真的|不用真的|[<>]/u
 const cancel = /^(?:算了|取消|不用了?|不必了?|不画了?|先不画了?|别画了?|先等等|停下|不要了?|先放着|暂时不用)[吧了，。！!~～\s]*$/u
 // A drawing brief may start with a subject, or give it explicitly. Merely
@@ -70,4 +70,38 @@ export function imageRequest(message: string, previous?: ImageQuestion): ImageRe
     text: shape === 'jacket' ? '封面上最想突出什么？' : '想画什么？',
   }
   return { kind: 'draw', prompt, shape }
+}
+
+// A negative image instruction must still withdraw an unsent brief when a
+// side conversation has become the latest visible turn.
+export function drawingStop(raw: string, immediate: boolean) {
+  const text = raw.trim().replace(/[。！!~～\s]+$/u, '')
+  if (immediate && cancel.test(text)) return true
+  if (/[?？「」『』“”"《》]|如果|假设|比如|提醒我|告诉我|台词/u.test(text)) return false
+  return /^(?:(?:请你?|麻烦你|算了)[，,\s]*)?(?:这张图?|那张图?|图片|图像|改图|新图|上一张图?)?(?:先|暂时)?(?:别画|别生成|不画|不用画|不用生成|不要生成|停止画图|停止生图|取消画图|取消生图|取消生成|不要画|撤回改图)(?:了|吧|啦)?$/u.test(text) ||
+    /^(?:算了|不对|等等)?[，,\s]*(?:改成|改画|换成|换画|换为|改为).{1,80}[，,。；;\s](?:先|暂时)?(?:别画|别生成|不用画|不要画|别出图|不画|不要扣费)(?:了|吧)?$/u.test(text)
+}
+
+// “改成英文回复” and “换成深色模式” are not drawing orders. Elliptical
+// revisions require both an actual visual subject and a live client binding.
+const visualBrief = /^(?:一[只条座棵束片辆头轮艘叶幅位名个匹朵幢栋对间群盏场张])?(?:更?亮的?|可爱的?|蓝色的?|白色的?|黑色的?|红色的?|金色的?|小|大|巨大的?|满天的?|夜空中的?)?(?:灯塔|船|舟|红帆|猫|狗|海鸟|鸟|龙|月亮|树|花|星空|星星|太阳|宇宙|行星|银河|月球|月牙|月光|日落|日出|夕阳|海浪|森林|雪山|大海|夜景|云朵|蓝天|雪景|群山|小岛|山水|沙漠|城市)$/u
+
+// Only the service can supply an active, owned picture. Short changes such
+// as “改成星星吧” have no spending authority on their own.
+export function imageDirection(raw: string, shape: InkShape) {
+  const text = raw.trim().replace(/[。！!~～\s]+$/u, '')
+  if (drawingStop(text, true)) return { kind: 'cancel' as const }
+  const change = text.replace(/^(?:算了|不对|等等)[，,\s]*/u, '')
+  if (!change || change.length > 1024 || /[\r\n“”「」『』"《》]|提醒|昵称|调用|设为|应用|发布|改名|字号|字体|字数|书名|章节|权限|重置|任务|会话|设置|账号|换成什么|算了/u.test(change)) return
+  if (refusesSpending(change) || recallsWork(change) || workOnHold(change) || deferred.test(change) ||
+      stopRequest.test(change) || excluded.test(change) || discussion.test(change)) return
+  const revision = /^(?:(?:请你?|麻烦你)?(?:帮我|给我)?)?(?:把(?:刚才的?|那张|这张)?(?:图片|画面|图|主题|背景))?(?:改画|换画|改成|换成|改为|换为|改一下画成)\s*(.+?)吧?$/u.exec(change)
+  const subject = revision?.[1]?.trim()
+  if (subject && (needsSubject(subject) || unrelated.test(subject) || /^(?:不|别|暂|能|再|先|用|做|等|看看|试试|修改|调整|开启|关闭)|^(?:\d+(?:号|px|倍)?)$/iu.test(subject))) return
+  if (subject && !visualBrief.test(subject) && !medium.test(subject) && !sceneBrief.test(subject) &&
+      !/^(?:把)?(?:刚才的?|那张|这张)?(?:图片|画面|图|背景)(?:改成|换成|改为|换为)|^(?:改画|换画)/u.test(change)) return
+  if (!subject && text === change) return
+  const intent = imageRequest(subject ? '画一张' + subject : change)
+  if (intent?.kind !== 'draw') return
+  return { ...intent, shape: requestShape(change, shape) }
 }

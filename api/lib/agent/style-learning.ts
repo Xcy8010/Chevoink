@@ -23,7 +23,7 @@ import { FOCUSED_STYLE_PROMPT } from './style-focus.js'
 import { type StyleChunk, chunkStyleSamples, mergeStyleRules, parseStyleAnalysis, privateSamplesSchema, renderLearnedStyle, styleAnalysisInput, STYLE_ANALYSIS_PROMPT } from './style-learning-analysis.js'
 import { assertAccess, lockNovel, owned } from './style-access.js'
 import { myPublications, getAppliedStyle, clearAppliedStyle } from './style-publication.js'
-import { appliedPersonalStyle, listOtherStyles, useFirstLearnedStyle } from './personal-styles.js'
+import { appliedPersonalStyle, listOtherStyles, useFirstLearnedStyle as applyFirstLearnedStyle } from './personal-styles.js'
 import { activeChapterScope } from '../data/internal.js'
 import { assignedTaskModel } from './model-assignment-context.js'
 import { resolveAssignedModel } from './model-assignments.js'
@@ -219,10 +219,15 @@ export async function enqueueStyleLearning(tx: Prisma.TransactionClient, userId:
 }
 const learningRequests = new Map<string, AbortController>()
 
-export async function changeStyleLearning(userId: string, novelId: string, id: string, raw: ChangeStyleLearning) {
+export function changeStyleLearning(userId: string, novelId: string, id: string, raw: ChangeStyleLearning): Promise<StyleLearningView>
+// Only selection can join the companion journal. In particular discard must
+// still abort the in-flight request after its own transaction commits.
+export function changeStyleLearning(userId: string, novelId: string, id: string,
+  raw: ChangeStyleLearning & { action: 'enable' | 'disable' }, transaction: Prisma.TransactionClient): Promise<StyleLearningView>
+export async function changeStyleLearning(userId: string, novelId: string, id: string, raw: ChangeStyleLearning, transaction?: Prisma.TransactionClient) {
   const input = changeStyleLearningSchema.parse(raw)
-  await assertAccess(userId, novelId, !['disable', 'pause', 'discard'].includes(input.action))
-  const changedJob = await prisma.$transaction(async tx => {
+  await assertAccess(userId, novelId, !['disable', 'pause', 'discard'].includes(input.action), transaction)
+  const change = async (tx: Prisma.TransactionClient) => {
     await lockNovel(tx, userId, novelId)
     const job = await tx.styleLearningJob.findFirst({ where: { id, profile: owned(userId, novelId) } })
     if (!job || job.revision !== input.revision) throw conflict()
@@ -288,10 +293,11 @@ export async function changeStyleLearning(userId: string, novelId: string, id: s
     const changed = await tx.styleLearningJob.updateMany({ where: { id, revision: input.revision }, data })
     if (!changed.count) throw conflict()
     if (!blend && data.status === 'ready' && (job.rules as unknown[]).length) {
-      await useFirstLearnedStyle(tx, userId, novelId, id)
+      await applyFirstLearnedStyle(tx, userId, novelId, id)
     }
     return view(await tx.styleLearningJob.findUniqueOrThrow({ where: { id } }),catalog)
-  })
+  }
+  const changedJob = transaction ? await change(transaction) : await prisma.$transaction(change)
   if (input.action === 'discard') learningRequests.get(id)?.abort()
   return changedJob
 }
@@ -441,7 +447,7 @@ export async function processStyleChunk(initial: StyleLearningJob) {
     const profile = await tx.styleProfile.findUnique({ where: { id: job.profileId }, select: { userId: true, novelId: true } })
     if (!profile?.userId || !profile.novelId) return
     await lockNovel(tx, profile.userId, profile.novelId)
-    if ((await save(tx)).count) await useFirstLearnedStyle(tx, profile.userId, profile.novelId, job.id)
+    if ((await save(tx)).count) await applyFirstLearnedStyle(tx, profile.userId, profile.novelId, job.id)
   })
 }
 async function noteInterrupted(job:{id:string;revision:number;profileId:string;selection:unknown},code:string){

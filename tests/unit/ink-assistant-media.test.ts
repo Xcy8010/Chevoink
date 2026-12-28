@@ -534,6 +534,26 @@ describe('event-based attention and notification preferences', () => {
     expect(request.maxOutput).toBe(220)
     expect(f.store.read().account.budget.paid).toHaveLength(0)
   })
+  it('keeps a missing platform receipt separate from a later chapter and the author’s chat', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.act({ kind: 'watch', novelId: 'book', text: '留意灯塔' })
+    f.post.mockRejectedValueOnce(new Error('missing receipt'))
+    expect(await f.service.observe('a', change)).toBeNull()
+    const old = f.store.read().account.platform.budget.hold!
+    expect(old.phase).toBe('unresolved')
+    f.state.now += 86400001
+    f.post.mockResolvedValueOnce(receipt(answer))
+    f.studio.readable.mockResolvedValue({
+      books: new Set(['book']), sessions: new Map(), chapters: new Map([['chapter-2', { novelId: 'book', savedAt: f.state.now }]]),
+    })
+    expect(await f.boot().observe('a', { ...change, savedAt: f.state.now })).toHaveProperty('turnId')
+    expect(f.post).toHaveBeenCalledTimes(2)
+    const { account } = f.store.read()
+    expect(account.budget.paid).toHaveLength(0)
+    expect(account.platform.budget.unresolved).toEqual([old])
+    expect(account.platform.budget.proactive).toEqual([expect.objectContaining({ value: 700 })])
+  })
   it('publishes only a verified passage, once, without spending the author allowance', async () => {
     const f = fixture()
     await f.adopt()

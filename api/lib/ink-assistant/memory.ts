@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { InkAction, InkReply, InkScope } from '../../../shared/contracts/ink-assistant.js'
+import { containsCredential } from './disclosure.js'
+import { repeatLabel } from './schedule-clock.js'
 import type { Account, Agreement, Note } from './store.js'
 
 export function sameScope(scope: InkScope, novelId?: string): boolean {
@@ -7,14 +9,20 @@ export function sameScope(scope: InkScope, novelId?: string): boolean {
 }
 
 export function visibleNotes(notes: Note[], novelId?: string, forStudio = false) {
-  return notes.filter(n => sameScope(n.scope, novelId) || (!forStudio && n.scope.kind === 'personal'))
+  return notes.filter(n => (sameScope(n.scope, novelId) || (!forStudio && n.scope.kind === 'personal')) &&
+    !containsCredential(n.label + ' ' + n.value))
 }
 
 export function noteFor(action: InkAction, account: Account) {
   if (action.kind === 'forget') return account.notes.find(n => n.id === action.noteId)
   if (action.kind !== 'remember') return
-  return account.notes.find(n => n.label === action.label && n.scope.kind === action.scope.kind
-    && (action.scope.kind === 'personal' || sameScope(n.scope, action.scope.novelId)))
+  // A displayed chapter name cannot identify the reader's source. Two
+  // observations on different passages are independent decisions.
+  const basisId = 'basisId' in action && action.basisId
+  return account.notes.find(n => n.scope.kind === action.scope.kind &&
+    (action.scope.kind === 'personal' || sameScope(n.scope, action.scope.novelId)) &&
+    (action.noteId ? n.id === action.noteId && n.label === action.label :
+      basisId ? n.basis?.source === basisId : !n.basis?.source && n.label === action.label))
 }
 
 export function when(due: number, zone: string) {
@@ -36,14 +44,14 @@ export function settings(account: Account, action: InkAction, now: number): InkR
       account.version++
       return { text: '好，叫我' + action.name + '就行，叫小墨我也在。' }
     case 'remember': {
+      if (containsCredential(action.label + ' ' + action.value)) return { text: '这条内容可能含有私密凭据，没有保存。' }
       const item = { id: prior?.id ?? randomUUID(), scope: action.scope, label: action.label, value: action.value, updated: now }
-      if (prior) Object.assign(prior, item)
-      else account.notes.push(item)
+      // Keep a stable newest-last tie break for decisions made in one turn
+      // or corrected within the same millisecond.
+      if (prior) account.notes.splice(account.notes.indexOf(prior), 1)
+      account.notes.push(item)
       account.version++
-      if (action.scope.kind === 'work') return { text: (prior ? '改好了。' : '记下了。') + '已记为这本书的设定，正文没动。' }
-      if (action.label === '称呼' && action.value.length <= 20) return { text: (prior ? '改好了，' : '好呀，') + action.value + '。' }
-      if (action.label === '交流偏好') return { text: '好，以后我会按你说的方式回复。' }
-      return { text: prior ? '改好了。' : '记住了。' }
+      return { text: '' }
     }
     case 'forget':
       if (!prior) return { text: '这条已经不在记忆里了。' }
@@ -51,11 +59,23 @@ export function settings(account: Account, action: InkAction, now: number): InkR
       account.version++
       return { text: '这条已经忘记了。之前的聊天还在。' }
     case 'silence':
+      if (action.once) {
+        if (action.once.end <= now || action.once.end <= action.once.start || action.once.end - action.once.start > 36 * 3600_000) {
+          return { text: '想让我在哪段时间暂停通知？' }
+        }
+        account.quietOnce = action.once
+        account.version++
+        return { text: '这一次我只把消息留在聊天里，平时的免打扰设置不变。' }
+      }
+      delete account.quietOnce
       account.silence = action.silence
       account.version++
       return { text: action.silence ? '这段时间我会把消息留在对话里。' : '好，提醒跟随设备的免打扰设置。' }
     case 'watch': {
-      const entry = account.agreements.find(a => a.kind === 'watch' && a.text === action.text && a.novelId === action.novelId)
+      if (account.bookAttention?.some(rule => rule.novelId === action.novelId && rule.muted)) {
+        return { text: '这本书的主动提醒还关着。想让我留意的话，先说“这本书恢复提醒”。' }
+      }
+      const entry = account.agreements.find(a => a.kind === 'watch' && !a.follow && a.text === action.text && a.novelId === action.novelId)
         ?? { id: randomUUID(), kind: 'watch' as const, novelId: action.novelId, text: action.text }
       if (!account.agreements.includes(entry)) {
         account.observationsAfter = now
@@ -72,11 +92,12 @@ export function settings(account: Account, action: InkAction, now: number): InkR
       const original = action.kind === 'reschedule' ? account.agreements.find(x => x.id === action.agreementId) : null
       if (action.kind === 'reschedule' && original?.kind !== 'remind') return { text: '之前的提醒已经结束了。' }
       const item: Agreement = { id: original?.id ?? randomUUID(), anchor: original?.anchor, kind: 'remind', due, zone: action.zone,
+        repeat: action.repeat ?? (original?.kind === 'remind' ? original.repeat : undefined),
         text: action.kind === 'remind' ? action.text : original!.text, novelId: action.kind === 'remind' ? action.novelId : original?.novelId }
       account.agreements = account.agreements.filter(x => x.id !== item.id).concat(item)
       account.version++
-      return { text: (original ? '改好了，' : '好，') + when(due, action.zone) + ' 提醒你' + item.text + '。',
-        component: { kind: 'reminder', due: new Date(item.due).toISOString(), zone: item.zone, text: item.text, agreementId: item.id } }
+      return { text: (original ? '改好了，' : '好，') + (item.repeat ? repeatLabel(item) + '提醒你' + item.text + '，下次是' + when(due, action.zone) : when(due, action.zone) + ' 提醒你' + item.text) + '。',
+        component: { kind: 'reminder', ...(item.repeat && { repeat: item.repeat }), due: new Date(item.due).toISOString(), zone: item.zone, text: item.text, agreementId: item.id } }
     }
     case 'cancel': {
       const prior = account.agreements.find(x => x.id === action.agreementId)

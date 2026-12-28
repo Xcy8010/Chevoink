@@ -171,6 +171,16 @@ flowchart LR
 
 </details>
 
+## Meet Xiaomo, your personal assistant
+
+In the Studio sidebar, open **你的小墨** below **新对话**. Pick a name and an appearance, then select **开始聊天**. The sidebar will use the name you choose. Switching between Xiaomo and Big Fish preserves the conversation.
+
+- **Find a book or conversation** by asking for a title, then ask where you left off. Xiaomo checks your own library first. Select a link in the reply to open the book, chapter or task conversation.
+- **Create a book** by giving it a title. It starts with one empty conversation. Ask for a draft when you are ready to write.
+- **Delegate work** by naming the book, conversation and assignment. For example, ask the first-draft conversation to flag conflicting dates in the first three chapters. Clear instructions can run immediately, subject to approvals. Studio tasks, web searches and image generation use the Studio allowance. Everyday chat has its own allowance.
+- **Manage memory and preferences** by telling Xiaomo how to address you or which story decisions are final. Correcting or forgetting a memory preserves the chat. When resetting it, choose which reminders and watches to keep.
+- **Check usage and messages** by asking about each allowance or requesting an unread summary. Ask explicitly to read a private message. Review the destination and content before confirming a post, comment or private message.
+
 ## Feature Overview
 
 | Area | What you can do |

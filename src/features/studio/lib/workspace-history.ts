@@ -1,7 +1,7 @@
 import type { StudioSettingsSection } from '../components/StudioSettingsDialog'
 
 export type StudioSurface =
-  | { kind: 'settings'; section: StudioSettingsSection; depth: number }
+  | { kind: 'settings'; section: StudioSettingsSection; focus?: import('@/features/ink-assistant/ink-link-focus').SettingsFocus; depth: number }
   | { kind: 'invite' | 'export' | 'meta' | 'cover' }
   | { kind: 'context'; sessionId: string }
 

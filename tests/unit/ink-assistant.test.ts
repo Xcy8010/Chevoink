@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import type { InkAction } from '../../shared/contracts/ink-assistant.js'
 import { inkCommand } from '../../shared/contracts/ink-assistant.js'
-import { allowance, cost, day, emptyBudget, limitReply, paidCaps, reserve, settle } from '../../api/lib/ink-assistant/allowance.js'
-import { modelReply, readMeter, managedInkModel } from '../../api/lib/ink-assistant/model.js'
+import { allowance, cost, day, deferUnknown, emptyBudget, limitReply, paidCaps, reserve, settle } from '../../api/lib/ink-assistant/allowance.js'
+import { modelReply, readMeter, managedInkModel, minimumChat } from '../../api/lib/ink-assistant/model.js'
 import { cardDecision, queuePayload } from '../../api/lib/ink-assistant/workspace.js'
 import { matchesAuthor } from '../../api/lib/ink-assistant/author-queue.js'
 import { address, command, credit, fixture, iso, origin, receipt, target, tariff } from './ink-assistant.fixture.js'
@@ -44,7 +44,8 @@ describe('one private assistant per owner', () => {
     await f.say('小墨，记住：称呼：阿夏')
     expect((await f.boot().view('a')).profile).toEqual({ name: '阿蓝', look: 'fish' })
     expect(f.store.read().account.notes[0].value).toEqual('阿夏')
-    expect((await f.say('阿蓝，记住：称呼：夏夏')).text).toContain('改好')
+    f.post.mockResolvedValueOnce(receipt('那就叫夏夏，听起来蛮亲切的。'))
+    expect((await f.say('阿蓝，记住：称呼：夏夏')).text).toBe('那就叫夏夏，听起来蛮亲切的。')
     expect(f.store.read().account.notes).toHaveLength(1)
     await f.say('小墨，我怎么称呼你，你又怎么叫我？')
     const context = f.model.prepare.mock.calls.at(-1)![0].messages
@@ -74,7 +75,7 @@ describe('one private assistant per owner', () => {
     await f.act(memo)
     await f.say('记住：称呼：阿夏')
     await f.say('上次写到哪里了？', 'book')
-    expect(JSON.stringify(f.model.prepare.mock.calls[0][0].messages)).toContain('邮戳上是明天')
+    expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)).toContain('邮戳上是明天')
     expect(await f.service.workMemory('a', 'book', 'thread')).toMatchObject({ facts: [{ label: '寄信人', value: '沈遥' }] })
     expect(await f.service.workMemory('a', 'wrong', 'thread')).toBeNull()
     expect(await f.service.workMemory('b', 'book', 'thread')).toBeNull()
@@ -85,7 +86,7 @@ describe('one private assistant per owner', () => {
     f.state.allowed = false
     expect(await f.service.workMemory('a', 'book', 'thread')).toBeNull()
     expect((await f.say('正文', 'book')).text).toContain('看不到')
-    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.post).toHaveBeenCalledTimes(3)
   })
   it('prevents a stale device reverting a decision or a prior chat reviving a forgotten fact', async () => {
     const f = fixture()
@@ -104,12 +105,19 @@ describe('one private assistant per owner', () => {
   it('pages in chronological order without crossing account boundaries', async () => {
     const f = fixture()
     await f.adopt()
-    for (let i = 0; i < 41; i++) await f.say('小墨还剩多少额度？')
-    const { turns } = await f.view()
-    expect(turns).toHaveLength(40)
-    expect((await f.service.view('a', turns[0].id)).turns).toHaveLength(2)
+    for (let i = 0; i < 76; i++) await f.say('小墨还剩多少额度？')
+    const { turns, history } = await f.view()
+    expect(turns).toHaveLength(50)
+    expect(history?.before).toBe(turns[0].id)
+    const older = await f.service.view('a', history!.before)
+    expect(older.turns).toHaveLength(25)
+    const oldest = await f.service.view('a', older.history!.before)
+    expect(oldest.turns).toHaveLength(2)
+    expect(oldest.history?.before).toBeUndefined()
+    expect(new Set([...oldest.turns, ...older.turns, ...turns].map(t => t.id)).size).toBe(77)
     expect((await f.service.view('a', randomUUID())).turns).toEqual([])
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledTimes(76)
+    expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)).not.toMatch(/trialUsed|paidCaps|5000000/u)
   })
 })
 
@@ -118,12 +126,15 @@ describe('managed model, evidence and duplicate delivery', () => {
     const f = fixture()
     await f.adopt()
     const msg = command({ kind: 'chat', text: '想一个线索' })
-    await Promise.all([f.service.execute('a', msg), f.service.execute('a', msg), f.say('另一句')])
-    expect(f.post).toHaveBeenCalledOnce()
-    expect(f.store.read().charges).toHaveLength(1)
+    const other = command({ kind: 'chat', text: '另一句' })
+    await Promise.all([f.service.execute('a', msg), f.service.execute('a', msg), f.boot().execute('a', other)])
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.store.read().charges.map(x => x.request).sort()).toEqual([msg.id, other.id].sort())
     expect(await f.boot().execute('a', msg)).toMatchObject({ text: expect.stringContaining('盐痕') })
     const changed = await f.service.execute('a', { ...msg, action: { kind: 'chat', text: '被改写' } })
     expect(changed.text).toContain('变化')
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.store.read().charges.filter(x => x.request === msg.id)).toHaveLength(1)
     expect(JSON.stringify(await f.view())).not.toMatch(/receipt|routeRevision|fixture-text|usage|ceiling|price|hold|budget|fingerprint/)
   })
   it('uses only the pinned enabled built-in row; no user model, fallback or provider probing', async () => {
@@ -168,16 +179,21 @@ describe('managed model, evidence and duplicate delivery', () => {
     f.state.plan = 'ultra'
     f.state.now += 2 * day
     await f.act(reset(1))
-    await f.act({ kind: 'chat', text: '等核对' }, 1)
-    expect(f.post).toHaveBeenCalledOnce()
+    f.post.mockResolvedValueOnce(receipt('潮水能带走整封信，带不走落在岸边的邮戳。'))
+    await f.act({ kind: 'chat', text: '重置后想写潮水' }, 1)
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.store.read().account.budget.unresolved?.map(h => h.request)).toEqual([msg.id])
     const late = receipt('这句话不应当再出现')
     await Promise.all([f.service.reconcileModel('a', msg.id, late), f.service.reconcileModel('a', msg.id, late)])
-    expect((await f.view()).turns).toHaveLength(0)
-    expect(f.store.read().charges).toHaveLength(1)
+    const { turns } = await f.view()
+    expect(turns).toHaveLength(1)
+    expect(turns[0].reply.text).toBe('潮水能带走整封信，带不走落在岸边的邮戳。')
+    expect(f.store.read().charges).toHaveLength(2)
+    expect(f.store.read().account.budget.unresolved).toBeUndefined()
     await f.service.execute('a', { ...msg, epoch: 1 })
-    expect(f.post).toHaveBeenCalledOnce()
-    await f.act({ kind: 'chat', text: '新的一句' }, 1)
     expect(f.post).toHaveBeenCalledTimes(2)
+    await f.act({ kind: 'chat', text: '新的一句' }, 1)
+    expect(f.post).toHaveBeenCalledTimes(3)
   })
   it('redacts completed replies on history, idempotent replay and status when a work becomes unavailable', async () => {
     const f = fixture()
@@ -376,6 +392,33 @@ describe('durable agreements and private allowance', () => {
     expect(once).toHaveLength(choice === 'keep' ? 1 : 0)
     expect(f.post).not.toHaveBeenCalled()
   })
+  it('retains only selected live agreements, drops the deleted source and rechecks work access', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.act(reminder)
+    await f.act({ ...reminder, text: '写人物小传', due: iso(60000) })
+    await f.act({ kind: 'watch', novelId: 'book', text: '留意潮汐时间' })
+    const { agreements, version } = await f.view()
+    expect(agreements).toHaveLength(3)
+    const [keep, , watch] = agreements!
+    const pick = (keepIds: string[]) => f.act({ kind: 'reset', version, confirm: '确认重置', agreements: 'cancel', keepIds })
+    await pick([keep.id, randomUUID()])
+    await pick([keep.id, keep.id])
+    expect((await f.view()).epoch).toBe(0)
+    f.state.allowed = false
+    expect((await f.view()).agreements).toHaveLength(2)
+    await pick([watch.id])
+    expect((await f.view()).epoch).toBe(0)
+    await pick([keep.id])
+    expect(await f.view()).toMatchObject({ epoch: 1, agreements: [keep], turns: [] })
+    expect(f.store.read().account.agreements[0].anchor).toBeUndefined()
+    f.state.now += 70000
+    const delivered = await f.boot().due()
+    expect(delivered).toHaveLength(1)
+    expect((await f.view()).turns[0].reply.text).toContain(reminder.text)
+    expect(f.post).not.toHaveBeenCalled()
+  })
+
   it('does not schedule a contradictory timezone or dispatch an old time after editing', async () => {
     const f = fixture()
     await f.adopt()
@@ -419,6 +462,92 @@ describe('durable agreements and private allowance', () => {
     expect(allowance(budget, 'plus', policy, origin + day + 10).free).toEqual(paidCaps.plus)
     expect(allowance(budget, 'plus', policy, origin, true).free).toBe(policy.proactive)
   })
+  it.each([120000, 3700000])('locks exhausted Plus spend from dispatch even with a %i ms late receipt', delay => {
+    const budget = emptyBudget()
+    const policy = { trial: 5000000, proactive: 200000 }
+    budget.paid = [{ value: paidCaps.plus - minimumChat, until: origin + 3600000 }]
+    const hold = { request: randomUUID(), epoch: 0, version: 1, started: origin, plan: 'plus' as const, minimum: minimumChat,
+      pool: 'paid' as const, ceiling: minimumChat, cap: paidCaps.plus, tariff }
+    expect(reserve(budget, hold, policy)).toBe(true)
+    Object.assign(budget.hold!, { phase: 'unresolved', dispatchedAt: origin })
+    deferUnknown({ budget })
+    settle(budget, hold.request, receipt().usage, origin + delay)
+    expect(allowance(budget, 'plus', policy, origin + day - 1, false, minimumChat)).toMatchObject({ free: 0, next: origin + day })
+    expect(allowance(budget, 'pro69', policy, origin + day - 1).free).toBe(paidCaps.pro69 - paidCaps.plus + minimumChat - 700)
+    expect(allowance(budget, 'plus', policy, origin + day).free).toBe(paidCaps.plus)
+  })
+  it('retains historical evidence across a newer charge without counting it until the late receipt arrives', () => {
+    const budget = emptyBudget(), policy = { trial: 5000000, proactive: 200000 }
+    budget.paid = [{ value: paidCaps.plus - minimumChat, until: origin + 60000 }]
+    const hold = { request: randomUUID(), epoch: 0, version: 1, started: origin, plan: 'plus' as const, minimum: minimumChat,
+      pool: 'paid' as const, ceiling: minimumChat, cap: paidCaps.plus, tariff }
+    expect(reserve(budget, hold, policy)).toBe(true)
+    Object.assign(budget.hold!, { phase: 'unresolved', dispatchedAt: origin })
+    deferUnknown({ budget })
+    const next = { ...hold, request: randomUUID(), started: origin + 90000 }
+    expect(reserve(budget, next, policy)).toBe(true)
+    settle(budget, next.request, receipt().usage, next.started)
+    expect(allowance(budget, 'plus', policy, next.started).free).toBe(paidCaps.plus - minimumChat - 700)
+    settle(budget, hold.request, receipt().usage, origin + 120000)
+    expect(allowance(budget, 'plus', policy, origin + day - 1, false, minimumChat)).toMatchObject({ free: 0, next: origin + day })
+    expect(allowance(budget, 'plus', policy, origin + day).free).toBe(paidCaps.plus - 700)
+    expect(allowance(budget, 'plus', policy, next.started + day).free).toBe(paidCaps.plus)
+  })
+  it.each(['unresolved', 'dispatched'] as const)('keeps evidence for a %s hold in place when an expired receipt lands first', phase => {
+    const budget = emptyBudget(), policy = { trial: 5000000, proactive: 200000 }
+    const old = { request: randomUUID(), epoch: 0, version: 1, started: origin, plan: 'plus' as const, minimum: minimumChat,
+      pool: 'paid' as const, ceiling: minimumChat, cap: paidCaps.plus, tariff }
+    expect(reserve(budget, old, policy)).toBe(true)
+    Object.assign(budget.hold!, { phase: 'unresolved', dispatchedAt: origin })
+    deferUnknown({ budget })
+    const start = origin + 2 * day
+    budget.paid = [{ value: paidCaps.plus - minimumChat, until: start + 60000 }]
+    const live = { ...old, request: randomUUID(), started: start }
+    expect(reserve(budget, live, policy)).toBe(true)
+    Object.assign(budget.hold!, { phase, dispatchedAt: start })
+    settle(budget, old.request, receipt().usage, start + 90000)
+    expect(budget.paid).toEqual([{ value: paidCaps.plus - minimumChat, until: start + 60000 }])
+    expect(budget.hold?.request).toBe(live.request)
+    budget.hold!.phase = 'unresolved'
+    settle(budget, live.request, receipt().usage, start + 120000)
+    expect(allowance(budget, 'plus', policy, start + day - 1, false, minimumChat)).toMatchObject({ free: 0, next: start + day })
+    expect(allowance(budget, 'plus', policy, start + day).free).toBe(paidCaps.plus)
+    expect(budget.paid).toHaveLength(1)
+  })
+  it('settles an old Plus receipt without locking the author’s newer Pro spend to a new day', () => {
+    const budget = emptyBudget()
+    const policy = { trial: 5000000, proactive: 200000 }
+    budget.paid = [{ value: 7200000, until: origin + 3600000 }]
+    const a = { request: randomUUID(), epoch: 0, version: 1, started: origin, plan: 'plus' as const, minimum: 50000,
+      pool: 'paid' as const, ceiling: 200000, cap: paidCaps.plus, tariff }
+    expect(reserve(budget, a, policy)).toBe(true)
+    Object.assign(budget.hold!, { phase: 'unresolved', dispatchedAt: origin })
+    deferUnknown({ budget })
+    expect(allowance(budget, 'plus', policy, origin).free).toBe(100000)
+    const b = { ...a, request: randomUUID(), plan: 'pro69' as const, cap: paidCaps.pro69, ceiling: 400000, started: origin + 1 }
+    expect(reserve(budget, b, policy)).toBe(true)
+    settle(budget, b.request, { ...receipt().usage, input: 0, output: 4000 }, origin + 10)
+    settle(budget, a.request, { ...receipt().usage, input: 3, output: 4 }, origin + 20)
+    expect(allowance(budget, b.plan, policy, origin + 3600000).free).toBe(paidCaps.pro69 - 400460)
+    expect(allowance(budget, b.plan, policy, origin + day).free).toBe(paidCaps.pro69 - 400000)
+    expect(allowance(budget, b.plan, policy, origin + day + 10).free).toBe(paidCaps.pro69)
+  })
+  it.each(['paid', 'free'] as const)('keeps old %s evidence after the spend window and never refreshes trial usage', pool => {
+    const budget = emptyBudget()
+    const policy = { trial: 5000000, proactive: 200000 }
+    const plan = pool === 'free' ? 'free' : 'plus'
+    const cap = pool === 'free' ? policy.trial : paidCaps.plus
+    const hold = { request: randomUUID(), epoch: 0, version: 1, started: origin, plan, pool, ceiling: 200000, cap, tariff } as const
+    expect(reserve(budget, hold, policy)).toBe(true)
+    budget.hold!.phase = 'unresolved'
+    deferUnknown({ budget })
+    const later = origin + day * 2
+    expect(allowance(budget, plan, policy, later).free).toBe(cap - (pool === 'paid' ? 0 : hold.ceiling))
+    expect(reserve(budget, { ...hold, started: later }, policy)).toBe(false)
+    expect(settle(budget, hold.request, receipt().usage, later).price).toBe(700)
+    expect(allowance(budget, plan, policy, later).free).toBe(cap - (pool === 'paid' ? 0 : 700))
+    expect(budget.unresolved ?? []).toHaveLength(0)
+  })
   it('distinguishes native cache accounting, OpenAI-style totals and incomplete receipts', () => {
     const u = readMeter({ input_tokens: 10, output_tokens: 7, cache_read_input_tokens: 5, cache_creation_input_tokens: 3,
       cache_creation: { ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 2 } })
@@ -434,5 +563,10 @@ describe('durable agreements and private allowance', () => {
     expect(modelReply(raw, false)).toMatchObject({ answer: '', usage: { output: 10 } })
     const message = { type: 'message', content: [{ type: 'output_text', text: '晚上好。' }] }
     expect(modelReply({ ...base, status: 'completed', output: [{ type: 'reasoning' }, message] }, true).answer).toBe('晚上好。')
+    const partial = { ...base, status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [message] }
+    expect(modelReply(partial, true).answer).toBe('晚上好。')
+    expect(modelReply({ ...partial, incomplete_details: { reason: 'content_filter' } }, true).answer).toBe('')
+    expect(modelReply({ ...base, choices: [{ message: { content: '一封信。' }, finish_reason: 'length' }] }, false).answer).toBe('一封信。')
+    expect(modelReply({ ...base, choices: [{ message: { content: '内部数据' }, finish_reason: 'tool_calls' }] }, false).answer).toBe('')
   })
 })

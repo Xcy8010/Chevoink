@@ -1,4 +1,5 @@
 import { agentWork, taskOutputLimit } from './task-output-policy.js'
+import { studioCommitted } from './studio-events.js'
 import { eligibleStyleFiles, requestsWritingSkill, studyFiles } from '../../../shared/style-study-intent.js'
 import { currentImportFiles } from '../../../shared/novel-import-intent.js'
 import { historyFrame } from './stream-sync.js'
@@ -332,7 +333,7 @@ export async function activatePersistedDeviceRun(lease: RunLeaseToken) {
       readFreshBootstrapAdmission(tx, lease.userId, lease.runId)))
     await initializePersistedLoopRun(lease.userId, lease.runId, undefined, lease)
   }
-  await withRunLease(lease, async tx => {
+  const activated = await withRunLease(lease, async tx => {
     const state = await readExecutionStateInTransaction(tx, lease.taskRootId)
     const initial = await readExecutionFrame(tx, lease.taskRootId, 0)
     assertInitialRunPrompt(state.originalRequest, initial.state.messages)
@@ -358,7 +359,9 @@ export async function activatePersistedDeviceRun(lease: RunLeaseToken) {
       }
     }
     if (state.frame.state.pendingOperationId) await recordQuestionWake(tx, lease, state.frame.state.pendingOperationId)
+    return current.status === 'queued' && !current.incomingChildGrant
   })
+  if (activated) studioCommitted(lease.userId, run)
 }
 
 function assertInitialRunPrompt(request: unknown, messages: Awaited<ReturnType<typeof readExecutionFrame>>['state']['messages']) {
@@ -407,7 +410,7 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
     if (!questionCancellation) await assertRunModelNotArchived(run)
     lease = await acquireRunLease({ userId, runId: run.id, ownerId: durableProcessOwner, claimId: randomUUID() })
     controller.signal.throwIfAborted()
-    const startingRevision = await withRunLease(lease, async tx => {
+    const { startingRevision, activated } = await withRunLease(lease, async tx => {
       await assertAgentManuscriptCurrent(tx, { userId, novelId: run.novelId, runId: run.id })
       const state = await readExecutionStateInTransaction(tx, lease!.taskRootId)
       const initial = await readExecutionFrame(tx, lease!.taskRootId, 0)
@@ -415,8 +418,9 @@ async function executeOwnedPersistedLoopRun(run: AgentRunRecord) {
       const current = await tx.agentRun.findUniqueOrThrow({ where: { id: run.id } })
       await tx.agentRun.update({ where: { id: run.id }, data: { status: 'running', startedAt: current.startedAt ?? await databaseNow(tx), errorMessage: null } })
       if (state.frame.state.pendingOperationId) await recordQuestionWake(tx, lease!, state.frame.state.pendingOperationId)
-      return state.frame.revision
+      return { startingRevision: state.frame.revision, activated: current.status !== 'running' }
     })
+    if (activated) studioCommitted(userId, run)
     active.connectionStopReady = true
     if (startingRevision >= 96 && !questionCancellation) {
       const token = lease
@@ -982,6 +986,7 @@ export async function startLoopRunLocked(
   })
 
   if (replayedAdmission) return replayAuthorRequest(run)
+  if (options.humanOrigin === 'http' && !session.spawnedFromRunId) studioCommitted(userId, run, 'admitted:' + run.id)
   void import('./writing-experiments.js').then(({ recordSevenDayContinuation }) => recordSevenDayContinuation(userId, session.novelId)).catch(() => {})
 
   // 异步执行循环，路由立即返回，前端连 stream 拿事件
@@ -1551,14 +1556,54 @@ export async function recoverDurableLoopRuns() {
   }))
 }
 
+/** The Ink admission and the checkpoint transition share one database transaction. */
+export async function checkInkResumeSource(tx: Prisma.TransactionClient, run: AgentRunRecord) {
+  if (run.modelPriceSnapshot !== null && !readBoundModelPrice(run.modelTier, run.modelPriceSnapshot)) {
+    throw new DataAccessError(409, 'RUNTIME_PRICE_INVALID', '原任务计价记录与模型不一致，请在原会话中核对。')
+  }
+  assertTaskAuthorizationRuntimeReady(run.taskSpec, { userId: run.userId, sessionId: run.sessionId, novelId: run.novelId })
+  await assertRunModelNotArchived(run, tx)
+  await assertManagedAttachmentsAccess(readAdmittedStart(run)?.attachments, run.userId, tx)
+  await assertAgentManuscriptCurrent(tx, { userId: run.userId, novelId: run.novelId, runId: run.id })
+}
+
+export function dispatchResumedLoopRun(run: AgentRunRecord, independent: boolean) {
+  if (getActiveRun(run.id) || !['queued', 'running'].includes(run.status)) return
+  if (!independent) ownScheduledConnection(run.id)
+  void executeOwnedPersistedLoopRun(run).catch(error => {
+    const detail = runtimeFailureDetail(error)
+    if (!['RUN_IN_PROGRESS', 'RUNTIME_LEASE_BUSY'].includes(detail.code)) {
+      console.error('[agent-loop] 原任务续跑未完成', { runId: run.id, ...detail })
+    }
+  })
+}
+
+export function dispatchResumedBootstrap(userId: string, runId: string, location?: 'device' | 'cloud') {
+  if (!location) ownScheduledConnection(runId)
+  if (location !== 'device') void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, runId))
+    .catch(() => console.error('[agent-loop] 初始化继续派发未确认', { runId }))
+}
+
+type InkLegacyGuard = { pauseEventId: string; reserve: (source: AgentRunRecord) => Promise<void> }
+
+/** Called under withUserRunLock. Only a real, pinned legacy pause can enter
+ * the old executor. Never redirect this request to a different source. */
+export function resumeInkLegacyRunLocked(userId: string, runId: string, guard: InkLegacyGuard) {
+  return continueLoopRunLocked(userId, runId, undefined, undefined, undefined, guard)
+}
+
 async function continueLoopRunLocked(
   userId: string,
   runId: string,
   model?: ContinueLoopRunModelSelection,
   activation?: { goalId: string; epoch: bigint },
   authorInput?: StartAgentLoopRunRequest,
+  ink?: InkLegacyGuard,
 ): Promise<StartAgentLoopRunResponse> {
   let run = await findOwnedLoopRun(userId, runId)
+  if (ink && (run.taskRootId || run.runtimeProtocolVersion !== 0 || isLegacyContinuationRun(run) || getActiveRun(runId))) {
+    throw new DataAccessError(409, 'STALE_RESUME_TARGET', '原会话的工作进度已有变化，请重新确认。')
+  }
   await assertGovernanceAllowed(userId, 'agent')
   let continuationRetirements: LegacyContinuationRetirement[] = []
   if (!activation && !run.taskRootId && run.runtimeProtocolVersion === 0 && isLegacyContinuationRun(run)) {
@@ -1615,9 +1660,7 @@ async function continueLoopRunLocked(
       // reconnect position, otherwise its old terminal event closes Continue.
       await (await import('./runtime-event-projection.js')).publishDurableEvents(userId, runId)
       const last = await prisma.agentRunEvent.findFirst({ where: { runId }, orderBy: { seq: 'desc' }, select: { seq: true } })
-      if (!executionLocation) ownScheduledConnection(runId)
-      if (executionLocation !== 'device') void import('./runtime-bootstrap.js').then(({ dispatchFreshDurableRun }) => dispatchFreshDurableRun(userId, runId))
-        .catch(() => console.error('[agent-loop] 初始化继续派发未确认', { runId }))
+      dispatchResumedBootstrap(userId, runId, executionLocation)
       return { runId, sessionId: run.sessionId, runGoalId: null, status: 'queued', streamUrl: `/api/agent/runs/${runId}/stream`, eventStartSeq: last?.seq ?? 0, ...observer,
         ...(bootstrap.messageId ? { messageId: bootstrap.messageId, messageCreatedAt: bootstrap.messageCreatedAt } : {}) }
     }
@@ -1628,16 +1671,9 @@ async function continueLoopRunLocked(
     if (!pause) throw new DataAccessError(409, 'RESUME_PAUSE_MISSING', '这次暂停的记录不完整，暂时接不上。请在输入框写一下接下来要做什么。')
     const resumed = await resumeDurableTask({ userId, runId, pauseEventId: pause.id,
       ...(activation ? { activation } : { refreshRejectedModel: true, retryModel: model, authorInput }) })
+    if (!resumed.replay) studioCommitted(userId, resumed.run, 'resume:' + pause.id)
     // The resume transaction verifies any route change against the original provider receipt.
-    if (!getActiveRun(resumed.run.id) && ['queued', 'running'].includes(resumed.run.status)) {
-      if (!executionLocation) ownScheduledConnection(resumed.run.id)
-      void executeOwnedPersistedLoopRun(resumed.run).catch(error => {
-        const detail = runtimeFailureDetail(error)
-        if (!['RUN_IN_PROGRESS', 'RUNTIME_LEASE_BUSY'].includes(detail.code)) {
-          console.error('[agent-loop] 原任务续跑未完成', { runId: resumed.run.id, ...detail })
-        }
-      })
-    }
+    dispatchResumedLoopRun(resumed.run, !!executionLocation)
     return { runId: resumed.run.id, sessionId: run.sessionId, runGoalId: activation?.goalId ?? null, status: resumed.run.status, streamUrl: `/api/agent/runs/${resumed.run.id}/stream`, ...observer,
       ...(resumed.messageId ? { messageId: resumed.messageId, messageCreatedAt: resumed.messageCreatedAt } : {}) }
   }
@@ -1753,6 +1789,12 @@ async function continueLoopRunLocked(
   }
   const continueFrom = !activation ? await prisma.agentRunEvent.findFirst({ where: { runId: run.id,
     type: { in: ['run.paused', 'run.finished'] }, seq: { lte: eventStartSeq } }, orderBy: { seq: 'desc' }, select: { id: true } }) : null
+  if (ink) {
+    if (continueFrom?.id !== ink.pauseEventId || continuationRetirements.length) {
+      throw new DataAccessError(409, 'STALE_RESUME_TARGET', '这次暂停的记录已有变化，未重新执行。')
+    }
+    await ink.reserve(run)
+  }
   // No awaits between this second concurrency check and executeAgentRun's synchronous registration.
   if (getActiveRun(runId) || hasActiveRunInSession(run.sessionId)) {
     throw new DataAccessError(409, 'RUN_IN_PROGRESS', '当前会话已有任务在执行。')
@@ -2499,6 +2541,7 @@ export async function createAgentSessionData(userId: string, input: CreateAgentS
       status: 'active',
     },
   })
+  studioCommitted(userId, { novelId: session.novelId, sessionId: session.id })
 
   return {
     session: toAgentSession(session),
@@ -2528,6 +2571,10 @@ export async function updateAgentSessionData(
     return tx.agentSession.update({ where: { id: session.id }, data: { ...data,
       toolPolicy: { ...(current.toolPolicy as Prisma.JsonObject | null), ...input.toolPolicy } as Prisma.InputJsonObject } })
   }) : await prisma.agentSession.update({ where: { id: session.id }, data })
+  if (updatedSession.title !== session.title || updatedSession.status !== session.status ||
+      input.pinned !== undefined || input.sandboxMode !== undefined || input.toolPolicy) {
+    studioCommitted(userId, { novelId: session.novelId, sessionId: session.id })
+  }
 
   return {
     session: toAgentSession(updatedSession),
@@ -2578,6 +2625,7 @@ async function deleteAgentSessionLocked(userId: string, sessionId: string) {
       where: { id: session.id },
     })
   })
+  studioCommitted(userId, { novelId: session.novelId, sessionId: session.id })
 
   return {
     sessionId: session.id,
@@ -2726,6 +2774,7 @@ export async function forkAgentSessionData(
     await input?.onCreated?.(tx, created.id)
     return { created, runCount: runIdMap.size, messageCount: messageRows.length }
   })
+  studioCommitted(userId, { novelId: session.novelId, sessionId: forked.created.id })
 
   return {
     session: toAgentSession(forked.created),

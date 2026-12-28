@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Suspense, useEffect, useMemo, useRef } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 
 import { StudioSkeleton } from '@/components/ui/Skeleton'
@@ -12,10 +12,12 @@ import { readStoredAgentWorkspace } from '@/features/studio/lib/agent-persistenc
 import { hasComposerDraft } from '@/features/studio/agent/composer-drafts'
 import { lazyPage } from '@/app/lazy-page'
 import { useShellStore } from '@/store/useShellStore'
+import { studioDestination } from '@/features/ink-assistant/ink-destinations'
 import type { Novel, UserMePayload } from '../../shared/contracts/index.js'
 
 const loadWorkspace = () => import('@/features/studio/StudioWorkspace')
 const StudioWorkspace = lazyPage(loadWorkspace)
+const InkSettingsEntry = lazy(() => import('@/features/ink-assistant/InkSettingsEntry'))
 
 const INITIAL_NOVEL_TITLE = '未命名作品'
 const INITIAL_NOVEL_SUMMARY = '先创建一部作品，再继续完善简介、章节和封面。'
@@ -99,7 +101,10 @@ export default function StudioPage() {
     return { authoredNovels, preferRecentSession, novelId: lastNovel?.id ?? draftNovel?.id ?? authoredNovels[0]?.id ?? draftNovelId }
   }, [me, viewerId])
 
-  const shouldRestoreSession = !novelId && !new URLSearchParams(search).has('session') && entry.preferRecentSession
+  const params = new URLSearchParams(search)
+  const settings = !novelId && !params.has('session') ? studioDestination(params.get('settings')) : undefined
+  const settingsOnly = Boolean(settings)
+  const shouldRestoreSession = !novelId && !params.has('session') && !settingsOnly && entry.preferRecentSession
   const recentSessionsQuery = useQuery({
     queryKey: ['agent', 'sessions', 'workspace-navigation'],
     queryFn: () => fetchAgentSessions(),
@@ -131,13 +136,13 @@ export default function StudioPage() {
   // 零作品用户直接进入完整 Agent 工作台。占位作品不会出现在公开作品列表中，
   // 首次真正发送后由 Agent 按提示补齐书名、简介与标签；示例点击本身不会创建额外作品。
   useEffect(() => {
-    if (novelId || !meQuery.isSuccess || !meQuery.isFetchedAfterMount || meQuery.isFetching || !Array.isArray(me?.authoredNovels) || studioEntryNovelId
+    if (novelId || settingsOnly || !meQuery.isSuccess || !meQuery.isFetchedAfterMount || meQuery.isFetching || !Array.isArray(me?.authoredNovels) || studioEntryNovelId
       || createNovelMutation.isPending || createNovelMutation.isSuccess || bootstrapRequestedRef.current) {
       return
     }
     bootstrapRequestedRef.current = true
     createNovelMutation.mutate()
-  }, [createNovelMutation, me, meQuery.isFetchedAfterMount, meQuery.isFetching, meQuery.isSuccess, novelId, studioEntryNovelId])
+  }, [createNovelMutation, me, meQuery.isFetchedAfterMount, meQuery.isFetching, meQuery.isSuccess, novelId, studioEntryNovelId, settingsOnly])
 
   if (novelId) {
     return <Suspense fallback={<StudioSkeleton />}><StudioWorkspace /></Suspense>
@@ -151,6 +156,11 @@ export default function StudioPage() {
     return (
       <StudioOpenError error={meQuery.error} retry={() => meQuery.refetch()} />
     )
+  }
+
+  if (settings && !studioEntryNovelId && meQuery.isFetchedAfterMount) {
+    return <Suspense fallback={<StudioSkeleton />}><InkSettingsEntry key={viewerId + search}
+      destination={settings} novels={me.authoredNovels ?? []} /></Suspense>
   }
 
   if (createNovelMutation.isError) {

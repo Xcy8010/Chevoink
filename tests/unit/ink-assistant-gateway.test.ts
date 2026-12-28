@@ -72,6 +72,24 @@ describe('lost body after receipt headers', () => {
     await f.service.reconcileModel('a', hold.request, receipt())
     expect(f.store.read().charges).toHaveLength(1)
   })
+  it.each(['usage', 'refunded'] as const)('reconciles an older %s after the author has moved on', async kind => {
+    const f = await missing()
+    const hold = f.store.read().account.budget.hold!
+    const subsequent = await f.say(kind === 'refunded' ? '叫我阿夏' : '除此之外，还有别的方向吗？')
+    expect(subsequent.text).toContain('盐痕')
+    const before = (await f.view()).inbox
+    f.state.now += 130_000
+    f.model.recover.mockResolvedValue({ kind, id, usage, quota: 91 })
+    await Promise.all([f.service.review('a'), f.boot().review('a')])
+    expect(f.model.recover).toHaveBeenCalledExactlyOnceWith({ ...input, dispatchedAt: hold.dispatchedAt })
+    expect(f.store.read().charges.at(-1)).toMatchObject({ price: kind === 'usage' ? 460 : 0, request: hold.request, gatewayId: id })
+    expect(f.store.read().account.budget.unresolved).toBeUndefined()
+    expect(f.post).toHaveBeenCalledTimes(2)
+    const { inbox, turns } = await f.view()
+    expect(inbox).toEqual(before)
+    expect(turns.at(-1)?.reply).toEqual(subsequent)
+    expect(turns.find(t => t.id === hold.request)?.reply).toEqual({ text: '', delivery: 'unanswered' })
+  })
   it('retains a full refund as a zero-cost audit with no reply replay', async () => {
     const f = await missing()
     f.state.now += 130_000

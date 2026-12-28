@@ -1,4 +1,5 @@
 import { unfinishedBatch, repeatedWritePart } from './write-batch-progress.js'
+import { studioOutboxCommitted } from './studio-events.js'
 import { styleLearnTool } from './tools/style-learn.js'
 import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
 import { DataAccessError } from '../prisma.js'
@@ -519,7 +520,10 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     }
     await requestToolApproval(lease, { ...selected.cursor, callId: selected.ctx.callId, timeoutMs: env.agentApprovalTimeoutMs, normalize })
     const approval = await pollToolApproval(lease, { ...selected.cursor, callId: selected.ctx.callId })
-    if (approval.status === 'pending') return { kind: 'waiting_approval' as const, approvalId: approval.sourceEventId }
+    if (approval.status === 'pending') {
+      if (!lease.parent) studioOutboxCommitted(selected.ctx, approval.sourceEventId)
+      return { kind: 'waiting_approval' as const, approvalId: approval.sourceEventId }
+    }
     if (approval.status === 'denied' || approval.status === 'expired') {
       // Record the decision before resolving model credentials/rates or reading
       // mutable business input inside a paid auxiliary-tool adapter.
@@ -544,12 +548,20 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     ? await selected.tool.execute(selected.ctx, selected.args) : await executeDurableCreative(selected.ctx, selected.tool, selected.args) }
   if (selected.ctx.durableChangeSet) return { kind: 'tool' as const, result: await executeDurableChangeSet(selected.ctx, selected.tool, selected.args) }
   if (CHILD_ACTIONS.some(action => action === selected.tool.name) || selected.tool.name === 'task_wait') return executeDurableChildTool(lease, selected.cursor, selected.ctx, selected.tool, selected.args)
-  if (selected.tool.name === 'ask_user') return executeDurableQuestion(lease, selected.cursor, selected.ctx, selected.tool, selected.args)
+  if (selected.tool.name === 'ask_user') {
+    const step = await executeDurableQuestion(lease, selected.cursor, selected.ctx, selected.tool, selected.args)
+    if (step.kind === 'waiting_question' && step.requestId && !lease.parent) studioOutboxCommitted(selected.ctx, step.requestId)
+    return step
+  }
   if (selected.tool.name === 'agent_configure' || selected.tool.name === 'model_assign') return { kind: 'tool' as const, result: await selected.tool.execute(selected.ctx, selected.args) }
   if (PERSONALIZATION_WRITE_ACTIONS.includes(selected.tool.name)) {
     return { kind: 'tool' as const, result: await executeDurablePersonalization(selected.ctx, selected.tool, selected.args) }
   }
-  if (selected.tool.name === 'novel_import') return executeDurableImport(selected.ctx, selected.tool, selected.args)
+  if (selected.tool.name === 'novel_import') {
+    const step = await executeDurableImport(selected.ctx, selected.tool, selected.args)
+    if (step.kind === 'waiting_import' && !lease.parent) studioOutboxCommitted(selected.ctx, step.requestId)
+    return step
+  }
   if (selected.tool.name === 'goal_enable') return { kind: 'tool' as const, result: await selected.tool.execute(selected.ctx, selected.args) }
   if (selected.tool.name === 'goal_read' || selected.tool.name === 'goal_report') return executeDurableGoalTool(selected.ctx, selected.tool, selected.args)
   const storedReadAction = historyAction ?? (selected.tool.name === 'memory_search' ? 'memory_search' : undefined)

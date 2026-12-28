@@ -2,12 +2,16 @@
 // expands from its left edge. Text is translated, never stretched.
 function tail(container: HTMLElement, viewport: HTMLElement) {
   const visible = new Map<string, { node: HTMLElement; y: number }>()
-  let child = container.lastElementChild
   const max = Math.ceil(viewport.clientHeight / 24) + 2
-  while (child instanceof HTMLElement && visible.size < max) {
-    const key = child.dataset.line
-    if (key) visible.set(key, { node: child, y: child.offsetTop - viewport.scrollTop })
-    child = child.previousElementSibling
+  for (let group = container.lastElementChild; group instanceof HTMLElement && visible.size < max; group = group.previousElementSibling) {
+    const page = group.classList.contains('history-page')
+    const offset = page ? group.offsetTop : 0
+    let child = page ? group.lastElementChild : group
+    while (child instanceof HTMLElement && visible.size < max) {
+      const key = child.dataset.line
+      if (key) visible.set(key, { node: child, y: offset + child.offsetTop - viewport.scrollTop })
+      child = page ? child.previousElementSibling : null
+    }
   }
   return visible
 }
@@ -40,13 +44,14 @@ export function prepareArrival(container: HTMLElement, viewport: HTMLElement) {
     const width = container.clientWidth
     // A no-op revalidation or a new page of older messages must not start
     // a second animation on an already moving bubble.
-    if (![...after].some(([key, { node }]) => before.get(key)?.node !== node)) return
+    const fellSilent = before.has('status:waiting') && !after.has('status:waiting')
+    if (!fellSilent && ![...after].some(([key, { node }]) => before.get(key)?.node !== node)) return
     let replies = 0
     for (const [key, { node, y }] of [...after].reverse()) {
       const prev = before.get(key)
       if (prev?.node === node) {
         const dy = Math.min(104, Math.max(-72, prev.y - y))
-        if (Math.abs(dy) > 1) node.animate([
+        if (Math.abs(dy) > 1 && !node.classList.contains('ink-sending')) node.animate([
           { transform: 'translateY(' + dy + 'px)' }, { transform: 'translateY(0)' },
         ], { duration: 213, easing: 'cubic-bezier(.4,0,.2,1)' })
       } else if (node.matches('.bubble.user')) {
@@ -55,9 +60,9 @@ export function prepareArrival(container: HTMLElement, viewport: HTMLElement) {
         Array.from(node.children).forEach((button, index) => {
           if (button instanceof HTMLElement) enter(button, false, 88 + Math.min(index, 4) * 32)
         })
-      } else if (node.matches('.bubble.ink:not(.waiting)')) {
-        const wasTyping = before.has(key.split(':')[0] + ':waiting')
-        enter(node, wasTyping || !!prev, Math.min(replies++, 2) * 90)
+      } else if (node.matches('.bubble.ink')) {
+        const wasTyping = before.has('status:waiting')
+        enter(node, wasTyping || !!prev, Math.min(replies++, 6) * 105)
       }
     }
   }

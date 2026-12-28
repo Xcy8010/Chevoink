@@ -75,7 +75,8 @@ describe('assistant conversation boundaries', () => {
     expect(f.store.read().account.notes).toEqual([])
     expect(f.store.read().account.proof).toBeTruthy()
     await f.say('再写一段')
-    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.model.prepare.mock.calls.map(([d]) => d.messages.at(-1)?.content)).toEqual(['以后叫我阿夏', '你怎么看这个开头'])
   })
 
   it('preserves a completed answer if another device cancelled only a reminder', async () => {

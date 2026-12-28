@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { address, command, fixture, iso } from './ink-assistant.fixture.js'
+import { address, command, fixture, iso, receipt } from './ink-assistant.fixture.js'
 
 describe('private assistant inbox', () => {
   it('does not consume a message by fetching a page, or count duplicate delivery, emoji and status polls', async () => {
@@ -78,7 +78,7 @@ describe('private assistant inbox', () => {
     await f.adopt()
     const work = command({ kind: 'delegate', ...address, text: '核对开头' })
     await f.service.execute('a', work)
-    for (let i = 0; i < 43; i++) await f.say('我有哪些提醒事项？')
+    for (let i = 0; i < 60; i++) await f.say('我有哪些提醒事项？')
     const read = (await f.view()).inbox
     await f.service.seen('a', { epoch: 0, through: read.received })
     f.state.now += 15000
@@ -107,6 +107,8 @@ describe('private assistant inbox', () => {
     const target = { turnId: (await f.view()).turns.at(-1)!.id, side: 'ink' }
     await f.say('我有哪些提醒事项？')
     await f.service.react('a', { target, epoch: 0, revision: 0, emoji: '👎' })
+    f.post.mockResolvedValueOnce(receipt('比喻太直白了点吗？'))
+    await f.service.reviewReaction('a', { target, epoch: 0, revision: 1, emoji: '👎' })
     await f.service.react('a', { target, epoch: 0, revision: 1, emoji: null })
     const { turns, inbox } = await f.view()
     expect(turns.at(-1)).toMatchObject({ replyTo: target, reply: { text: expect.stringContaining('？') } })
@@ -122,6 +124,8 @@ describe('private assistant inbox', () => {
     expect((await f.service.inbox('a')).received).toBe(3)
     const feedback = { target, epoch: 0, revision: 1, emoji: '👎' }
     await Promise.all([f.service.react('a', feedback), f.boot().react('a', feedback)])
+    f.post.mockResolvedValueOnce(receipt('想让我换个更贴近海边的比喻吗？'))
+    await f.service.reviewReaction('a', { ...feedback, revision: 2 })
     expect((await f.service.inbox('a')).received).toBe(4)
   })
 })

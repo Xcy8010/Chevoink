@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { command, fixture, iso } from './ink-assistant.fixture.js'
+import { command, fixture, iso, receipt } from './ink-assistant.fixture.js'
 
 describe('assistant continuity across short, ordinary replies', () => {
   it('accepts an unambiguous nickname only in response to the greeting, even in a book', async () => {
     const f = fixture()
     await f.adopt()
-    expect((await f.say('阿夏', 'book')).text).toContain('阿夏')
+    f.post.mockResolvedValueOnce(receipt('阿夏，你这个名字一听就像盛夏。'))
+    expect((await f.say('阿夏', 'book')).text).toBe('阿夏，你这个名字一听就像盛夏。')
     expect(f.store.read().account.notes).toMatchObject([{ scope: { kind: 'personal' }, label: '称呼', value: '阿夏' }])
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledOnce()
     await f.say('阿岚', 'book')
     expect(f.store.read().account.notes[0].value).toBe('阿夏')
-    expect(f.post).toHaveBeenCalledTimes(1)
+    expect(f.post).toHaveBeenCalledTimes(2)
   })
   it.each(['你好', '晚上好！', '你叫什么？', '小墨', '谢谢', '试一试', '随便', '不要了', 'hello', '帮我写'])(
     'does not turn a greeting, refusal or ordinary request into a permanent name (%s)', async text => {

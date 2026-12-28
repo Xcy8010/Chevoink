@@ -130,16 +130,17 @@ describe('个性化请求投影', () => {
 
   it('撤回个性化后过滤历史工具回合中的私人参数与结果', () => {
     const creditCall = { id: 'credit', name: 'account_credits', arguments: '{}' }
+    const publicCredit = JSON.stringify({ 创作区额度: '暂无额度资料', 重置卡: { 可用张数: 0, 允许写作助手用卡: false, 还有下一页: false, 本页: [] } })
     const reusedCall = { id: 'memory', name: 'chapter_read', arguments: '{}' }
     const history: ChatMessage[] = [
       { role: 'assistant', content: null, reasoning: 'private reasoning', toolCalls: [creditCall, { id: 'memory', name: 'account_memory_save', arguments: '{"text":"private"}' }] },
-      { role: 'tool', toolCallId: 'credit', content: 'remaining' },
+      { role: 'tool', toolCallId: 'credit', content: publicCredit },
       { role: 'tool', toolCallId: 'memory', content: 'private receipt' },
       { role: 'assistant', content: null, reasoning: 'chapter context', toolCalls: [reusedCall] },
       { role: 'tool', toolCallId: 'memory', content: 'chapter result' },
     ]
     expect(projectPersonalizedMessages(history)).toEqual([
-      { role: 'user', content: expect.stringContaining('remaining') }, history[3], history[4],
+      { role: 'user', content: expect.stringContaining('暂无额度资料') }, history[3], history[4],
     ])
     expect(history).toHaveLength(5)
   })

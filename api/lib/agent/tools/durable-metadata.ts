@@ -6,6 +6,7 @@ import { prepareToolCursorOperation } from '../runtime-tool-cursor.js'
 import { commitOperationEffect, recordToolFailure } from '../runtime-operations.js'
 import { reduceExecutionReceipt, failedToolResultSchema } from '../runtime-reducer.js'
 import { normalizeToolInput } from './input-validation.js'
+import { studioMetadataCommitted } from '../studio-events.js'
 import type { AgentTool, ToolContext, ToolResult } from './types.js'
 import { getStoryCharterBundle } from '../story-compiler.js'
 import { applyCoverSelection, prepareCoverSelection } from './cover-application.js'
@@ -28,9 +29,12 @@ export async function executeDurableMetadata(ctx: ToolContext, tool: AgentTool, 
   const prepared = await prepareToolCursorOperation(lease, cursor, { key: capability.operationKey, action: tool.name, callId: ctx.callId,
     effectDomain: 'metadata', targetId: lease.taskRootId, normalize, effectiveArgs: effective,
     operationInput: runtimeJson({ callId: ctx.callId, args: effective }).value })
+  let applied = false
   const receipt = await (async () => {
     const cover = tool.name === 'cover_apply' ? await prepareCoverSelection(ctx, effective) : null
     return commitOperationEffect(lease, prepared.operation.id, prepared.operation.inputHash, async tx => {
+    // Existing receipts skip this callback, including after a lost response.
+    applied = true
     ctx.signal.throwIfAborted()
     const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })
     if (root.novelId !== ctx.novelId || root.sessionId !== ctx.sessionId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '作品设置不属于原任务。')
@@ -72,8 +76,9 @@ export async function executeDurableMetadata(ctx: ToolContext, tool: AgentTool, 
     if (!(error instanceof DataAccessError) || !['TASK_SCOPE_BIND_CONFLICT', 'TASK_SCOPE_BIND_UNAVAILABLE', 'AUTHOR_CHAPTER_SCOPE', 'AUTHOR_SELECTION_SCOPE', 'AUTHOR_LOCAL_SCOPE', 'CHAPTER_ANCHOR_CONFLICT', 'NOVEL_DIRECTION_REQUIRED', 'NOVEL_SETUP_AUTHORITY_REQUIRED', 'COVER_ASSET_NOT_FOUND', 'COVER_ATTACHMENT_SCOPE', 'COVER_ATTACHMENT_SIZE', 'COVER_ATTACHMENT_INVALID', 'NOVEL_NOT_FOUND', 'INVALID_ARGUMENTS', 'METADATA_BASELINE_REQUIRED', 'METADATA_WRITE_REJECTED', 'READER_PROMISE_NOT_FOUND', 'PAYOFF_CHAPTER_REQUIRED'].includes(error.code)) throw error
     return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash, code: error.code, output: error.message, summary: '作品设置未修改' })
   })
-  await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
   const failed = failedToolResultSchema.safeParse(receipt.result)
+  if (applied && !failed.success) studioMetadataCommitted(ctx, tool.name, prepared.operation.id)
+  await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
   if (failed.success) return { ...failed.data.toolResult, outcome: 'failed' }
   return z.object({ toolResult: z.object({ output: z.string(), summary: z.string() }).passthrough() }).parse(receipt.result).toolResult as ToolResult
 }

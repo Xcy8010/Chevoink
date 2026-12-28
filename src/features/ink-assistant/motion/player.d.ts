@@ -4,6 +4,7 @@ export type Actor = {
   act: (pose: string) => void
   calm: (value: boolean) => void
   pause: (paused: boolean) => void
+  resume: () => void
   perform: () => void
   dispose: () => void
   select: (skin: number) => void

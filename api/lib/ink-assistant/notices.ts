@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { PrismaClient } from '@prisma/client'
 import { isDeviceSessionActive } from '../auth-session.js'
 import { decryptSecret, encryptSecret } from '../secret-box.js'
-import { sendBrowserNotice, subscription, vapidConfig, type Notice } from './push-transport.js'
+import { sendBrowserNotice, subscription, vapidConfig, type Notice, type PushNotice } from './push-transport.js'
 
 const binding = z.string().regex(/^[0-9a-f]{64}$/)
 export const noticeClaim = z.strictObject({ binding })
@@ -27,6 +27,15 @@ type Options = {
   active?: (device: Device) => Promise<boolean>
   push?: typeof sendBrowserNotice
   config?: typeof vapidConfig
+}
+
+// Keep a primary kind understood by existing clients whenever possible.
+// Only three fixed signals can cross the device boundary, never an ID or text.
+function summary(kinds: Set<Notice['kind']>): { kind: Notice['kind'] | 'both'; result?: true } | null {
+  const agreed = kinds.has('agreed')
+  const kind = kinds.has('attention') ? agreed ? 'both' : 'attention' : agreed ? 'agreed' : kinds.has('result') ? 'result' : null
+  if (!kind) return null
+  return { kind, ...(kind !== 'result' && kinds.has('result') && { result: true as const }) }
 }
 
 export function inkNotices(db: PrismaClient, deps: Options) {
@@ -74,7 +83,7 @@ export function inkNotices(db: PrismaClient, deps: Options) {
 
   // Destructive reads are confined to the outbox. The conversation and its
   // unread counter are independent. A failed OS alert never re-runs work.
-  async function take(device: Device, expected: string) {
+  async function take(device: Device, expected: string, acceptsResults = true) {
     if (expected !== loginTag(device)) return null
     const rows = await db.$queryRaw<Pending[]>`
       SELECT n.owner AS "userId", n.device AS "deviceId", d.version AS "tokenVersion", n.turn_id AS "turnId"
@@ -84,45 +93,29 @@ export function inkNotices(db: PrismaClient, deps: Options) {
       ORDER BY n.ready_at LIMIT 64
     `
     const resolved = new Map<string, Notice['kind']>()
+    const eligible: string[] = []
     for (const item of rows) {
       const notice = await resolve(item)
+      // Legacy tabs treat an unknown kind as a time reminder. Leave result
+      // rows for a newer tab or ordinary expiry without touching chat unread.
+      if (notice?.kind === 'result' && !acceptsResults) continue
+      eligible.push(item.turnId)
       if (notice) resolved.set(item.turnId, notice.kind)
     }
-    if (!rows.length) return null
+    if (!eligible.length) return null
     // Validate before consuming. Concurrent tabs can both read, only one
-    // receives a given row. Summarize both kinds without exposing content.
+    // receives a given row. Summarize the events without exposing content.
     const claimed = await db.$queryRaw<{ id: string }[]>`
       DELETE FROM ink_assistant_notices n USING ink_assistant_devices d
       WHERE n.owner = ${device.userId} AND n.device = ${device.deviceId} AND NOT n.is_push
         AND d.owner = n.owner AND d.device = n.device AND d.version = ${device.tokenVersion}
-        AND n.turn_id = ANY(${rows.map(row => row.turnId)}::uuid[]) RETURNING n.turn_id AS id
+        AND n.turn_id = ANY(${eligible}::uuid[]) RETURNING n.turn_id AS id
     `
     const kinds = new Set(claimed.flatMap(({ id }) => resolved.get(id) ?? []))
-    return kinds.size ? { kind: kinds.size === 2 ? 'both' : [...kinds][0] } : null
+    return summary(kinds)
   }
 
-  async function send(item: Pending) {
-    let posted = false
-    try {
-      const notice = await resolve(item)
-      if (!notice) return
-      const [target] = await db.$queryRaw<{ secret: string }[]>`
-        SELECT secret FROM ink_assistant_devices WHERE owner = ${item.userId} AND device = ${item.deviceId}
-          AND endpoint_key = ${item.endpoint} AND version = ${item.tokenVersion}
-      `
-      if (!target || deps.present?.(item.userId)) return
-      const destination = subscription.parse(JSON.parse(decryptSecret(target.secret)))
-      posted = true
-      const status = await push(destination, notice)
-      if (status === 404 || status === 410) {
-        await db.$executeRaw`
-          DELETE FROM ink_assistant_devices WHERE owner = ${item.userId} AND device = ${item.deviceId} AND secret = ${target.secret}
-        `
-      }
-      if (status !== 429) return
-    } catch {
-      if (posted) return // Unknown delivery. Never replay a possible notification.
-    }
+  async function defer(item: Pending) {
     // Only a failed preflight or an explicit rate limit can return to this
     // same subscription. A reset, sign-out or destination change wins.
     if (item.attempts >= 2) return
@@ -136,6 +129,45 @@ export function inkNotices(db: PrismaClient, deps: Options) {
         AND ${item.queuedAt} >= now() - interval '5 minutes'
       ON CONFLICT DO NOTHING
     `
+  }
+
+  async function send(items: Pending[]) {
+    const ready: Pending[] = []
+    const kinds = new Set<Notice['kind']>()
+    for (const item of items) {
+      try {
+        const notice = await resolve(item)
+        if (!notice) continue
+        ready.push(item)
+        kinds.add(notice.kind)
+      } catch { await defer(item).catch(() => {}) }
+    }
+    const combined = summary(kinds)
+    if (!combined) return
+    const item = ready[0]
+    const packet: PushNotice = { turnId: item.turnId,
+      ...(combined.kind === 'both' ? { kind: 'attention', agreed: true } : { kind: combined.kind }),
+      ...(combined.result && { result: true }) }
+    let posted = false
+    try {
+      const [target] = await db.$queryRaw<{ secret: string }[]>`
+        SELECT secret FROM ink_assistant_devices WHERE owner = ${item.userId} AND device = ${item.deviceId}
+          AND endpoint_key = ${item.endpoint} AND version = ${item.tokenVersion}
+      `
+      if (!target || deps.present?.(item.userId)) return
+      const destination = subscription.parse(JSON.parse(decryptSecret(target.secret)))
+      posted = true
+      const status = await push(destination, packet)
+      if (status === 404 || status === 410) {
+        await db.$executeRaw`
+          DELETE FROM ink_assistant_devices WHERE owner = ${item.userId} AND device = ${item.deviceId} AND secret = ${target.secret}
+        `
+      }
+      if (status !== 429) return
+    } catch {
+      if (posted) return // Unknown delivery. Never replay a possible notification.
+    }
+    await Promise.allSettled(ready.map(defer))
   }
 
   async function tick() {
@@ -157,7 +189,15 @@ export function inkNotices(db: PrismaClient, deps: Options) {
       RETURNING n.owner AS "userId", n.device AS "deviceId", d.version AS "tokenVersion",
         d.endpoint_key AS endpoint, n.turn_id AS "turnId", n.queued_at AS "queuedAt", n.attempts
     `
-    for (let i = 0; i < rows.length; i += 4) await Promise.allSettled(rows.slice(i, i + 4).map(send))
+    const groups = new Map<string, Pending[]>()
+    for (const row of rows) {
+      const key = JSON.stringify([row.userId, row.deviceId, row.tokenVersion, row.endpoint])
+      const group = groups.get(key)
+      if (group) group.push(row)
+      else groups.set(key, [row])
+    }
+    const batches = [...groups.values()]
+    for (let i = 0; i < batches.length; i += 4) await Promise.allSettled(batches.slice(i, i + 4).map(send))
   }
   return { preference, enroll, take, tick }
 }

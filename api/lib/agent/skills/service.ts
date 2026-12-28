@@ -158,6 +158,41 @@ function readStrings(value: Prisma.JsonValue): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 }
 
+// A preview must not provision defaults or load prompts, test cases, run
+// history or another author's draft versions. Resolve new-task versions the
+// same way as resolveRuntimeSkillContext, including shared installation pins.
+export async function readNovelSkillShelf(db: Prisma.TransactionClient, userId: string, novelId: string) {
+  await assertOwnedNovel(userId, novelId, db)
+  const scope = { userId, scope: NOVEL_SCOPE, scopeId: novelId }
+  const installed = new Map((await db.agentSkillInstallation.findMany({
+    where: scope, select: { skillId: true, enabled: true, lockedVersion: true, updatedAt: true },
+  })).map(row => [row.skillId, row]))
+  const custom = await db.agentSkillDefinition.findMany({
+    where: { source: { not: BUILTIN_SOURCE }, OR: [
+      { ownerUserId: userId },
+      { installations: { some: { ...scope, lockedVersion: { not: null } } }, status: 'active' },
+    ] },
+    select: { id: true, name: true, ownerUserId: true, status: true, defaultVersion: true,
+      versions: { where: { status: 'active' }, select: { version: true, contentHash: true } } },
+    orderBy: [{ name: 'asc' }, { id: 'asc' }],
+  })
+  const builtins = skillCatalog.map(({ id, name, version }) => ({
+    id, name, version, active: true, enabled: installed.get(id)?.enabled ?? true,
+    stamp: installed.get(id)?.updatedAt.getTime(), hash: version,
+  }))
+  return [...custom.flatMap(skill => {
+    const entry = installed.get(skill.id)
+    const shared = skill.ownerUserId !== userId
+    if (shared && !entry?.lockedVersion) return []
+    const version = entry?.lockedVersion ?? skill.defaultVersion
+    const published = skill.versions.find(item => item.version === version)
+    if (shared && !published) return []
+    const active = skill.status === 'active' && !!published
+    return [{ id: skill.id, name: skill.name, version, active, enabled: active && !!entry?.enabled,
+      stamp: entry?.updatedAt.getTime(), hash: published?.contentHash ?? '' }]
+  }), ...builtins]
+}
+
 export async function listNovelSkills(userId: string, novelId: string, transaction?: Prisma.TransactionClient): Promise<NovelSkillsPayload> {
   const db = transaction ?? prisma
   await assertOwnedNovel(userId, novelId, transaction)

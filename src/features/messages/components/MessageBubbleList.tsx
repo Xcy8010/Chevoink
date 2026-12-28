@@ -258,7 +258,7 @@ export default function MessageBubbleList({
         // 系统通知：居中灰色条，非气泡
         if (message.type === 'system') {
           return (
-            <div key={item.id} className="flex justify-center">
+            <div key={item.id} data-message-id={message.id} className="flex justify-center">
               <span className="max-w-[85%] rounded-[var(--radius-pill)] bg-[var(--surface-muted)] px-3.5 py-1.5 text-center text-xs text-[var(--text-tertiary)]">
                 {message.content}
               </span>
@@ -272,7 +272,7 @@ export default function MessageBubbleList({
         // 分享卡片消息：有富数据时渲染专属卡片（无气泡底色），源内容已删除时降级为文本气泡
         if (message.card) {
           return (
-            <div key={item.id} className={cn('flex flex-col', isSelf ? 'items-end' : 'items-start')}>
+            <div key={item.id} data-message-id={message.id} className={cn('flex flex-col', isSelf ? 'items-end' : 'items-start')}>
               <MessageCardView card={message.card} />
               {showStatus ? (
                 <span className="mt-1 text-[11px] text-[var(--text-tertiary)]">
@@ -286,7 +286,7 @@ export default function MessageBubbleList({
         // 图片消息：无气泡底色，圆角图片直出，点击全屏预览
         if (message.type === 'image') {
           return (
-            <div key={item.id} className={cn('flex flex-col', isSelf ? 'items-end' : 'items-start')}>
+            <div key={item.id} data-message-id={message.id} className={cn('flex flex-col', isSelf ? 'items-end' : 'items-start')}>
               <button
                 type="button"
                 onClick={() => setPreviewUrl(message.content)}
@@ -324,7 +324,7 @@ export default function MessageBubbleList({
                 : null
 
         return (
-          <div key={item.id} className={cn('flex flex-col', isSelf ? 'items-end' : 'items-start')}>
+          <div key={item.id} data-message-id={message.id} className={cn('flex flex-col', isSelf ? 'items-end' : 'items-start')}>
             <div
               className={cn(
                 'max-w-[75%] rounded-[18px] px-4 py-2.5 text-[15px] leading-6',

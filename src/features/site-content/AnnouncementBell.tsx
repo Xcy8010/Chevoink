@@ -30,16 +30,22 @@ function PublishedTime({ value }: { value: string }) {
   return <time dateTime={value} title="北京时间（UTC+8）">{dateFormat.format(new Date(value))}</time>
 }
 
-export function AnnouncementInboxControl({ placement, viewerId: adminViewerId, children }: {
+export function AnnouncementInboxControl({ placement, viewerId: adminViewerId, children, destination }: {
   placement: Placement
   viewerId?: string
+  destination?: { preview?: boolean; source: 'personal' | 'announcement'; id?: string; close: () => void }
   children: (control: InboxControl) => ReactNode
 }) {
-  const [anchor, setAnchor] = useState<InboxAnchor | null>(null)
+  const [anchor, setAnchor] = useState<InboxAnchor | null>(destination ? { top: 12, bottom: 12, right: 12 } : null)
   const { query, read, viewerId } = useAnnouncementInbox(true, anchor !== null, adminViewerId)
   const dialogId = useId()
   const returnFocus = useRef<HTMLButtonElement | null>(null)
   const announcements = query.data?.items ?? []
+  const refetch = query.refetch
+  const linked = !!destination
+  useEffect(() => {
+    if (linked && viewerId) void refetch({ cancelRefetch: false })
+  }, [linked, viewerId, refetch])
   const personal = query.data?.personalItems ?? []
   const hasUnread = announcements.some(item => item.unread) || personal.some(item => item.unread)
   const items: InboxItem[] = anchor ? [
@@ -66,18 +72,20 @@ export function AnnouncementInboxControl({ placement, viewerId: adminViewerId, c
       id={dialogId}
       returnFocus={returnFocus.current}
       placement={placement}
+      requested={destination?.id ? destination.source + ':' + destination.id : undefined}
+      centered={!!destination}
       anchor={anchor}
       items={items}
       viewerId={viewerId}
-      loading={query.isFetching && !query.data}
+      loading={query.isFetching && (!query.data || !!destination)}
       loadError={query.isError && !query.data}
       readPending={read.isPending}
       readError={read.isError}
       onRetry={() => { void query.refetch() }}
-      onClose={() => setAnchor(null)}
+      onClose={() => { setAnchor(null); destination?.close() }}
       onMarkAll={action => { if (viewerId) read.mutate({ viewerId, action }) }}
       onMarkRead={item => {
-        if (viewerId) read.mutate(item.type === 'personal'
+        if (viewerId && !destination?.preview) read.mutate(item.type === 'personal'
           ? { viewerId, action: 'personal', notificationId: item.id }
           : { viewerId, action: 'one', versionId: item.id })
       }}
@@ -128,6 +136,8 @@ export function AnnouncementHistoryDialog({ returnFocus, onClose }: {
 
 type InboxDialogProps = {
   id: string
+  requested?: string
+  centered?: boolean
   returnFocus: HTMLElement | null
   placement: Placement | 'history'
   anchor?: InboxAnchor
@@ -147,6 +157,7 @@ type InboxDialogProps = {
 function InboxDialog(props: InboxDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const lastRow = useRef<HTMLButtonElement | null>(null)
+  const requestedRow = useRef<HTMLButtonElement | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const titleId = useId()
   const [archive, setArchive] = useState(false)
@@ -155,6 +166,19 @@ function InboxDialog(props: InboxDialogProps) {
   const items = isHistory ? props.items.filter(item => item.type === 'announcement') : props.items
   const unread = items.filter(item => item.unread).length
   const selectedItem = items.find(item => itemKey(item) === selected)
+  const visited = useRef(false)
+  const requested = !isHistory && props.requested
+  const available = requested && items.some(item => itemKey(item) === requested)
+  useEffect(() => {
+    if (!requested || visited.current || props.loading || props.loadError) return
+    visited.current = true
+    // A linked detail is invoked from the already-open inbox, just like a row click.
+    // Its dialog needs this parent for focus restoration and nested modal admission.
+    if (available && requestedRow.current) {
+      lastRow.current = requestedRow.current
+      setSelected(requested)
+    }
+  }, [requested, props.loading, props.loadError, available])
   const covered = Boolean(selectedItem || archive) && !returning
   const newestAnnouncement = items.find(item => item.type === 'announcement')
   const listTitle = isHistory ? '全部公告' : '通知中心'
@@ -203,7 +227,7 @@ function InboxDialog(props: InboxDialogProps) {
       'site-announcement-inbox studio-popover-glass',
       !isHistory && props.placement === 'studio-mobile' && 'site-announcement-inbox--mobile',
       !isHistory && props.placement === 'studio-rail' && 'site-announcement-inbox--rail studio-workspace',
-      isHistory && 'site-announcement-inbox--history',
+      (isHistory || props.centered) && 'site-announcement-inbox--history',
     )}
     style={props.anchor && {
       '--announcement-top': props.anchor.top + 'px',
@@ -231,6 +255,8 @@ function InboxDialog(props: InboxDialogProps) {
       {props.readError && <p role="alert" className="site-announcement-inbox-error">未能更新已读状态，请重试。</p>}
       <div className="site-announcement-inbox-scroll">
         {props.loading && <p role="status" className="site-announcement-inbox-empty">正在加载…</p>}
+        {requested && !available && !props.loading && !props.loadError &&
+          <p role="status" className="site-announcement-inbox-empty">这条通知已失效或暂时不可见。</p>}
         {props.loadError && <div className="site-announcement-inbox-empty">
           <p role="alert">暂时无法加载</p>
           <button type="button" className="site-announcement-inbox-action mt-2" onClick={props.onRetry}>重试</button>
@@ -241,7 +267,8 @@ function InboxDialog(props: InboxDialogProps) {
         </div>}
         <ul className="site-announcement-inbox-list">
           {items.map((item, index) => <li key={itemKey(item)}>
-            <button type="button" aria-haspopup="dialog" className="site-announcement-inbox-row" data-unread={item.unread || undefined} onClick={event => {
+            <button ref={requested === itemKey(item) ? requestedRow : undefined}
+              type="button" aria-haspopup="dialog" className="site-announcement-inbox-row" data-unread={item.unread || undefined} onClick={event => {
               lastRow.current = event.currentTarget
               setSelected(itemKey(item))
             }}>

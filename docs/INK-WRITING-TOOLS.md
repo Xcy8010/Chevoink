@@ -1,0 +1,202 @@
+# 小墨与写作 Agent 工具核对表 / Writing tool inventory
+
+小墨交办的写作任务沿用写作 Agent 的工具、审批和执行记录。下表记录 [注册表](../api/lib/agent/tools/registry.ts) 的 134 项声明。它给出每种模式的权限上限。某一次实际请求还要核对作品归属、会话设置、账号功能、目标、原始授权、执行租约与版本。
+
+Writing tasks use the Agent's tool definitions, approvals and execution receipts. This table lists all 134 registered tools. Each invocation is further limited by ownership, session policy, feature availability, the original request, target, lease and revision.
+
+- `allow` 表示模式允许，`ask` 需要审批，`deny` 在该模式隐藏。会话列对应 [会话策略键](../api/lib/agent/agents.ts)。默认网络、批量、发布和破坏性操作需询问。只读会话、个性化规则及父任务仍能收窄授权。
+- `R` 表示注册为只读，`C` 表示每次确认，`D` 表示危险操作。只读工具仍可能产生审查费用或保存检索记录。恢复需核对原操作回执。
+- Mode permissions are shown as `allow`, `ask` or `deny`. Session policy can narrow them. `R` marks a declared read, `C` mandatory confirmation and `D` a dangerous operation. Reads can still incur a charge or store a trace. Recovery checks the original receipt.
+
+| 工具 / Tool | 名称 / Title | plan | build | review | 会话 / Policy | 标志 / Flags |
+| --- | --- | --- | --- | --- | --- | --- |
+| `model_list` | 查看可用模型 | allow | allow | allow | — | R |
+| `agent_configure` | 切换执行配置 | allow | allow | allow | — | — |
+| `model_assign` | 分配任务模型 | allow | allow | allow | — | — |
+| `novel_get_context` | 读取作品上下文 | allow | allow | allow | — | R |
+| `chapter_read` | 读取章节正文 | allow | allow | allow | — | R |
+| `chapter_list_summaries` | 读取章节摘要 | allow | allow | allow | — | R |
+| `memory_search` | 检索创作记忆 | allow | allow | allow | — | R |
+| `plan_read` | 读取计划 | allow | allow | allow | — | R |
+| `web_search` | 联网搜索 | allow | allow | allow | network | R |
+| `web_read` | 网页深读 | allow | allow | allow | network | R |
+| `research_report_save` | 保存研究报告区块 | allow | allow | allow | contentWrite | — |
+| `research_report_read` | 读取已保存研究报告 | allow | allow | allow | — | R |
+| `platform_novel_search` | 搜索站内作品 | allow | allow | allow | — | R |
+| `platform_novel_read` | 查看站内作品 | allow | allow | allow | — | R |
+| `view_image` | 查看图片 | allow | allow | allow | — | R |
+| `read_file` | 读取文件 | allow | allow | allow | — | R |
+| `novel_export` | 一键导出 | allow | allow | allow | — | R |
+| `novel_import` | 一键导入 | deny | allow | deny | destructive | D |
+| `account_credits` | 查看 Credits 余额 | allow | allow | allow | — | R |
+| `account_credit_history` | 查看 Credits 使用记录 | allow | allow | allow | — | R |
+| `account_novels` | 查看我的作品 | allow | allow | allow | — | R |
+| `session_rename` | 重命名任务窗口 | allow | allow | allow | contentWrite | — |
+| `account_profile` | 查看我的资料 | allow | allow | allow | — | R |
+| `creation_settings_get` | 查看创作设置 | allow | allow | allow | — | R |
+| `account_preferences_get` | 查看个性化设置 | allow | allow | allow | — | R |
+| `account_preferences_update` | 修改个性化设置 | allow | allow | deny | contentWrite | — |
+| `account_memory_list` | 查看全局记忆 | allow | allow | allow | — | R |
+| `account_memory_save` | 保存全局记忆 | allow | allow | deny | contentWrite | — |
+| `account_memory_update` | 修改全局记忆 | allow | allow | deny | contentWrite | — |
+| `account_memory_delete` | 删除一条全局记忆 | allow | allow | deny | destructive | — |
+| `account_memory_restore` | 恢复一条全局记忆 | allow | allow | deny | contentWrite | — |
+| `account_memory_clear` | 彻底清空全局记忆 | allow | allow | deny | destructive | — |
+| `account_rule_operations` | 查看可设置权限的操作 | allow | allow | allow | — | R |
+| `account_rule_set` | 新增或修改自定义权限规则 | allow | allow | deny | destructive | — |
+| `account_rule_remove` | 移除自定义权限规则 | allow | allow | deny | destructive | — |
+| `volume_list` | 查看卷结构 | allow | allow | allow | — | R |
+| `structure_outline` | 校验作品结构 | allow | allow | allow | — | R |
+| `project_search` | 全书检索 | allow | allow | allow | — | R |
+| `entity_resolve` | 解析实体影响 | allow | allow | allow | — | R |
+| `impact_analyze` | 分析全书影响 | allow | allow | allow | — | R |
+| `structure_validate` | 验证卷章结构 | allow | allow | allow | — | R |
+| `directive_list` | 查看作者指令 | allow | allow | allow | — | R |
+| `memory_review_list` | 查看旧记忆记录 | allow | allow | allow | — | R |
+| `skill_catalog` | 查看创作能力 | allow | allow | allow | — | R |
+| `skill_load` | 加载创作能力 | allow | allow | allow | — | R |
+| `skill_run_explain` | 解释技能路由 | allow | allow | allow | — | R |
+| `skill_shared_invites` | 查看共享技能邀请 | allow | allow | allow | — | R |
+| `session_history_search` | 检索会话原文 | allow | allow | allow | — | R |
+| `session_message_read` | 读取会话原文 | allow | allow | allow | — | R |
+| `task_context_list` | 列出历史任务 | allow | allow | allow | — | R |
+| `task_context_read` | 读取任务上下文 | allow | allow | allow | — | R |
+| `task_spawn` | 派生并行任务窗口 | ask | ask | ask | — | — |
+| `task_wait` | 等待任务窗口 | allow | allow | allow | — | R |
+| `task_send` | 向任务窗口发送提示词 | ask | ask | ask | — | — |
+| `goal_enable` | 启用目标模式 | allow | allow | allow | — | — |
+| `story_charter_get` | 读取创作宪章 | allow | allow | allow | — | R |
+| `chapter_bridge_get` | 读取章节桥 | allow | allow | allow | — | R |
+| `quality_report_get` | 读取质量报告 | allow | allow | allow | — | R |
+| `character_voice_get` | 读取人物声口 | allow | allow | allow | — | R |
+| `experience_anchor_get` | 读取经历锚点 | allow | allow | allow | — | R |
+| `craft_search` | 检索写作技法 | allow | allow | allow | — | R |
+| `style_profile_get` | 查看本作品文笔 | allow | allow | allow | — | R |
+| `retrieval_trace_read` | 读取技法检索记录 | allow | allow | allow | — | R |
+| `style_leakage_check` | 检查文本复写风险 | allow | allow | allow | — | R |
+| `research_dossier_get` | 读取创作研究档案 | allow | allow | allow | — | R |
+| `first_three_prototype_get` | 读取前三章试制 | allow | allow | allow | — | R |
+| `goal_read` | 读取目标进度 | allow | allow | allow | — | R |
+| `goal_report` | 报告目标进度 | allow | allow | allow | — | — |
+| `chapter_create` | 新建章节 | deny | allow | deny | contentWrite | — |
+| `chapter_write` | 写入章节正文 | deny | allow | deny | contentWrite | — |
+| `chapter_append` | 追加章节正文 | deny | allow | deny | contentWrite | — |
+| `chapter_edit_range` | 改写章节片段 | deny | allow | deny | contentWrite | — |
+| `chapter_rename` | 重命名章节 | deny | allow | deny | contentWrite | — |
+| `volume_create` | 新建卷 | allow | allow | deny | contentWrite | — |
+| `volume_update` | 修改卷信息 | deny | allow | deny | contentWrite | — |
+| `volume_move` | 移动卷 | deny | allow | deny | contentWrite | — |
+| `volume_delete` | 删除空卷 | deny | allow | deny | destructive | — |
+| `chapter_move` | 移动章节 | deny | allow | deny | contentWrite | — |
+| `chapter_move_to_volume` | 章节移入卷 | deny | allow | deny | contentWrite | — |
+| `chapter_split` | 拆分章节 | deny | allow | deny | bulkWrite | — |
+| `chapter_merge` | 合并章节 | deny | allow | deny | bulkWrite | — |
+| `bulk_replace_preview` | 生成全书替换预览 | allow | allow | allow | — | R |
+| `entity_rename_preview` | 生成实体改名预览 | allow | allow | allow | — | R |
+| `changeset_apply` | 应用全书变更集 | deny | ask | deny | bulkWrite | CD |
+| `changeset_rollback` | 整体回滚变更集 | deny | ask | deny | bulkWrite | CD |
+| `novel_create` | 创建作品 | allow | allow | deny | contentWrite | — |
+| `novel_rename` | 重命名作品 | deny | allow | deny | contentWrite | — |
+| `novel_update_meta` | 更新作品设置 | allow | allow | deny | contentWrite | — |
+| `plan_save` | 写入计划 | allow | allow | deny | contentWrite | — |
+| `plan_rename` | 重命名计划 | allow | allow | deny | contentWrite | — |
+| `plan_delete` | 删除计划 | allow | ask | deny | destructive | — |
+| `cover_prompt_set` | 设置封面提示词 | deny | allow | deny | contentWrite | — |
+| `cover_generate` | 生成封面 | deny | allow | deny | contentWrite | — |
+| `cover_apply` | 应用封面 | deny | allow | deny | publish | — |
+| `novel_publish` | 发布作品 | deny | ask | deny | publish | D |
+| `novel_archive` | 下架作品 | deny | ask | deny | destructive | D |
+| `novel_delete` | 删除作品 | deny | ask | deny | destructive | D |
+| `memory_save` | 沉淀创作记忆 | allow | allow | allow | contentWrite | — |
+| `plan_exit` | 提交计划 | allow | deny | deny | — | R |
+| `todo_write` | 更新待办清单 | allow | allow | allow | — | R |
+| `directive_save` | 保存作者指令 | ask | allow | ask | — | — |
+| `directive_supersede` | 更新作者指令 | ask | allow | ask | — | — |
+| `memory_relation_save` | 保存人物关系 | allow | allow | allow | contentWrite | — |
+| `memory_event_save` | 保存故事事件 | allow | allow | allow | contentWrite | — |
+| `chapter_review_batch` | 批量章节复查 | deny | allow | allow | — | R |
+| `creative_critique` | 技能审查 | deny | allow | allow | — | — |
+| `creative_revision_draft` | 生成选择性修订稿 | deny | allow | deny | — | — |
+| `skill_create_draft` | 草拟作品技能 | allow | allow | allow | — | — |
+| `skill_install_writing` | 安装写作技能 | deny | ask | deny | — | C |
+| `skill_test` | 测试作品技能 | allow | allow | allow | — | — |
+| `skill_enable` | 启停作品技能 | allow | allow | allow | — | — |
+| `skill_install_shared` | 安装共享作品技能 | ask | ask | ask | — | C |
+| `skill_rollback` | 回滚作品技能 | allow | allow | allow | destructive | — |
+| `skill_publish` | 发布作品技能 | ask | ask | ask | — | C |
+| `story_charter_save` | 保存创作宪章 | allow | allow | deny | — | — |
+| `reader_promise_save` | 记录读者承诺 | allow | allow | deny | — | — |
+| `reader_promise_update` | 更新读者承诺 | allow | allow | deny | — | — |
+| `story_compiler_prepare` | 准备章节写作 | deny | allow | deny | — | — |
+| `scene_task_build` | 构建场景任务 | deny | allow | deny | — | — |
+| `continuity_validate` | 检查章节连续性 | allow | allow | allow | — | R |
+| `chapter_bridge_commit` | 提交章节 | deny | allow | deny | — | — |
+| `quality_analyze` | 人类感质量检查 | allow | allow | allow | — | R |
+| `quality_finding_feedback` | 记录质量反馈 | deny | allow | allow | — | — |
+| `character_voice_save` | 保存人物声口 | deny | allow | allow | — | — |
+| `experience_anchor_save` | 保存经历锚点 | deny | allow | allow | — | — |
+| `style_profile_extract` | 提取作者 Style DNA | ask | ask | ask | contentWrite | C |
+| `style_learn` | 从附件学习文笔 | deny | ask | deny | contentWrite | C |
+| `research_dossier_build` | 建立创作研究档案 | allow | allow | deny | network | — |
+| `first_three_prototype_build` | 建立前三章试制 | allow | allow | deny | — | — |
+| `subagent_run` | 调用子 Agent | ask | ask | ask | — | — |
+| `subagent_delegate` | 委派新子 Agent | ask | ask | ask | — | — |
+| `ask_user` | 向作者提问 | allow | allow | allow | — | R |
+| `task_respond` | 答复问题 | allow | allow | allow | — | R |
+| `task_scope_bind` | 记录正文计划 | deny | allow | deny | — | — |
+
+## 执行条件 / Execution conditions
+
+- [持久执行器](../api/lib/agent/runtime-tool-step.ts) 有 133 项注册工具适配器，另有按任务提供的 `execution_context_read`。`task_respond` 由[原循环](../api/lib/agent/loop.ts)在允许直接答复的协议中单独处理。已开始的正文工作仍按保存和复核证据交付。
+- 目标任务才可读取 `goal_read`。`goal_report` 仅保留旧调用回放兼容。可用的子任务受父任务、角色及授权限制。`task_scope_bind`、`chapter_review_batch` 分别依赖写作与复查协议。`plan_exit` 仅在计划模式可见。
+- `novel_create` 需要本人的空占位作品。正式作品禁止重复创建。附件导入受功能开关和已绑定原件约束，附件学习需要本人明确选材、授权及审批。提取章节统计画像不会自动启用文笔。安装写作技能需确认，已冻结的任务继续使用其原技能版本。
+- 复查报告绑定当时的正文。改稿后应核对新版本，批量初检不能代替对修改结果的复核。付费结果未知时须先核对原请求。
+
+The durable runtime has adapters for 133 registry entries plus the task-specific `execution_context_read`. The legacy loop handles `task_respond` separately. Goal tools require goal ownership and `goal_report` is retained only for replay. Role, parent authority and task protocols restrict child tasks, writing and review. `plan_exit` is plan-only.
+
+New books require an empty placeholder owned by the author. Imports need enabled features and bound files. Learning from attachments and extracting private style samples require consent. A statistical profile alone does not activate learned rules. Newly installed skills take effect on a subsequent task. Reviews refer to the observed revision. Re-read changes and reconcile uncertain paid requests before proceeding.
+
+## 验证范围 / Verification scope
+
+| 模式 / Mode | 注册表允许或需确认 / Eligible | 其中默认需询问 / Declared ask |
+| --- | ---: | ---: |
+| 计划 / Plan | 100 | 9 |
+| 创作 / Build | 133 | 15 |
+| 复查 / Review | 85 | 9 |
+
+每列均按注册表声明计数。分派前的目录只能说明候选能力。普通主任务不带目标任务的读取权限。原件、功能开关、会话沙盒、作者个性化设置、写作范围和任务当前状态还会改变实际可用性。提交后核对执行器生成的工具清单与权限。作者在运行中撤销权限后，后续调用必须重新核对。
+
+The counts come from the registry. A catalog query describes potential tools. The executor checks current ownership, rollouts, author selections, sandbox, preferences, writing scope and task state. Revoking access during a run applies to subsequent calls.
+
+[注册表回归测试](../tests/unit/ink-assistant-tool-registry.test.ts)逐行比对名称、权限、会话策略、标志及适配器，并检查角色和会话限制。表中条目表示可核对的工具契约。真实模型、数据库执行和发布各需独立的验收记录。
+
+The registry tests compare each row against the live contract and check role, session and adapter coverage. Live-model acceptance, database execution and release status each require separate evidence.
+
+### 隔离场景 / Isolated scenarios
+
+- [三种模式与执行路径](../tests/integration/ink-assistant-writing-authority.test.ts)从作者原话进入小墨服务、实际排队和写作执行器。在持久化任务上逐项比对原生权限、参数定义名称和撤权后的可用性。计划、复查分别验证默认旧路径和仅测试作者开放的持久化路径。旧路径只验证实际准入、原执行器分派参数和模拟中断后的事件要求。持久化路径使用原暂停记录和任务根标识。测试不会恢复真实作者的旧任务。
+- [原始附件和授权](../tests/integration/ink-assistant-writing-attachments.test.ts)核对归属、实际大小和内容摘要。文件按原生读取路径返回，图片校验交给隔离视觉传输层的完整字节。文笔学习先等待单独批准，再检查队列。导入仅核对任务绑定的实际原件及拒绝无关文件，未提交导入或覆盖章节。
+
+- [从零建书到正文回读](../tests/integration/ink-assistant-writing.test.ts)让同一请求并发进入两次，核对唯一的私有作品、卷、会话与队列记录。通过真实工具保存作品信息、安装技能，再由后续任务加载该版本，保存大纲与细纲、调整卷名、建章、写入、追加、局部修订并核对章节版本。
+- [复查与写入保护](../tests/integration/ink-assistant-writing-review.test.ts)执行单章连续性检查、批量复查和质量分析，改稿后核对报告对应的新版本。另测作者并发修改、工具重放与撤销会话写权限。
+- [私人文笔与作品技能](../tests/integration/ink-assistant-writing-library.test.ts)分别拒绝和批准提取样章，独立发起文笔学习，核对文笔摘要和检索记录。创建私有技能后，检查正反例、发布审批、启用与后续复查实际加载的指令。
+- [工作台确认卡](../tests/integration/ink-assistant-craft.test.ts)从小墨服务和 PostgreSQL 对话记录进入，检查只读清单、目标版本、授权过期及重复点击。保存样章和发送给模型学习各需确认。学习使用作品当前指定的风格学习模型。跨作品启用只引用同一作者已有的可用规则，保留来源作品和样章。
+
+这些场景使用[隔离夹具](../tests/support/ink-assistant-writing.ts)创建专用测试账号和虚构稿件。写作测试注入模型提出的工具调用，复查和学习采用合成供应商响应。工具、审批、版本、持久化和回读走项目代码。测试不会向外部模型发送请求。每个 PostgreSQL 分片按 CI 配置串行执行测试文件，需并发的操作在同一用例中发起。
+
+The PostgreSQL scenarios cover first-book admission, revision checks, private styles, custom skills, original uploads and the assistant's confirmation cards. The mode tests compare actual grants on durable tasks. For the legacy path they check admission, dispatch arguments and the event required to identify a simulated interruption. The import test checks the original source binding without committing an import. Synthetic authors, manuscripts, model proposals and provider responses exercise real tools, permissions and persistence. Files run serially within a CI database. Concurrency tests issue competing requests inside one scenario.
+
+### 原生工具执行证据 / Native tool execution evidence
+
+下表按独立工具名列出上述隔离场景实际进入的工具。其他条目的证据以注册表、原生适配器和执行权限核对为限。付费模型、对外发布和设备实测单独记录。
+
+| 场景 / Scenario | 实际进入的工具 / Tools exercised |
+| --- | --- |
+| 作品、卷与章节 / Book structure | `novel_create` `volume_list` `volume_create` `volume_update` `structure_outline` `chapter_create` |
+| 大纲与正文 / Plans and prose | `plan_save` `plan_read` `plan_exit` `chapter_write` `chapter_append` `chapter_edit_range` `chapter_read` |
+| 复查与质量 / Review | `continuity_validate` `chapter_review_batch` `quality_analyze` `quality_report_get` |
+| 文笔与检索 / Style and retrieval | `craft_search` `retrieval_trace_read` `style_profile_extract` `style_profile_get` `style_learn` |
+| 写作技能 / Skills | `skill_catalog` `skill_load` `skill_create_draft` `skill_test` `skill_install_writing` `skill_publish` `skill_enable` |
+| 附件 / Attachments | `read_file` `view_image` |
+
+The table distinguishes tools exercised in these scenarios from the broader registry, adapters and grant checks. Live provider calls, public publishing and device acceptance require separate evidence.

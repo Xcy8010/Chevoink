@@ -4,6 +4,7 @@ import { startAgentLoopRunSchema, type StartAgentLoopRunRequest } from '../../..
 import type { AgentQueueAction, AgentQueueSnapshot, EnqueueAgentResult } from '../../../shared/contracts/agent-queue.js'
 import { isPlainRunContinuation, liveInputRequest } from '../../../shared/contracts/agent-queue.js'
 import { wakeAgentWait } from './runtime-wait.js'
+import { studioCommitted } from './studio-events.js'
 import { DataAccessError, prisma } from '../prisma.js'
 import { lockNovelActiveScope } from '../data/novel-write-lock.js'
 import { assertManagedAttachmentsAccess } from '../agent-attachment-storage.js'
@@ -88,12 +89,14 @@ async function liveTarget(tx: Prisma.TransactionClient, userId: string, input: S
   return run.id
 }
 
-async function addLiveMessage(tx: Prisma.TransactionClient, userId: string, id: string, input: StartAgentLoopRunRequest, targetRunId: string, revision?: number) {
+async function addLiveMessage(tx: Prisma.TransactionClient, userId: string, id: string, input: StartAgentLoopRunRequest, targetRunId: string,
+  revision?: number, inkSender?: string) {
   if (input.chapterId && !await tx.chapter.findFirst({ where: { id: input.chapterId, novelId: input.novelId }, select: { id: true } })) {
     throw new DataAccessError(400, 'VALIDATION_ERROR', '这段选文对应的章节不在当前作品中。')
   }
   const messageId = liveRunMessageId(id, input.clientRequestId)
-  const payload: Prisma.InputJsonValue = JSON.parse(JSON.stringify({ ...liveInputRequest(input), targetRunId }))
+  const payload: Prisma.InputJsonValue = JSON.parse(JSON.stringify({ ...liveInputRequest(input), targetRunId,
+    ...(inkSender && { inkOrigin: { version: 1, name: inkSender, supplement: true } }) }))
   if (revision === undefined) {
     await tx.agentQueuedRequest.create({ data: { id, userId, sessionId: input.sessionId, payload, status: 'in_run' } })
   } else {
@@ -112,6 +115,14 @@ async function addLiveMessage(tx: Prisma.TransactionClient, userId: string, id: 
       { userId, runId: targetRunId, taskRootId: run.taskRootId }, input.taskApprovalTools, 'composer', messageId)
   }
   return { id, targetRunId, messageId, messageCreatedAt: message.createdAt.toISOString() }
+}
+
+/** The caller has locked this exact running author task and verified the
+ * original author turn. Rebuild the plain message so no grant, model, selection or
+ * attachment can cross over from a draft or become a new run. */
+export function addInkSupplement(tx: Prisma.TransactionClient, userId: string, id: string, targetRunId: string, sender: string,
+  { novelId, sessionId, prompt }: Pick<StartAgentLoopRunRequest, 'novelId' | 'sessionId' | 'prompt'>) {
+  return addLiveMessage(tx, userId, id, { novelId, sessionId, prompt, mode: 'build', clientRequestId: id }, targetRunId, undefined, sender)
 }
 
 /** Admission and the resumed owner's queued author input commit together. */
@@ -146,6 +157,7 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
     const session = await ownedSession(userId, input.sessionId)
     if (session.novelId !== input.novelId) throw new DataAccessError(400, 'VALIDATION_ERROR', '会话与作品不匹配。')
     await assertManagedAttachmentsAccess(input.attachments, userId)
+    let inserted = false
     const receipt: EnqueueAgentResult = await prisma.$transaction(async tx => {
       // Same order as run admission; the pending row and import's busy check
       // cannot pass each other, including when the manuscript is empty.
@@ -167,6 +179,7 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
         }
         return { id: prior.id }
       }
+      inserted = true
       const request = { ...input, mode: 'build' as const }
       const consent = humanOrigin === 'http' ? await bindCurrentTaskGoalConsent(tx, userId, request) : null
       const configurationConsent = humanOrigin === 'http' && !consent ? await bindConfigurationConsent(tx, userId, request) : null
@@ -201,6 +214,7 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
           : consent ? { status: alreadyEnabled ? 'consented' : 'held', error: alreadyEnabled ? null : '已关联当前任务；等待当前工具轮结束后启用目标模式。' } : {}) } })
       return { id }
     })
+    if (inserted) studioCommitted(userId, { novelId: session.novelId, sessionId: session.id }, 'queue:' + id)
     if (receipt.targetRunId) wakeAgentWait(receipt.targetRunId)
     // Wake only the authenticated in-process legacy run, after the live
     // message commits. Durable runs consume the transaction's grant instead.
@@ -215,7 +229,8 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
 
 export async function actOnQueuedRequest(userId: string, sessionId: string, id: string, action: AgentQueueAction, revision: number, prompt?: string) {
   return withUserRunLock(userId, async () => {
-    await ownedSession(userId, sessionId)
+    const source = await ownedSession(userId, sessionId)
+    const changed = () => studioCommitted(userId, { novelId: source.novelId, sessionId }, 'queue:' + id + ':' + revision)
     const item = await prisma.agentQueuedRequest.findFirst({ where: { id, userId, sessionId, status: { in: editable }, revision } })
     if (!item) throw conflict()
     if ((goalConsentSchema.safeParse((item.payload as Record<string, unknown>).goalConsent).success
@@ -224,7 +239,10 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
     }
     const input = startAgentLoopRunSchema.parse(item.payload)
     const admission = readHumanAdmission(item.payload)
-    if (action === 'steer' && await (await import('./goal-service.js')).steerGoalQueuedRequest(userId, sessionId, id, revision)) return {}
+    if (action === 'steer' && await (await import('./goal-service.js')).steerGoalQueuedRequest(userId, sessionId, id, revision)) {
+      changed()
+      return {}
+    }
     if (action === 'new' || action === 'fork') {
       // Move the durable request in the SAME transaction as creating the window.
       // Failed network replies therefore cannot create duplicate windows/prompts.
@@ -235,6 +253,7 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
       }
       if (action === 'fork') {
         const result = await forkAgentSessionData(userId, sessionId, { onCreated: transfer })
+        changed()
         return { session: result.session }
       }
       const session = await prisma.$transaction(async tx => {
@@ -242,6 +261,8 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
         await transfer(tx, created.id)
         return created
       })
+      changed()
+      studioCommitted(userId, { novelId: session.novelId, sessionId: session.id })
       return { session: toAgentSession(session) }
     }
     const data: Prisma.AgentQueuedRequestUpdateManyMutationInput = { revision: { increment: 1 } }
@@ -262,7 +283,10 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
         const target = input.selection ? null : await liveTarget(tx, userId, input)
         return target ? addLiveMessage(tx, userId, id, { ...input, taskApprovalTools: undefined }, target, revision) : null
       })
-      if (delivered) return {}
+      if (delivered) {
+        changed()
+        return {}
+      }
       data.priority = 1
       data.status = 'pending'
       data.error = null
@@ -270,6 +294,7 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
     }
     const updated = await prisma.agentQueuedRequest.updateMany({ where: { id, userId, sessionId, revision, status: { in: editable } }, data })
     if (updated.count !== 1) throw conflict()
+    changed()
     return {}
   })
 }

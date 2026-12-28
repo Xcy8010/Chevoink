@@ -1,8 +1,11 @@
 import { useEffect } from 'react'
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import type { CreditAccountSummary } from '../../shared/contracts'
+import { DEVICE_SELECTION_KEY, selectedDevice } from '@/lib/auth-token'
+import { useShellStore } from '@/store/useShellStore'
 import { buildApiUrl } from './api-base'
 import { backgroundLogin, noticePreference, preferenceChanged } from '../features/ink-assistant/notice-preference'
+import { listenInkStudio } from '../features/ink-assistant/ink-studio-sync'
 
 const announcementKeys = [['site-content', 'announcement-inbox'], ['site-content', 'public']] as const
 const creditKeys = [['credits', 'summary'], ['credits', 'usage'], ['credits', 'activity']] as const
@@ -34,66 +37,105 @@ export function refreshConfigurationQueries(client: QueryClient, topic: Configur
 }
 
 export function useLiveConfiguration(client: QueryClient, authStatus: string, viewerId: string | null) {
+  const device = useShellStore(state => state.deviceSessionId)
   useEffect(() => {
     if (authStatus !== 'guest' && authStatus !== 'authenticated') return
+    const owner = authStatus === 'authenticated' ? viewerId : null
+    const studio = owner ? listenInkStudio(client, owner) : null
     let source: EventSource | undefined
     let retryNeeded = false
-    let background = false
+    let retryTimer: number | undefined
+    let delay = 5_000
+    let background: string | undefined
 
     function refresh(topic: ConfigurationTopic) {
       if (document.visibilityState !== 'hidden') void refreshConfigurationQueries(client, topic)
     }
 
-    function onBillingChange(event: StorageEvent) {
-      if (viewerId && event.key === noticePreference(viewerId)) updateConnection()
+    function onStorage(event: StorageEvent) {
+      if (device && event.key === DEVICE_SELECTION_KEY && selectedDevice() !== device) return stop()
+      if (owner && event.key === noticePreference(owner)) updateConnection()
       if (event.key === BILLING_CHANGE_STORAGE_KEY) void refreshConfigurationQueries(client, 'membership')
+    }
+
+    function disconnect() {
+      window.clearTimeout(retryTimer)
+      retryTimer = undefined
+      const previous = source
+      source = undefined
+      previous?.close()
+      retryNeeded = true
+    }
+
+    function retry() {
+      window.clearTimeout(retryTimer)
+      retryTimer = undefined
+      updateConnection()
     }
 
     function updateConnection() {
       if (typeof EventSource === 'undefined') return
       const hidden = document.visibilityState === 'hidden'
-      if (source && background !== hidden) {
-        source.close()
-        source = undefined
-        retryNeeded = true
+      const binding = hidden && owner ? backgroundLogin(owner) : undefined
+      if (hidden && !binding) return disconnect()
+      if (background !== binding && (source || retryTimer !== undefined)) disconnect()
+      if (source || retryTimer !== undefined) return
+      if (navigator.onLine === false) return disconnect()
+
+      background = binding
+      const suffix = background ? '?inkBackground=1' : ''
+      const connection = new EventSource(buildApiUrl('/api/site-content/updates' + suffix), { withCredentials: true })
+      source = connection
+      function listen(name: string, handle: (event: Event) => void) {
+        connection.addEventListener(name, event => {
+          if (source === connection) handle(event)
+        })
       }
-      if (hidden && !(viewerId && backgroundLogin(viewerId))) {
+      const wakeInk = () => window.dispatchEvent(new Event('chevoink:ink-updated'))
+      listen('announcements', () => refresh('announcements'))
+      listen('models', () => refresh('models'))
+      if (studio) {
+        listen('credit-reset', () => refresh('credits'))
+        listen('membership', () => refresh('membership'))
+        listen('ink', wakeInk)
+        listen('ink-studio', event => studio.receive((event as MessageEvent).data))
+      }
+      connection.onopen = () => {
+        if (source !== connection) return
+        delay = 5_000
+        if (!retryNeeded) return
+        retryNeeded = false
+        refresh('all')
+        studio?.recover()
+        if (studio) wakeInk()
+      }
+      connection.onerror = () => {
+        if (source !== connection) return
         retryNeeded = true
-        source?.close()
-        source = undefined
-      } else if (!source) {
-        background = hidden
-        const suffix = background ? '?inkBackground=1' : ''
-        source = new EventSource(buildApiUrl('/api/site-content/updates' + suffix), { withCredentials: true })
-        source.addEventListener('announcements', () => refresh('announcements'))
-        source.addEventListener('models', () => refresh('models'))
-        if (viewerId) {
-          source.addEventListener('credit-reset', () => refresh('credits'))
-          source.addEventListener('membership', () => refresh('membership'))
-          source.addEventListener('ink', () => window.dispatchEvent(new Event('chevoink:ink-updated')))
-        }
-        source.onopen = () => {
-          if (retryNeeded) {
-            refresh('all')
-            if (viewerId) window.dispatchEvent(new Event('chevoink:ink-updated'))
-          }
-          retryNeeded = true
-        }
-        source.onerror = () => { retryNeeded = true }
+        // CONNECTING already retries natively. A rejected HTTP response can
+        // leave the stream permanently CLOSED, even on a healthy network.
+        if (connection.readyState !== EventSource.CLOSED) return
+        disconnect()
+        retryTimer = window.setTimeout(retry, delay)
+        delay = Math.min(delay * 2, 60_000)
       }
     }
 
     updateConnection()
-    if (viewerId) window.addEventListener('storage', onBillingChange)
+    if (owner) window.addEventListener('storage', onStorage)
+    window.addEventListener('online', retry)
     window.addEventListener(preferenceChanged, updateConnection)
     document.addEventListener('visibilitychange', updateConnection)
-    return () => {
-      source?.close()
-      window.removeEventListener('storage', onBillingChange)
+    function stop() {
+      studio?.stop()
+      disconnect()
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('online', retry)
       window.removeEventListener(preferenceChanged, updateConnection)
       document.removeEventListener('visibilitychange', updateConnection)
     }
-  }, [authStatus, client, viewerId])
+    return stop
+  }, [authStatus, client, viewerId, device])
 }
 
 /** One timer for all visible credit views, scheduled from the server's reset window. */
