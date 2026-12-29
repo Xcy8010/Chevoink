@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import { Relations } from '@/features/studio/Handheld'
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -113,7 +114,7 @@ export default function MemoryGraph({ novelId, active = false, className }: { no
     layoutsByGraph.set(query, layoutCache)
   }
 
-  if(typeof window!=='undefined'&&window.innerWidth<768)return <Relations graph={graph}>
+  if(typeof window!=='undefined'&&isStudioPocketViewport())return <Relations graph={graph}>
      <div className="ink-graph-content">
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3">
       <Network className="h-4 w-4 text-[var(--text-secondary)]" />

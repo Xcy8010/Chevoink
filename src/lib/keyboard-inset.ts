@@ -21,6 +21,8 @@
  * 的「焦点在输入框时不进入全屏」，避免输入过程中被 pointerup 监听拉回全屏）。
  */
 
+import { setupStudioCenterIme } from './studio-center-ime'
+
 const KEYBOARD_OPEN_CLASS = 'keyboard-open'
 /** 小于该值视为地址栏收放等噪声，不算键盘（与 useKeyboardInset 保持一致） */
 const MIN_KEYBOARD_INSET = 80
@@ -50,9 +52,11 @@ export function setupKeyboardInsetWatcher() {
   let vkInset = 0
   let focusOpen = false
   const applyInset = () => {
-    const inset = Math.max(viewportInset, vkInset)
-    root.style.setProperty('--keyboard-inset', `${inset}px`)
-    root.classList.toggle(KEYBOARD_OPEN_CLASS, inset > 0 || focusOpen)
+    const localOverlay = centerIme?.active() === true
+    const inset = localOverlay ? 0 : Math.max(viewportInset, vkInset)
+    const value = `${inset}px`
+    if (root.style.getPropertyValue('--keyboard-inset') !== value) root.style.setProperty('--keyboard-inset', value)
+    root.classList.toggle(KEYBOARD_OPEN_CLASS, localOverlay ? centerIme!.keyboardVisible() : inset > 0 || focusOpen)
   }
 
   // 仅触摸设备需要聚焦信号与滚动兜底，桌面端聚焦不应引起视图变化
@@ -93,6 +97,8 @@ export function setupKeyboardInsetWatcher() {
   const revealEditableNow = () => {
     const target = revealTarget
     if (!target) return
+    // Native center overlay owns geometry; never compensate by scrolling the page or sidebars.
+    if (centerIme?.active()) return
     if (Date.now() > revealDeadline || document.activeElement !== target) {
       revealTarget = null
       return
@@ -184,6 +190,7 @@ export function setupKeyboardInsetWatcher() {
   let baselineHeight = window.innerHeight
   let sawKeyboardShrink = false
   const syncFocusOpenByLayout = () => {
+    if (centerIme?.active()) return
     const height = window.innerHeight
     if (!focusOpen) {
       // 保留焦点下键盘二次弹起：原生收起按钮关掉键盘后焦点仍留在输入框，
@@ -224,12 +231,18 @@ export function setupKeyboardInsetWatcher() {
     }
   }
 
+  // No guessed inset or global reveal fallback while the native bridge confirms ownership.
+  const centerIme = setupStudioCenterIme(() => {
+    applyInset()
+    if (!centerIme?.active()) runPendingReveal()
+  })
+
   const viewport = window.visualViewport
   if (viewport) {
     const update = () => {
       const raw = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
       viewportInset = raw < MIN_KEYBOARD_INSET ? 0 : Math.round(raw)
-      rememberKeyboardHeight(viewportInset)
+      if (!centerIme?.active()) rememberKeyboardHeight(viewportInset)
       syncFocusOpenByLayout()
       applyInset()
       runPendingReveal()

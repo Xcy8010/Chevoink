@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import { useFilterLane } from '@/features/studio/use-filter-lane'
 import { ShelfGrid, MemorySearch } from '@/features/studio/Handheld'
 import { useStudioPresence, studioInert } from '@/features/studio/components/use-studio-presence'
@@ -285,7 +286,7 @@ function MemoryCatalog({ pocket = false, phase, novelId, sets, location, trigger
   useEffect(() => {
     if (!shouldMoveFocus.current) return
     shouldMoveFocus.current = false
-    if (window.matchMedia?.('(max-width: 767px)').matches) {
+    if (isStudioPocketViewport()) {
       (reading ? readerHeading : listHeading).current?.focus({ preventScroll: true })
     }
   }, [reading])
@@ -300,7 +301,7 @@ function MemoryCatalog({ pocket = false, phase, novelId, sets, location, trigger
   const selectedIndex = page.items.findIndex(item => item.id === selected?.id)
   const canLoadMore = page.items.length < page.total
   useEffect(() => {
-    if (selectedIndex >= 0 && !window.matchMedia?.('(max-width: 767px)').matches) {
+    if (selectedIndex >= 0 && !isStudioPocketViewport()) {
       indexScroll.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'nearest' })
     }
   }, [selectedIndex])
@@ -372,7 +373,7 @@ function MemoryCatalog({ pocket = false, phase, novelId, sets, location, trigger
         event.preventDefault()
         event.stopPropagation()
         if (editing || deleting) return
-        if (reading && window.matchMedia?.('(max-width: 767px)').matches) back()
+        if (reading && isStudioPocketViewport()) back()
         else onClose()
       }}
       onKeyDown={event => {

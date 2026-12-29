@@ -2,6 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import type { AgentUIMessage } from '../../../../../shared/contracts/index.js'
 import { useKeyboardPushScroll } from '@/hooks/useKeyboardPushScroll'
 
+function tabletCenterOwnsResize(node: HTMLElement) {
+  return document.documentElement.dataset.nativeTabletImeOverlay === 'true'
+    && Boolean(node.closest('.work-agent-frame [data-agent-body][data-desktop]'))
+}
 /** Owns only viewport following/navigation; history and request ownership stay outside. */
 export function useMessageScroll({
   messages, pendingApproval, pendingQuestion, conversationLoading, collapsed, scopeKey, revealingText,
@@ -237,7 +241,7 @@ export function useMessageScroll({
   }, [])
 
   // 键盘弹起 / 底部导航隐藏使消息容器变矮时，像微信/QQ 一样把对话顶上去
-  useKeyboardPushScroll(scrollRef)
+  useKeyboardPushScroll(scrollRef, true, tabletCenterOwnsResize)
 
   return { scrollRef, scrollContentRef, returnFrameRef, pinnedToBottomRef, lastScrollTopRef, handleMessagesScroll, captureRemoteViewport }
 }

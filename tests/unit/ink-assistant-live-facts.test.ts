@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
 import type { RecordEntry } from '../../api/lib/ink-assistant/store.js'
 import { ProviderRefusal } from '../../api/lib/ink-assistant/model.js'
-import { command, fixture, iso, receipt } from './ink-assistant.fixture.js'
+import { address, command, fixture, iso, receipt } from './ink-assistant.fixture.js'
 import { directReview } from './ink-assistant-direct.fixture.js'
 import { askSubject, due } from './ink-assistant-device.fixture.js'
 import { discover, nativeCall } from './ink-assistant-native.fixture.js'
@@ -118,3 +118,48 @@ it.each(['current', 'notification', 'late', 'expired during lookup', 'different 
     if (mode === 'expired during lookup') expect(facts(f, -1).待补提醒).toBeUndefined()
     expect(f.store.read().account.agreements).toHaveLength(0)
   })
+
+it('keeps an accepted writing task visible through cosmetic settings changes until its real terminal status', async () => {
+  const f = fixture()
+  await f.adopt()
+  const msg = command({ kind: 'delegate', ...address, text: '核对章节' })
+  await f.service.execute('a', msg)
+  const row = f.store.read().entries.get(msg.id)!
+  expect(row.turn.reply.component).toMatchObject({ kind: 'task', status: 'queued' })
+  await f.say('任务怎么样了？', row.scope)
+  expect(facts(f, -1).未决请求.记录).toEqual(expect.arrayContaining([
+    expect.objectContaining({ 状态: 'queued', 类型: '创作任务' })
+  ]))
+  f.state.now += 100
+  f.state.status = 'running'
+  await f.boot().status('a', msg.id)
+  await f.act({ kind: 'profile', name: '小墨', look: 'fish', version: f.store.read().account.version })
+  expect(f.store.read().account.version).toBeGreaterThan(row.version)
+  await f.say('任务还在执行吗？', row.scope)
+  expect(facts(f, -1).未决请求.记录).toEqual(expect.arrayContaining([
+    expect.objectContaining({ 状态: 'running', 类型: '创作任务' })
+  ]))
+  f.state.status = 'done'
+  await f.boot().status('a', msg.id)
+  await f.say('现在还有什么未决任务？', row.scope)
+  expect(facts(f, -1).未决请求).toBeUndefined()
+  expect(f.studio.send).toHaveBeenCalledOnce()
+})
+
+it('bounds ambient task receipts and does not expose forbidden work', async () => {
+  const f = fixture()
+  await f.adopt()
+  const base = record('done', -100)
+  await f.store.locked('a', async tx => {
+    for (let i = 0; i < 6; i++) await tx.save({
+      ...record('done', -100 + i), turn: { ...base.turn, id: randomUUID(), at: iso(-100 + i),
+        reply: { text: '', component: { kind: 'task', target: { ...address, title: '任务', novelTitle: '作品' },
+          by: '小墨', status: 'running' } } }
+    })
+  })
+  await f.say('还有几个任务？')
+  expect(facts(f, -1).未决请求.记录).toHaveLength(4)
+  f.state.allowed = false
+  await f.say('现在还有任务吗？')
+  expect(facts(f, -1).未决请求).toBeUndefined()
+})

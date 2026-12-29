@@ -36,7 +36,7 @@ export type Hold = {
   gateway?: { id: string; checks: number; next?: number }
 }
 export type ReceiptSlot = {
-  proof?: { continuing?: boolean; request: string; receipt: string; usage: Metering; receivedAt: number; refundedQuota?: number }
+  proof?: { continuing?: boolean; completedEmpty?: true; request: string; receipt: string; usage: Metering; receivedAt: number; refundedQuota?: number }
 }
 export type Budget = {
   paid: Debit[]; trialUsed: number; proactive: Debit[]; hold?: Hold

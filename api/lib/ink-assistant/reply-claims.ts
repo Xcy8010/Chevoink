@@ -49,7 +49,7 @@ export function assignment(raw: string, name?: string, address?: string, before?
   if (stated) return matches(stated[1], address) ? theirs : false
   const statedName = display.exec(clause)
   if (statedName) return (!statedName[1] || statedName[1].trim() === before) && matches(statedName[2], name) ? mine : false
-  const self = /^我(?:现在|以后|今后|从此|就|改|也|将)*(?:叫做?|名为)(.+)$/u.exec(clause)
+  const self = /^我(?:现在|以后|今后|从此|就|改|也|将)*(?:叫做?|名为|就是)(.+)$/u.exec(clause)
   if (self) return matches(self[1], name) ? mine : false
   return invitation(clause, name)
 }

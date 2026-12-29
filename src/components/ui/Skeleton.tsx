@@ -2,6 +2,7 @@ import { ChevronDown, ChevronLeft, MessageSquareMore } from 'lucide-react'
 import { useState, type CSSProperties } from 'react'
 
 import { cn } from '@/lib/utils'
+import { useDesktopStudioLayout } from '@/features/studio/components/use-workspace-layout'
 import { useNativeSystemSurface } from '@/lib/useNativeSystemSurface'
 import { readInitialEditorColumns } from '@/features/studio/panel-widths'
 import { readWorkspaceSidebarOpen, readWorkspaceSidebarWidth } from '@/features/studio/workspace-sidebar-size'
@@ -333,6 +334,7 @@ export function StudioTaskStatusSkeleton() {
 const studioSkeletonInspectorTabs = ['work', 'context', 'changes', 'memory', 'skills'] as const
 
 export function StudioSkeleton() {
+  const desktop = useDesktopStudioLayout()
   const mobileSystemSurfaceRef = useNativeSystemSurface<HTMLDivElement>()
   const perspective = resolveStudioPerspective()
   const welcome = typeof window !== 'undefined' && !new URLSearchParams(window.location.search).has('session') && (
@@ -347,7 +349,7 @@ export function StudioSkeleton() {
       aria-label="创作区加载中"
     >
       {/* 手机端：顶部双视图导航、实际任务控件与底部输入区。 */}
-      <div className="flex min-h-0 flex-1 flex-col lg:hidden" data-studio-skeleton="mobile">
+      <div className={cn("min-h-0 flex-1 flex-col", desktop ? "hidden" : "flex")} data-studio-skeleton="mobile">
         <div ref={mobileSystemSurfaceRef} className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--app-bg)] pl-[max(8px,var(--safe-left,0px))] pr-[max(8px,var(--safe-right,0px))] pt-[var(--safe-top,0px)]" data-studio-region="mobile-header">
           <div className="grid h-14 grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2">
             <div data-studio-nav-key="menu" className="grid size-11 place-items-center"><Skeleton className="size-5" /></div>
@@ -387,7 +389,7 @@ export function StudioSkeleton() {
       </div>
 
       {/* 桌面端：作品与任务融合侧栏固定在左侧，命令栏保留唯一折叠入口。 */}
-      <div className="hidden min-h-0 flex-1 flex-col lg:flex" data-studio-skeleton="desktop">
+      <div className={cn("min-h-0 flex-1 flex-col", desktop ? "flex" : "hidden")} data-studio-skeleton="desktop">
         <div className="studio-skeleton-command flex h-9 shrink-0 items-center gap-[5px] px-2" data-studio-region="desktop-command-bar">
           <div className="flex gap-0.5" data-studio-history>{[0, 1].map(index => <div key={index} className="grid w-8 place-items-center"><Skeleton className="size-4 rounded" /></div>)}</div>
           <div className="h-4 w-px bg-[var(--border-subtle)]" />

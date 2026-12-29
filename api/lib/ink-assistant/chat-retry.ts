@@ -1,3 +1,4 @@
+import { customInstructionsStamp } from './custom-instructions.js'
 import { concurrentChat, contextFacts, recentActivity, recentDiscussion, type DiscussionBinding } from './context-facts.js'
 import type { Plan, Policy } from './allowance.js'
 import { continueTools, knownDiscovery, nativeTools } from './tool-loop.js'
@@ -11,7 +12,7 @@ import { legacyGuideFacts } from './guide.js'
 import { contextFor, readableSource } from './history.js'
 import { replayableSearch, bindLibrary, continueLookup, lookupTools } from './lookup-tools.js'
 import { relevantNotes } from './memory-notebook.js'
-import { compactDirectory, conversationContext, fit, type Draft, type ToolCall } from './model.js'
+import { conversationContext, fit, fitCompactChat, type Draft, type ToolCall } from './model.js'
 import { disclosureScope, localText, type Reading } from './reading.js'
 import type { Journal, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
@@ -104,7 +105,7 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
     const messages = conversationContext(account.profile, text, [], [], undefined, undefined, undefined, undefined,
       { 已完成设置变更: '本次公开账号资料修改已收到成功回执，当前仅补充该次回执的说明，无需再操作。' }, input.surface)
     const draft = fit(messages, tariff, available)
-    if (draft) return { draft }
+    if (draft) return { draft: { ...draft, clock: { requestedAt: input.factsAt ?? Date.parse(turn.at), zone: input.zone, surface: input.surface } } }
     return
   }
   const quoted = input.quote && await sourceFor(tx, studio, owner, input.quote)
@@ -119,7 +120,7 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
     if (item.pending && !concurrentChat(account, history[i])) return
   }
   const notes = input.notes.length
-    ? await relevantNotes(studio, owner, account.notes.filter(n => input.notes.includes(n.id)), text, scope) : []
+    ? await relevantNotes(studio, owner, account.notes.filter(n => input.notes.includes(n.id)), text, scope, 10, false, true, true) : []
   if (notes.length !== input.notes.length) return
 
   const source: RecordEntry = { ...entry, scope, library: undefined, historyQuery: undefined, tools: undefined, studioOffer: undefined,
@@ -178,9 +179,11 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
     chapterText = chapter.text
   }
   const messages = conversationContext(account.profile, text, notes, history, chapterText, quoted?.quote,
-    input.document, input.event, facts, input.surface)
+    input.document, input.event, facts, input.surface,
+    disclosureScope(text) === 'normal' && !entry.accountContext ? account.customInstructions ?? '' : undefined,
+    disclosureScope(text) === 'normal' && !entry.accountContext ? customInstructionsStamp(account) : undefined)
   const tools = !text ? undefined : input.native ? nativeTools(entry.contextRefs?.filter(r => r.kind === 'tool').map(r => r.id), input.privateOnly) : input.lookup ? lookupTools(addressedText(text, account.profile.name)) : undefined
-  let draft = fit(messages, tariff, available, image, tools) ?? (text && input.native && !input.privateOnly ? fit(messages, tariff, available, image, [compactDirectory]) : null)
+  let draft = fit(messages, tariff, available, image, tools) ?? (text && input.native && !input.privateOnly ? fitCompactChat(messages, tariff, available, image) : null)
   if (!draft) return
   if (input.native) {
     if (entry.tools && !input.steps?.length) return
@@ -205,5 +208,6 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
         source.readTools?.some(tool => !entry.readTools?.includes(tool))) return
   }
   if ((entry.inquiry || entry.privateBalance) && facts) draft.studioFigures = { ...facts }
+  draft.clock = { requestedAt: input.factsAt ?? Date.parse(turn.at), zone: input.zone, surface: input.surface }
   return { draft, previous: history.at(-1)?.turn.message?.slice(-200) }
 }

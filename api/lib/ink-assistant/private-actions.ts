@@ -31,6 +31,7 @@ async function consume(tx: Journal, source: RecordEntry) {
   delete source.studioOffer
   delete source.communitySendOffer
   delete source.confirmBookTitle
+  delete source.confirmBookGenre
   delete source.globalMemory
   delete source.authorModelOffer
   await tx.save(source)
@@ -141,7 +142,7 @@ export async function privateChoice(ctx: PrivateContext, action: Button): Promis
     if (!source.confirmBookTitle || component?.kind !== 'draftBook' || !studio.createBlankBook ||
         await tx.latestVisibleId() !== action.offerId || !Number.isFinite(created) || ctx.now < created ||
         ctx.now - created > 300_000) return blocked(entry, studio.createBlankBook ? 'conflict' : 'unavailable')
-    const answer = action.accept ? await openBlankBook(ctx, source.confirmBookTitle, true) : { text: '好，这本先不建。' }
+    const answer = action.accept ? await openBlankBook(ctx, source.confirmBookTitle, true, source.confirmBookGenre) : { text: '好，这本先不建。' }
     await consume(tx, source)
     if (entry.trace && !action.accept) entry.trace.choice = 'cancelled'
     return answer

@@ -1,6 +1,7 @@
+import { lazyPage } from '@/app/lazy-page'
 import { newTabTarget } from '@/lib/web-client'
 import { themeOptions } from '@/types/app'
-import { ChangeEvent, FormEvent, lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { ChangeEvent, FormEvent, Suspense, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -71,7 +72,7 @@ import UpdatePrompt from '@/features/site-content/UpdatePrompt'
 import { useStartupPrompt } from '@/features/site-content/startup-prompt'
 import EmailAccountSettings from './settings/EmailAccountSettings'
 
-const DeviceManagement = lazy(() => import('./settings/DeviceManagement'))
+const DeviceManagement = lazyPage(() => import('./settings/DeviceManagement'))
 
 /** 等待指定毫秒（检测更新动画至少展示 1.5 秒，哪怕请求提前返回） */
 function delay(ms: number): Promise<void> {

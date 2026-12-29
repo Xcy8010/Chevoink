@@ -12,24 +12,30 @@ import type { Agreement, RecordEntry } from './store.js'
 import { privateMemory, noLongTermMemory } from './decisions.js'
 import { containsCredential } from './disclosure.js'
 import { previous } from './personal-common.js'
-import { ianaZone, pendingClock, scheduledWall } from './schedule-clock.js'
+import { ianaZone, oneOffReminderInput, pendingClock, scheduledWall } from './schedule-clock.js'
 import { withoutWorkspace } from './reading.js'
 import type { InkTool, ToolContext } from './tool-contract.js'
 import type { ToolCall } from './model.js'
 
 // Policy is about the effect of an already selected tool, never about the
 // words in the chat. A native read and a preview cannot grant a later write.
-const direct = new Set(['device_settings_apply', 'device_settings_cancel', 'writing_preferences_update', 'account_settings_undo',
-  'reminder_question', 'reminder_time_question', 'reminder_create', 'reminder_reschedule', 'agreement_cancel',
-  'book_watch', 'book_attention_set', 'assistant_silence', 'ink_pending_cancel', 'novel_blank_create', 'image_stop',
-  'community_mark_read', 'community_send_cancel', 'writing_memory_save', 'writing_memory_toggle', 'studio_task_manage'])
+// Only actions still requiring independent semantic review belong here.
+// Ordinary owner-bound subscriptions and cancellation of unsubmitted work
+// already check real object identity, scope, state, and version in their tools.
+const direct = new Set(['device_settings_apply', 'writing_preferences_update', 'account_settings_undo',
+  'reminder_question', 'reminder_time_question', 'reminder_create', 'assistant_silence', 'novel_blank_create',
+  'community_mark_read', 'writing_memory_save', 'writing_memory_toggle'])
 
 export function changesData(name: string, input: unknown) {
   if (!direct.has(name) || !input || typeof input !== 'object') return false
+  // The model may directly create a bounded private one-off reminder or draft.
+  // Existing compound, history-bound and recurring actions retain legacy grants.
+  if (name === 'reminder_create' && oneOffReminderInput(input)) return false
+  if (name === 'novel_blank_create' && ('titleSource' in input || 'genre' in input || !('title' in input))) return false
   if (name === 'device_settings_apply' && 'modes' in input && Array.isArray(input.modes)) {
     return input.modes.some(m => m.value !== undefined)
   }
-  if (name === 'studio_task_manage') return 'action' in input && input.action === 'watch'
+  if (name === 'assistant_silence' && 'apply' in input && input.apply === true && 'target' in input && input.target !== 'all') return false
   // Disabling Studio memory always presents a separate confirmation.
   if (name === 'writing_memory_toggle') return 'enabled' in input && input.enabled === true
   return true
@@ -90,7 +96,7 @@ const hints: Record<string, string> = {
 
 // Only the immediately preceding, still visible, same-scope list inquiry
 // may supply a short time reference. Never forward a listing or an answer.
-async function timeReference(ctx: ToolContext) {
+export async function timeReference(ctx: ToolContext) {
   const row = await previous(ctx)
   const text = row?.turn.message
   if (!row || !text || text.length > 120 || row.turn.reply.delivery || ctx.action.replyTo || ctx.action.attachments || ctx.action.image ||
@@ -140,7 +146,7 @@ function displayed(text: string, items: Agreement[]) {
   })
 }
 
-async function ordinalAllowed(ctx: ToolContext) {
+export async function ordinalAllowed(ctx: ToolContext) {
   const { tx, entry, action } = ctx
   const items = tx.account.agreements
   if (action.replyTo || action.contextRefs?.length || action.attachments || action.image || action.document ||

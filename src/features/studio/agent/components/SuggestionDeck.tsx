@@ -6,26 +6,112 @@ const descriptions:[RegExp,string,number][]=[
  [/大纲|计划/,'细化写作计划',7],[/题材/,'寻找创作灵感',1],[/零散/,'整理故事设定',0]
 ]
 const reduce=()=>matchMedia('(prefers-reduced-motion:reduce)').matches||document.documentElement.dataset.studioReducedMotion==='true'
-type Drag={id:number;x:number;y:number;t:number;dx:number;dy:number;velocity:number;last:number;cancel:boolean}
+type Drag={id:number;x:number;y:number;extent:number;dy:number;velocity:number;last:number;cancel:boolean}
+type Pose={y:number;scale:number;angle:number;opacity:number;text:number;shade:number;z:number}
+type CardNodes={element:HTMLElement;text:HTMLElement[];shade:HTMLElement}
+const clamp=(v:number)=>Math.max(0,Math.min(1,v))
+const mix=(a:number,b:number,p:number)=>a+(b-a)*p
+const rest=(rank:number):Pose=>({y:rank===0?0:rank===1?9:14,scale:rank===0?1:rank===1?.953:.896,angle:0,opacity:1,text:Number(rank===0),shade:rank===0?0:rank===1?.11:.22,z:3-rank})
+const transform=(p:Pose)=>'translate3d(0,'+p.y+'px,0) rotate('+p.angle+'deg) scale('+p.scale+')'
+const blend=(a:Pose,b:Pose,p:number,z=b.z):Pose=>({
+ y:mix(a.y,b.y,p),scale:mix(a.scale,b.scale,p),angle:mix(a.angle,b.angle,p),
+ opacity:mix(a.opacity,b.opacity,p),text:mix(a.text,b.text,p),shade:mix(a.shade,b.shade,p),z,
+})
 export function SuggestionDeck({items,onUse}:{items:string[],onUse:(s:string)=>void}){
  const [front,setFront]=useState(0)
  const drag=useRef<Drag|null>(null)
  const tapped=useRef(false),locked=useRef(false)
  const root=useRef<HTMLDivElement>(null)
  const live=useRef(true)
+ const nodes=useRef<CardNodes[]>([])
+ const painted=useRef<Pose[]>([])
+ const pending=useRef<Pose[]|null>(null)
+ const frame=useRef(0)
+ const animations=useRef<Animation[]>([])
  const count=items.length
  const card=(i:number)=>root.current?.querySelector<HTMLElement>('[data-index="'+i+'"]')
  const after=(k:number)=>(k+count)%count
- const reset=()=>{
+ function at(index:number){return items.map((_,i)=>rest(after(i-index)))}
+ function beginMotion(){
    if(!root.current)return
-   root.current.removeAttribute('data-drag')
-   root.current.style.removeProperty('--shift')
-   root.current.style.removeProperty('--twist')
-   root.current.style.removeProperty('--lift')
+   nodes.current=items.map((_,i)=>{
+     const element=card(i)!
+     return {element,text:[...element.querySelectorAll<HTMLElement>(':scope > i, :scope > span')].filter(e=>!e.classList.contains('ink-prompt-shade')),shade:element.querySelector<HTMLElement>('.ink-prompt-shade')!}
+   })
+   painted.current=at(front)
+   root.current.dataset.deckMotion='true'
  }
- useLayoutEffect(()=>{live.current=true;return()=>{live.current=false;locked.current=false;drag.current=null}},[])
- useLayoutEffect(()=>{reset();locked.current=false},[front])
- function flip(direction:number,keyboard=false){
+ function paint(poses:Pose[]){
+   nodes.current.forEach(({element,text,shade},i)=>{
+     const p=poses[i]
+     element.style.transform=transform(p)
+     element.style.opacity=String(p.opacity)
+     element.style.zIndex=String(p.z)
+     text.forEach(node=>{node.style.opacity=String(p.text)})
+     shade.style.opacity=String(p.shade)
+   })
+   painted.current=poses
+ }
+ function flush(){
+   if(frame.current){cancelAnimationFrame(frame.current);frame.current=0}
+   if(pending.current){paint(pending.current);pending.current=null}
+ }
+ function reset(){
+   if(frame.current)cancelAnimationFrame(frame.current)
+   frame.current=0;pending.current=null
+   const active=animations.current;animations.current=[]
+   active.forEach(a=>a.cancel())
+   nodes.current.forEach(({element,text,shade})=>{
+     element.style.removeProperty('transform');element.style.removeProperty('opacity');element.style.removeProperty('z-index')
+     text.forEach(node=>node.style.removeProperty('opacity'));shade.style.removeProperty('opacity')
+   })
+   nodes.current=[];painted.current=[]
+   root.current?.removeAttribute('data-drag')
+   root.current?.removeAttribute('data-deck-motion')
+   locked.current=false
+ }
+ useLayoutEffect(()=>{live.current=true;return()=>{live.current=false;drag.current=null;reset()}},[])
+ useLayoutEffect(()=>{reset()},[front])
+
+ // Capture the latest drag coordinates once per animation frame. Only the
+ // three local card transforms and their crossfade layers are updated.
+ function dragPoses(distance:number,extent:number){
+   const direction=distance<0?1:-1
+   const next=after(front+direction)
+   const p=clamp(Math.abs(distance)/(extent*.76))
+   return items.map((_,i)=>{
+     const original=rest(after(i-front)),target=rest(after(i-next))
+     if(i===front){
+       return {...original,y:distance,scale:1-.025*p,angle:Math.sign(distance)*1.8*p,
+         opacity:1,text:1,z:4}
+     }
+     const isNext=i===next
+     return blend(original,target,p,isNext?3:2)
+   })
+ }
+ function queue(poses:Pose[]){
+   pending.current=poses
+   if(!frame.current)frame.current=requestAnimationFrame(()=>{frame.current=0;if(pending.current){paint(pending.current);pending.current=null}})
+ }
+ // Release runs on compositor animations. All keyframes originate from the
+ // last painted pose; never query live geometry or restart a CSS transition.
+ function animateTo(to:Pose[],duration:number,easing:string,done:()=>void){
+   const options={duration,easing,fill:'forwards' as FillMode}
+   const active:Animation[]=[]
+   nodes.current.forEach(({element,text,shade},i)=>{
+     const a=painted.current[i],b=to[i]
+     element.style.zIndex=String(b.z)
+     active.push(element.animate([{transform:transform(a),opacity:a.opacity},{transform:transform(b),opacity:b.opacity}],options))
+     if(a.text!==b.text)text.forEach(node=>active.push(node.animate([{opacity:a.text},{opacity:b.text}],options)))
+     if(a.shade!==b.shade)active.push(shade.animate([{opacity:a.shade},{opacity:b.shade}],options))
+   })
+   animations.current=active
+   Promise.all(active.map(a=>a.finished)).then(()=>{
+     if(!live.current||animations.current!==active)return
+     paint(to);animations.current=[];active.forEach(a=>a.cancel());done()
+   },()=>{if(live.current&&animations.current===active)reset()})
+ }
+ function flip(direction:number,keyboard=false,extent?:number,velocity=0){
    if(count<2||locked.current)return
    const node=card(front)
    if(!node)return
@@ -37,16 +123,29 @@ export function SuggestionDeck({items,onUse}:{items:string[],onUse:(s:string)=>v
      if(keyboard)requestAnimationFrame(()=>card(next)?.focus({preventScroll:true}))
    }
    if(reduce()){finish();return}
-   const motion=node.animate([{transform:getComputedStyle(node).transform,opacity:1},{transform:'translate3d('+(-direction*68)+'%,-7px,0) rotate('+(-9*direction)+'deg)',opacity:0}],{duration:183,easing:'cubic-bezier(.31,.53,.36,1)',fill:'forwards'})
-   const underneath=card(next)
-   underneath?.animate([{transform:getComputedStyle(underneath).transform},{transform:'translateY(0) scale(1)'}],{duration:205,easing:'cubic-bezier(.18,.85,.26,1)'})
-   motion.finished.then(()=>{motion.cancel();finish()},()=>{locked.current=false})
+   if(!nodes.current.length)beginMotion()
+   flush()
+   const h=extent??node.offsetHeight
+   const final=at(next)
+   const start=painted.current[front]
+   // Briefly clear the stack edge, promote the candidate, then bring the
+   // outgoing card back *behind* it along the same path. The outgoing card
+   // changes depth only when its face is no longer visible.
+   const exit={...start,y:-direction*Math.max(h*1.27,Math.abs(start.y)+12),scale:.952,
+     angle:-direction*1.5,opacity:1,text:1,shade:0,z:4}
+   const clear=final.map((p,i)=>i===front?exit:p)
+   const releaseMs=Math.round(Math.max(105,Math.min(175,160-Math.abs(velocity)*21)))
+   animateTo(clear,releaseMs,'cubic-bezier(.22,.75,.30,1)',()=>{
+     const behind=clear.map((p,i)=>i===front?{...p,z:final[i].z,text:0,shade:final[i].shade}:p)
+     paint(behind)
+     animateTo(final,154,'cubic-bezier(.20,.82,.30,1)',finish)
+   })
  }
  function start(e:PointerEvent<HTMLButtonElement>){
    if(e.button!==0||!e.isPrimary||locked.current)return
    const {clientX:x,clientY:y,timeStamp:t,pointerId:id}=e
    tapped.current=false
-   drag.current={x,y,t,id,dx:0,dy:0,velocity:0,last:t,cancel:false}
+   drag.current={x,y,id,extent:Math.max(1,e.currentTarget.offsetHeight),dy:0,velocity:0,last:t,cancel:false}
    e.currentTarget.setPointerCapture(id)
  }
  function slide(e:PointerEvent<HTMLButtonElement>){
@@ -55,31 +154,37 @@ export function SuggestionDeck({items,onUse}:{items:string[],onUse:(s:string)=>v
    const x=e.clientX-state.x,y=e.clientY-state.y
    if(Math.max(Math.abs(x),Math.abs(y))<5&&!tapped.current)return
    tapped.current=true
-   if(Math.abs(y)>Math.abs(x)*1.4&&!state.dx){state.cancel=true;return}
+   if(Math.abs(x)>Math.abs(y)*1.4&&!state.dy){state.cancel=true;return}
    e.stopPropagation()
-   state.velocity=(x-state.dx)/Math.max(6,e.timeStamp-state.last)
-   state.dx=x;state.dy=y;state.last=e.timeStamp
-   const host=root.current!
-   host.setAttribute('data-drag',x<0?'next':'prev')
-   const w=host.offsetWidth
+   state.velocity=(y-state.dy)/Math.max(6,e.timeStamp-state.last)
+   state.dy=y;state.last=e.timeStamp
+   root.current?.setAttribute('data-drag',y<0?'next':'prev')
    if(reduce())return
-   const dist=Math.sign(x)*Math.min(Math.abs(x),w*.86)
-   host.style.setProperty('--shift',dist+'px')
-   host.style.setProperty('--twist',(dist/w*10)+'deg')
-   host.style.setProperty('--lift',String(Math.min(1,Math.abs(dist)/(w*.5))))
+   if(!nodes.current.length)beginMotion()
+   // Near the stack edge, soften the displacement rather than pinning the
+   // card to a hard stop. This preserves a visible response to fast flicks.
+   const limit=state.extent*.76
+   const abs=Math.abs(y),dist=Math.sign(y)*(abs<=limit?abs:limit+Math.min(state.extent*.20,(abs-limit)*.20))
+   queue(dragPoses(dist,state.extent))
+ }
+ function settle(){
+   if(!nodes.current.length){reset();return}
+   flush()
+   locked.current=true
+   animateTo(at(front).map((p,i)=>({...p,z:painted.current[i].z})),212,'cubic-bezier(.18,.85,.26,1)',reset)
  }
  function end(e:PointerEvent<HTMLButtonElement>,cancel=false){
    const s=drag.current
    if(!s||s.id!==e.pointerId)return
    drag.current=null
-   if(cancel||s.cancel){tapped.current=true;reset();return}
+   if(cancel||s.cancel){tapped.current=true;settle();return}
    if(!tapped.current)return
    e.stopPropagation()
-   if(Math.abs(s.dx)>Math.min(68,(root.current?.offsetWidth??320)*.2)||
-      Math.abs(s.dx)>15&&Math.abs(s.velocity)>.36&&e.timeStamp-s.last<105)flip(s.dx<0?1:-1)
-   else reset()
+   if(Math.abs(s.dy)>Math.min(48,s.extent*.45)||
+      Math.abs(s.dy)>15&&Math.abs(s.velocity)>.36&&e.timeStamp-s.last<105)flip(s.dy<0?1:-1,false,s.extent,s.velocity)
+   else settle()
  }
- return <div className="ink-deck" ref={root} role="region" aria-roledescription="轮播" aria-label="创作提示，左右滑动翻阅">
+ return <div className="ink-deck" ref={root} data-studio-ignore-swipe role="region" aria-roledescription="轮播" aria-label="创作提示，上下滑动翻阅">
   {items.map((text,i)=>{
     const rank=after(i-front)
     const [,label,icon]=descriptions.find(([pattern])=>pattern.test(text))??[null,'开始创作',3]
@@ -88,11 +193,12 @@ export function SuggestionDeck({items,onUse}:{items:string[],onUse:(s:string)=>v
        aria-label={label+'，'+text+'，第'+(i+1)+'张，共'+count+'张'}
        onPointerDown={start} onPointerMove={slide} onPointerUp={e=>end(e)} onPointerCancel={e=>end(e,true)}
        onLostPointerCapture={e=>end(e,true)}
-       onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();flip(e.key==='ArrowLeft'?-1:1,true)}}}
+       onKeyDown={e=>{if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();flip(e.key==='ArrowUp'?1:-1,true)}}}
        onClick={e=>{if(rank===0&&!locked.current&&(e.detail===0||!tapped.current))onUse(text)}}
        className="ink-prompt">
         <i className={'symbol c'+(icon%4)+' r'+Math.floor(icon/4)} aria-hidden="true"/>
         <span><strong>{label}</strong><span>{text}</span></span>
+        <span className="ink-prompt-shade" aria-hidden="true"/>
     </button>
   })}
   <button type="button" className="ink-next" aria-label="下一条创作提示" onClick={()=>flip(1)}/>

@@ -54,7 +54,7 @@ export function InkNoticeSettings({ owner, identity, changed }: {
   const setting = useQuery({ queryKey: ['ink', owner, 'notices'], queryFn: async ({ signal }) => {
     const saved = await inkApi.notices(signal)
     return { ...saved, deviceMode: await deviceNoticeMode(owner, saved) }
-  }, retry: 1, staleTime: 60_000, refetchOnWindowFocus: 'always', refetchOnMount: 'always' })
+  }, retry: false, staleTime: 60_000, refetchOnWindowFocus: 'always', refetchOnMount: 'always' })
   const mode = supported() && Notification.permission === 'granted' && !setting.isError && setting.data?.owner === owner
     ? setting.data.deviceMode ?? 'off' : 'off'
   const enabled = mode !== 'off'

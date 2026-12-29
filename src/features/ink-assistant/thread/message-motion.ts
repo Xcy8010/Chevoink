@@ -1,7 +1,7 @@
 // Snapshot only the visible end. A reply replacing the typing indicator
 // expands from its left edge. Text is translated, never stretched.
 function tail(container: HTMLElement, viewport: HTMLElement) {
-  const visible = new Map<string, { node: HTMLElement; y: number }>()
+  const visible = new Map<string, { node: HTMLElement; y: number; options: HTMLElement | null }>()
   const max = Math.ceil(viewport.clientHeight / 24) + 2
   for (let group = container.lastElementChild; group instanceof HTMLElement && visible.size < max; group = group.previousElementSibling) {
     const page = group.classList.contains('history-page')
@@ -9,7 +9,7 @@ function tail(container: HTMLElement, viewport: HTMLElement) {
     let child = page ? group.lastElementChild : group
     while (child instanceof HTMLElement && visible.size < max) {
       const key = child.dataset.line
-      if (key) visible.set(key, { node: child, y: offset + child.offsetTop - viewport.scrollTop })
+      if (key) visible.set(key, { node: child, y: offset + child.offsetTop - viewport.scrollTop, options: child.querySelector<HTMLElement>(':scope > .message-options') })
       child = page ? child.previousElementSibling : null
     }
   }
@@ -78,10 +78,12 @@ export function prepareArrival(container: HTMLElement, viewport: HTMLElement, se
     // A no-op revalidation or a new page of older messages must not start
     // a second animation on an already moving bubble.
     const fellSilent = before.has('status:waiting') && !after.has('status:waiting')
-    if (!fellSilent && ![...after].some(([key, { node }]) => before.get(key)?.node !== node)) return
-    let replies = 0
+    if (!fellSilent && ![...after].some(([key, { node, options }]) => {
+      const prior = before.get(key)
+      return !prior || prior.node !== node || prior.options !== options
+    })) return
     let receipt: HTMLElement | undefined
-    for (const [key, { node, y }] of [...after].reverse()) {
+    for (const [key, { node, y, options }] of [...after].reverse()) {
       const prev = before.get(key)
       if (prev?.node === node) {
         const dy = Math.min(sentId ? viewport.clientHeight : 104, Math.max(-72, prev.y - y))
@@ -90,17 +92,15 @@ export function prepareArrival(container: HTMLElement, viewport: HTMLElement, se
         if (Math.abs(dy) > 1) node.animate([
           { transform: 'translateY(' + dy + 'px)' }, { transform: 'translateY(0)' },
         ], { duration: sentId ? 233 : 213, easing: 'cubic-bezier(.4,0,.2,1)', composite: 'add' })
+        if (options && prev.options !== options) enter(options, false, 0)
       } else if (node.dataset.read) {
         receipt = node
       } else if (node.matches('.bubble.user')) {
         if (!prev && sentId && node.dataset.turn === sentId) send(node)
-      } else if (node.matches('.message-options')) {
-        Array.from(node.children).forEach((button, index) => {
-          if (button instanceof HTMLElement) enter(button, false, 88 + Math.min(index, 4) * 32)
-        })
+
       } else if (node.matches('.bubble.ink')) {
         const wasTyping = before.has('status:waiting')
-        enter(node, wasTyping || !!prev, Math.min(replies++, 6) * 105)
+        enter(node, wasTyping || !!prev, 0)
       }
     }
     if (receipt?.dataset.read) {

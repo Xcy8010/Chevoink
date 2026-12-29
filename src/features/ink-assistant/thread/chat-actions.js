@@ -6,9 +6,10 @@ import {prepareArrival} from './message-motion.ts'
 const cut=s=>Array.from(s).slice(0,74).join('')+(Array.from(s).length>74?'…':'')
 export function messageActions({paper,log,thread,input,name,openPhoto,onReaction,onViewport}){
  const header=thread.querySelector('header'),footer=thread.querySelector('footer')
- const byId=new Map(),byBubble=new WeakMap(),replies=new Map()
+ const surface=thread.getRootNode().host
+ const byId=new Map(),byBubble=new WeakMap(),replies=new Map(),references=new Map(),quoteTargets=new WeakMap()
  let selected=null,overlay=null,stack=null,transcript=null,pressed=null
- let focusFrame=0,topBefore=0,start=null,touchTimer=0,preventNext=null
+ let focusFrame=0,topBefore=0,start=null,touchTimer=0,preventNext=null,pressedOption=null
  const controller=new AbortController()
  const phone=matchMedia('(max-width:767px)')
  const stamp=make('time','rx-message-time')
@@ -96,13 +97,13 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    node.querySelectorAll('.rx-exit').forEach(el=>el.remove())
    node.querySelector('.retry-one')?.removeAttribute('disabled')
    node.querySelector('.rx-message-time')?.remove()
-   node.querySelector('.rx-quote')?.remove()
    const pending=node.querySelector('.rx-badges img:not([src])')
    if(pending){
      node.querySelector('.rx-badges').remove()
      badges(bubbleOf(source),node)
    }
    node.classList.remove('rx-active','rx-pressing')
+   node.originalOptions=source.querySelector(':scope > .message-options')
    return node
  }
  let pendingArrival,replyPaper=paper,replyLog=log
@@ -137,6 +138,19 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
        confirmed.original=b
        clone.replaceWith(confirmed)
        clone=confirmed
+     }
+     if(clone){
+       const options=b.querySelector(':scope > .message-options')
+       if(clone.originalOptions!==options){
+         clone.querySelector(':scope > .message-options')?.remove()
+         if(options)clone.append(options.cloneNode(true))
+         clone.classList.toggle('has-options',!!options)
+         clone.originalOptions=options
+       }
+       const buttons=options?.querySelectorAll('button')
+       clone.querySelectorAll(':scope > .message-options button').forEach((button,index)=>{
+         button.disabled=!!buttons?.[index]?.disabled
+       })
      }
      if(!clone){
        const user=b.matches('.bubble.user')&&b!==record.b
@@ -177,6 +191,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    overlay.append(bar,transcript)
    thread.insertBefore(overlay,footer)
    thread.classList.add('rx-focusing')
+   surface?.setAttribute('data-ink-reply-focus','')
    replyLog.inert=true;header.inert=true
    overlay.addEventListener('pointerdown',e=>{if(e.target===transcript||e.target===stack||e.target===bar||e.target===overlay){e.preventDefault();leave()}})
    transcript.onscroll=()=>{panel.close();onViewport()}
@@ -196,6 +211,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const was=overlay
    overlay=stack=transcript=null
    thread.classList.remove('rx-focusing')
+   surface?.removeAttribute('data-ink-reply-focus')
    replyLog.scrollTop=written?replyLog.scrollHeight:topBefore
    replyPaper=paper;replyLog=log
    if(passive.matches||!focus)was.remove()
@@ -209,19 +225,42 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
  // A quoted message can arrive later, when its older page is prepended.
  // Never retain an excerpt after the source leaves the authorised history.
  function linkReply(record){
-   const {b,topic,by}=record
+   const {b,topic}=record
    const parent=byId.get(topic)
-   b.querySelector('.rx-quote')?.remove()
    if(!parent){delete b.dataset.topic;return}
    parent.started=true
    b.dataset.topic=topic
-   if(by==='user'){
-     const quote=make('button','rx-quote',cut(parent.text||'图片'))
-     quote.type='button'
-     quote.setAttribute('aria-label','查看回复的消息，'+identify(parent.b)+'说，'+cut(parent.text||'图片'))
-     b.prepend(quote)
-   }
  }
+ // Standalone reference rows share the source record, never a stored excerpt.
+ // Both optimistic and delivered bubbles can show them; forgetting the source
+ // immediately clears every associated preview (including unconfirmed sends).
+ function reference(by,topic,prefix=''){
+   const key=prefix+topic
+   const node=iconButton('CornerDownRight','查看回复的消息','rx-quote rx-quote-'+by)
+   const summary=make('span','rx-quote-text')
+   node.append(summary)
+   const refresh=()=>{
+     const parent=byId.get(key)
+     node.hidden=!parent
+     const text=parent?cut((parent.text||'图片').replace(/\s+/gu,' ').trim()||'图片'):''
+     summary.textContent=text
+     if(parent)node.setAttribute('aria-label','查看回复的消息，'+identify(parent.b)+'说，'+text)
+     else node.setAttribute('aria-label','查看回复的消息')
+   }
+   if(!references.has(key))references.set(key,new Set())
+   references.get(key).add(refresh)
+   quoteTargets.set(node,key)
+   refresh()
+   return {node,dispose(){
+     const group=references.get(key)
+     group?.delete(refresh)
+     if(!group?.size)references.delete(key)
+     quoteTargets.delete(node)
+     summary.textContent=''
+     node.hidden=true
+   }}
+ }
+ function refreshReferences(key){references.get(key)?.forEach(refresh=>refresh())}
  function record(b,by,text,responding,source,at,prefix=''){
    if(!b)return
    const body=b.querySelector('.content')
@@ -247,6 +286,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    b.dataset.msg=r.id
    byBubble.set(b,r);byId.set(r.id,r)
    replies.get(r.id)?.forEach(linkReply)
+   refreshReferences(r.id)
    const tools=make('span','rx-tools')
    const react=iconButton('SmilePlus','添加表情','rx-icon rx-react')
    react.setAttribute('aria-expanded','false')
@@ -261,12 +301,21 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
  }
  function stopTouch(){
    start=null;clearTimeout(touchTimer)
+   pressedOption?.button.removeAttribute('data-option-pressed')
+   pressedOption=null
  }
  listen(thread,'pointerdown',e=>{
    if(phone.matches){
      if(!e.isPrimary||e.button!==0){stopTouch();clearStamp();return}
      preventNext=null
    }else if(e.pointerType==='mouse'||!e.isPrimary||e.button!==0)return
+   const option=e.target.closest('.message-options button:enabled')
+   if(option){
+     stopTouch()
+     pressedOption={button:option,id:e.pointerId,x:e.clientX,y:e.clientY}
+     option.setAttribute('data-option-pressed','')
+     return
+   }
    const b=e.target.closest('[data-msg]')
    if(!b||e.target.closest('button:not(.story-picture,.picture),a,.rx-panel,.rx-badge'))return
    stopTouch();start={x:e.clientX,y:e.clientY,id:e.pointerId,b}
@@ -283,7 +332,8 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    },420)
  })
  listen(thread,'pointermove',e=>{
-   if(start&&start.id===e.pointerId&&Math.hypot(e.clientX-start.x,e.clientY-start.y)>9)stopTouch()
+   const gesture=start||pressedOption
+   if(gesture&&gesture.id===e.pointerId&&Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>9)stopTouch()
  },{passive:true})
  listen(thread,'pointerup',e=>{
    if(phone.matches&&start&&!start.noTime&&start.id===e.pointerId&&start.b.isConnected&&
@@ -291,7 +341,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    stopTouch()
  })
  for(const type of ['pointercancel','lostpointercapture'])listen(thread,type,stopTouch)
- listen(thread,'scroll',()=>{if(phone.matches){clearStamp();stopTouch()}},true)
+ listen(thread,'scroll',()=>{if(pressedOption)stopTouch();if(phone.matches){clearStamp();stopTouch()}},true)
  if(phone.addEventListener)listen(phone,'change',()=>{clearStamp();stopTouch()})
  listen(window,'blur',()=>{clearStamp();stopTouch()})
  listen(thread,'contextmenu',e=>{
@@ -315,7 +365,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const copy=e.target.closest('.rx-stack [data-do],.rx-stack .story-picture,.rx-stack .picture,.rx-stack .jump,.rx-stack .retry-one')
    if(copy){
      if(copy.matches('a')&&(copy.target||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey))return
-     const clone=copy.closest('.bubble,.message-options')
+     const clone=copy.closest('.bubble')||copy.closest('.message-options')
      const original=clone.original
      if(copy.matches('.retry-one')){
        original?.querySelector('.retry-one')?.click()
@@ -331,6 +381,12 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
      const target=original?.querySelector(copy.dataset.do?'[data-do="'+copy.dataset.do+'"]':'.jump:not([target])')
      target?.click();return
    }
+   const quote=e.target.closest('.rx-quote')
+   if(quote){
+     const parent=byId.get(quoteTargets.get(quote))
+     if(parent?.b.isConnected)begin(parent.b)
+     return
+   }
    if(!hit)return
    const act=e.target.closest('button')
    if(!act)return
@@ -338,10 +394,6 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    else if(act.matches('.rx-reply'))begin(hit)
    else if(act.matches('.rx-badge.mine'))react(hit,act.dataset.face)
    else if(act.matches('.rx-badge'))present(hit,hit.querySelector('.rx-react'),{pin:true})
-   else if(act.matches('.rx-quote')){
-     const parent=byId.get(hit.dataset.topic)
-     if(parent)begin(parent.b)
-   }
  },true)
  listen(document,'pointerdown',e=>{
    const t=e.composedPath()[0]
@@ -360,7 +412,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
  }
  function hide(){dismissReactions();leave(false)}
  return {
-   record,hide,dismissReactions,
+   record,reference,hide,dismissReactions,
    // The same message can appear in the main and activity history at once.
    // Keep local DOM bookkeeping separate, never change the source sent to the API.
    activity(){
@@ -368,6 +420,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
      return {
        replyTarget:this.replyTarget,
        record:(...args)=>record(...args,prefix),
+       reference:(by,topic)=>reference(by,topic,prefix),
        forget:id=>this.forget(prefix+id),
        paint:(id,...args)=>this.paint(prefix+id,...args),
      }
@@ -399,14 +452,15 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
      }
      byId.delete(id)
      replies.get(id)?.forEach(linkReply)
+     refreshReferences(id)
    },
-   dispose(){hide();controller.abort();observeFooter.disconnect();observer.disconnect();panel.dispose();byId.clear();replies.clear()},
+   dispose(){hide();controller.abort();observeFooter.disconnect();observer.disconnect();panel.dispose();byId.clear();replies.clear();references.forEach(group=>group.forEach(refresh=>refresh()));references.clear()},
    referenced:()=>byId.get(selected)?.text,
    escape(){
      if(panel.escape())return true
      if(!selected)return false
      leave();return true
    },
-   reset(){hide();panel.clear();byId.clear();replies.clear()}
+   reset(){hide();panel.clear();byId.clear();replies.clear();references.forEach(group=>group.forEach(refresh=>refresh()));references.clear()}
  }
 }

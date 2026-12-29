@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import {ContextPalette} from '../studio/ContextPalette'
 import {useContextComposer} from '../studio/use-context-composer'
 import {atomText,selectedSpan,replaceSpan} from '../studio/composer-atoms'
@@ -10,6 +11,7 @@ import type { InkSource } from '../../../shared/contracts/ink-assistant'
 import { addressedText, privateAttachment, requestsWritingAttachments } from '../../../shared/ink-work-intent'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { isNativeApp } from '@/lib/native-app'
+import { isHandheldUI } from '@/lib/handheld'
 import { useInk } from './ink-context'
 import { InkAttachments } from './InkAttachments'
 import { useVoiceInput } from '@/features/studio/agent/hooks/useVoiceInput'
@@ -123,7 +125,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
       if (!requested) return localFiles(batch, photo)
       return editImage(requested.reference ? [requested.file, requested.reference] : [requested.file])
     }, requested?.text)
-    if (ready && window.innerWidth >= 768) input.current?.focus()
+    if (ready && !isStudioPocketViewport()) input.current?.focus()
   }, [draft, setNotice])
   useLayoutEffect(() => {
     if (!revision) return
@@ -177,12 +179,12 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
     if (!multiline) enlarge(false)
     const form = box.form!
     const row = box.parentElement!
-    const old = window.innerWidth < 768 && box.closest('.sheet.wide') ? box.getBoundingClientRect().height : 0
+    const old = isStudioPocketViewport() && box.closest('.sheet.wide') ? box.getBoundingClientRect().height : 0
     collapse.current?.cancel()
     collapse.current = undefined
     function measure() {
       if (!box.clientWidth) return
-      const narrow = window.innerWidth < 768 && !!box.closest('.wide')
+      const narrow = isStudioPocketViewport() && !!box.closest('.wide')
       const field = measureTextField(box,box.clientWidth)
       if (!value.includes('\n')) {
         // Test wrapping at the inline width even after the toolbar moves
@@ -249,7 +251,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
       seen.references.some((r,i)=>references[i].id!==r.id||references[i].offset!==r.offset)))
       writeComposerContent(box,value,references)
     const measure=()=>{
-      const phone=innerWidth<768&&box.closest('.sheet.wide')
+      const phone=isStudioPocketViewport()&&box.closest('.sheet.wide')
       const room=Math.min(window.visualViewport?.height??window.innerHeight,box.closest('.sheet')?.clientHeight||innerHeight)
       const line=phone?26:22
       const lines=Math.max(2,Math.floor((room*(phone?.30:.45)-4)/line))
@@ -291,9 +293,15 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
     draft.change(current.draft,thread.coverQuestionId,current.references.length?current.references:undefined)
   }
   const toggleExpansion = useComposerExpansion(active,expanded,enlarge)
-  function accepted() {
+  function dismissMobileKeyboard() {
+    if (!isHandheldUI()) return
+    pendingSelection.current = undefined
+    active.current?.blur()
+  }
+  function accepted(dismiss = true) {
     priorHeight.current = input.current?.form?.offsetHeight ?? 0
-    if(richField.current?.matches(':focus'))pendingSelection.current={start:0,end:0,direction:'none'}
+    if (dismiss) dismissMobileKeyboard()
+    if(!isHandheldUI() && richField.current?.matches(':focus'))pendingSelection.current={start:0,end:0,direction:'none'}
     addMenu.reset()
     draft.sent()
   }
@@ -323,6 +331,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
       if (task) {
         if (replyTo) return warn('请先取消引用，再把附件交给写作会话。')
         setNotice('')
+        dismissMobileKeyboard()
         void draft.upload(async (cache, active) => {
           const valid = () => {
             const live = current.current
@@ -334,7 +343,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
           if (typeof attachments === 'string') return attachments
           const live = current.current
           if (!valid() || !live?.thread.send({ ...message, attachments, image, document: documentFile })) return interrupted
-          accepted()
+          accepted(false)
           live.latest()
         })
         return
@@ -446,8 +455,8 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
         <InkVoice voice={voice}/>
         <button id="send" type="submit" disabled={disabled} aria-label="发送"
           onMouseDown={event => {
-            // Keep a live keyboard on the draft while the submit button
-            // becomes disabled. Do not reopen a keyboard the author hid.
+            // Keep the draft focused until the send is accepted. On handheld
+            // devices accepted() dismisses it, without restoring focus.
             if (event.button === 0 && active.current?.matches(':focus')) event.preventDefault()
           }}><ArrowUp/></button>
         {multiline && !dictating && <ComposerExpansion className="ink-expand" expanded={expanded} toggle={toggleExpansion}/>}

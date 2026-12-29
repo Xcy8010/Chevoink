@@ -72,6 +72,36 @@ export function emoji(face,key=toKey(face),defer=false){
  span.append(img)
  return span
 }
+// Render known message emoji with the same local catalogue used by reactions.
+// Preserve text for copying, accessibility and native fallback. Only run on
+// newly mounted message content; do not alter code, links or quoted excerpts.
+const emojiLike=/\p{Emoji_Presentation}|\uFE0F|\u20E3/u
+let messageGraphemes
+export function renderInlineEmoji(root){
+ if(!emojiLike.test(root.textContent||'')||typeof Intl.Segmenter!=='function')return
+ messageGraphemes??=new Intl.Segmenter(undefined,{granularity:'grapheme'})
+ const doc=root.ownerDocument,walker=doc.createTreeWalker(root,4),nodes=[]
+ for(let node=walker.nextNode();node;node=walker.nextNode()){
+   if(emojiLike.test(node.data)&&!node.parentElement?.closest('code,pre,kbd,samp,a,blockquote,.ink-verbatim,.rx-emoji'))nodes.push(node)
+ }
+ for(const node of nodes){
+   const text=node.data,fragment=doc.createDocumentFragment()
+   let cursor=0,changed=false
+   for(const {segment,index} of messageGraphemes.segment(text)){
+     if(!emojiLike.test(segment))continue
+     const key=toKey(segment)
+     if(pages[key]===undefined)continue
+     fragment.append(text.slice(cursor,index))
+     const face=emoji(segment,key)
+     face.classList.add('inline','native-emoji')
+     face.removeAttribute('aria-hidden')
+     face.querySelector('img')?.addEventListener('load',()=>face.classList.remove('native-emoji'),{once:true})
+     fragment.append(face)
+     cursor=index+segment.length;changed=true
+   }
+   if(changed){fragment.append(text.slice(cursor));node.replaceWith(fragment)}
+ }
+}
 function tile(value,label,key,chosen){
  const b=make('button','rx-tile')
  b.type='button'

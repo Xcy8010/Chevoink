@@ -1240,7 +1240,7 @@ export default function StudioWorkspace() {
     initialDataUpdatedAt: studioQuery.dataUpdatedAt,
     enabled: Boolean(workPanelReady && selectedChapterId && !selectedChapterId.startsWith('local-')),
     refetchOnWindowFocus: false,
-    retry: 1,
+    retry: false,
   })
 
   const prepareChapter = useCallback((chapterId: string) => {
@@ -1254,6 +1254,11 @@ export default function StudioWorkspace() {
   }, [activeNovelId, queryClient, selectedChapterId, workPanelReady])
 
   const workDesktop = desktopLayout && workspacePerspective === 'work'
+  useEffect(() => {
+    const layoutChanged = () => window.dispatchEvent(new Event('chevoink:studio-center-ime-layout'))
+    layoutChanged()
+    return () => { layoutChanged() }
+  }, [workDesktop, activeNovelId, ink?.full])
   const [workConversation, setWorkConversation] = useState(defaultWorkConversation)
   const { host: desktopConversationHost, attach: attachDesktopConversation } = useDesktopConversationHost()
   const browsingChapters = desktopLayout
@@ -5285,7 +5290,7 @@ export default function StudioWorkspace() {
           aria-hidden={ink?.full || undefined}
           style={ink?.full ? { visibility: 'hidden' } : undefined}
           data-studio-content-focus tabIndex={-1}
-          className={cn('flex min-h-0 flex-1 flex-col lg:hidden', mobileMotion && 'studio-mobile-motion')}
+          className={cn('flex min-h-0 flex-1 flex-col', mobileMotion && 'studio-mobile-motion')}
           data-primary-view={mobileMotion && mobilePrimary ? mobileView : undefined}
           data-drawer-open={mobileMotion ? mobileMoreOpen : undefined}
           {...mobileSwipe.handlers}
@@ -5493,7 +5498,7 @@ export default function StudioWorkspace() {
           </StudioMobileNavigation>
         </div>}
 
-        {desktopLayout && <div className="studio-desktop-shell hidden min-h-0 flex-1 flex-col lg:flex">
+        {desktopLayout && <div className="studio-desktop-shell flex min-h-0 flex-1 flex-col">
           <StudioCommandBar
             onSettings={() => openStudioSettings()}
             onChat={agentRunState.active ? undefined : handleCreateAgentTaskWindow}

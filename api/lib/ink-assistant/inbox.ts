@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { inheritAccess } from './history.js'
 import { finishTrace } from './run-trace.js'
 import { tracePublishedResult } from './trace-evidence.js'
@@ -35,11 +35,13 @@ async function movePreview(tx: ControlJournal, origin: RecordEntry, next: Record
   const model = origin.authorModelOffer
   const memory = origin.globalMemory
   const title = origin.confirmBookTitle
+  const genre = origin.confirmBookGenre
   delete origin.profileAvatarOffer
   delete origin.communitySendOffer
   delete origin.authorModelOffer
   delete origin.globalMemory
   delete origin.confirmBookTitle
+  delete origin.confirmBookGenre
   if (origin.tools) delete origin.tools.presentation
   origin.turn.reply = { text: '' }
   if (current && card.kind === 'profileAvatar' && avatar?.turnId === origin.turn.id && avatar.deadline > at) {
@@ -57,6 +59,7 @@ async function movePreview(tx: ControlJournal, origin: RecordEntry, next: Record
     next.inheritedMemory = origin.inheritedMemory
   } else if (current && card.kind === 'draftBook' && title && at >= Date.parse(origin.turn.at) && at - Date.parse(origin.turn.at) <= 300000) {
     next.confirmBookTitle = title
+    next.confirmBookGenre = genre
     next.offerCreatedAt = Date.parse(origin.turn.at)
   } else {
     origin.turn.reply = next.turn.reply = { plain: true, text: '这条确认已过期，请重新发起预览。' }
@@ -67,11 +70,11 @@ async function movePreview(tx: ControlJournal, origin: RecordEntry, next: Record
 // its request is outside this page. Effects and reconciliation stay solely
 // on the originating record. A private preview is moved, never duplicated.
 export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: InkReply, at: number,
-  side: InkSource['side'] | null, sequence: number, notification?: 'attention') {
-  const id = randomUUID()
+  side: InkSource['side'] | null, sequence: number, notification?: 'attention', id: string = randomUUID(), modelMessage = false) {
   const next: RecordEntry = {
     phase: 'done', followUp: true, scope: origin.scope, epoch: origin.epoch, version: origin.version,
-    ...(side === null && { context: true, memoryRevision: origin.memoryRevision }),
+    ...(modelMessage && { chatBubbles: true, modelMessageOf: origin.turn.id }),
+    ...((side === null || origin.sentMessages && origin.context && side === 'user') && { context: true, memoryRevision: origin.memoryRevision }),
     replySequence: sequence, ...(notification && { notification }), fingerprint: 'reply:' + id,
     turn: {
       id, at: new Date(at).toISOString(), replyAt: new Date(at).toISOString(), reply,
@@ -87,6 +90,19 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
   if (next.turn.resultOf && reply === origin.turn.reply) await movePreview(tx, origin, next, at)
   await tx.save(next)
   if (notification) await tx.notify?.(id)
+  return id
+}
+
+/** One charged provider receipt and tool-call ID identify one owner-local delivery. */
+export async function sendConversationalMessage(tx: ControlJournal, origin: RecordEntry,
+  request: string, call: string, reply: InkReply, at: number) {
+  const bytes = createHash('sha256').update(JSON.stringify([origin.turn.id, request, call])).digest()
+  bytes[6] = (bytes[6] & 15) | 80
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = bytes.subarray(0, 16).toString('hex')
+  const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+  if (!await tx.entry(id)) await followUp(tx, origin, reply, at, null, delivered(tx.account), undefined, id, true)
+  origin.sentMessages = true
   return id
 }
 

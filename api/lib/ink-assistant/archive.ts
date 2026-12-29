@@ -1,8 +1,8 @@
 import type { InkScope } from '../../../shared/contracts/ink-assistant.js'
-import { contextFor, inheritAccess, privateReceipt } from './history.js'
-import { compact } from './memory-context.js'
+import { visibleContext, inheritAccess, privateReceipt } from './history.js'
+import { compact, recallTopicTerms } from './memory-context.js'
 import { relevantNotes, includeNoteSources } from './memory-notebook.js'
-import type { Account, ControlAccount, Journal, RecordEntry } from './store.js'
+import type { Account, ControlAccount, Journal, Recall, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
 
 export const contextRevision = (a: ControlAccount) => a.memoryRevision ?? a.version
@@ -49,30 +49,59 @@ export function recallExcerpt(matched: RecordEntry[], terms: string[]) {
   }))
 }
 
+// Deliberate recall is one bounded query: prefer the original literal phrase,
+// then a few segmented entities. Unrelated two-character fragments should
+// not become a hit merely because one appears in an old conversation.
+export function recallTerms(query: string): Pick<Recall, 'terms' | 'exact' | 'minimumMatches'> | undefined {
+  const exact = query.trim().toLowerCase()
+  if (exact.length < 2) return
+  const fragments = [...new Set(recallTopicTerms(exact).map(part => part.toLowerCase()))].filter(part => part !== exact)
+  const quoted = new Set([...exact.matchAll(/[“「『"]([^”」』"\n]{2,36})[”」』"]/gu)].map(match => match[1]))
+  const strong = fragments.filter(part => part.length >= 3 || quoted.has(part))
+  const partial = strong.length ? strong : fragments
+  return { terms: [exact, ...partial], exact, minimumMatches: strong.length || partial.length <= 1 ? 1 : 2 }
+}
+
+export function recallScore(search: Pick<Recall, 'terms' | 'exact' | 'minimumMatches'>, text?: string, reply = '') {
+  const message = text?.toLowerCase(), answer = reply.toLowerCase()
+  let score = 0, matches = 0, exact = false
+  for (const term of search.terms) {
+    const weight = message?.includes(term) ? 3 : answer.includes(term) ? 1 : 0
+    if (!weight) continue
+    if (term === search.exact) { exact = true; score += weight * 8 }
+    else { matches++; score += weight }
+  }
+  return exact || matches >= (search.minimumMatches ?? 1) ? score : 0
+}
+
 export async function recoverConversation(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
   scope: string | undefined, query: string) {
   if (tx.account.assistantMemoryDisabled) return
-  const term = query.trim().toLowerCase()
-  if (term.length < 2) return
-  const terms = [term]
+  const search = recallTerms(query)
+  if (!search) return
+  const { terms } = search
   const { account } = tx
-  const rows = await tx.recall({ scope, epoch: account.epoch, floor: earliest(account, scope), terms })
+  const rows = await tx.recall({ scope, epoch: account.epoch, floor: earliest(account, scope), ...search })
   const candidates = rows.filter(row => recallable(account, row, scope))
-  const scored = (record: RecordEntry) => {
-    const message = record.turn.message?.toLowerCase()
-    const answer = record.turn.reply.text.toLowerCase()
-    return terms.reduce((n, term) => n + (message?.includes(term) ? 3 : answer.includes(term) ? 1 : 0), 0)
-  }
-  const ordered = candidates.map(row => ({ row, score: scored(row) })).sort((a, b) => a.score - b.score).map(s => s.row)
-  const matched = (await contextFor(studio, owner, ordered)).slice(-3)
+    .map(row => ({ row, score: recallScore(search, row.turn.message, row.turn.reply.text) }))
+    .filter(item => item.score > 0).sort((a, b) => a.score - b.score).map(item => item.row)
+  const visible = await visibleContext(studio, owner, candidates)
+  const unique = new Set<string>()
+  const matched = visible.reverse().filter(({ turn }) => {
+    const key = JSON.stringify([turn.message, turn.reply.text])
+    if (unique.has(key)) return false
+    unique.add(key)
+    return true
+  }).slice(0, 3).reverse()
   const notes = await relevantNotes(studio, owner, account.notes.filter(n =>
-    terms.some(t => n.label.toLowerCase().includes(t) || n.value.toLowerCase().includes(t))), query, scope, 4)
+    recallScore(search, n.label, n.value) > 0), query, scope, 4)
   if (!matched.length && !notes.length) return
   inheritAccess(entry, matched)
   includeNoteSources(entry, notes)
   if (notes.length && scope && scope !== entry.scope) (entry.dependencies ??= []).push({ book: true, novelId: scope })
   return {
-    ...(notes.length && { 已确认: notes.map(n => [n.label, centered(n.value, terms, 200)]) }),
+    ...(notes.length && { 已确认: notes.map(n => [n.label, centered(n.value, terms, 200), { 范围: n.scope.kind === 'work' ? '作品' : '个人',
+      来源: n.basis ? '已核对章节版本' : n.origin ? '对话' : '笔记', 更新时间: new Date(n.updated).toISOString() }]) }),
     之前的对话: recallExcerpt(matched, terms),
   }
 }

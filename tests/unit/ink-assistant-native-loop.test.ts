@@ -462,7 +462,7 @@ it('loads the two Studio tools through the compact directory and keeps the selec
   f.post.mockResolvedValueOnce(request(load))
     .mockResolvedValueOnce(request(call('ink_studio', { action: 'catalog', current: true }), call('ink_find', { area: 'books' })))
   await f.act({ kind: 'chat', text: '核对当前创作工具和我有多少书', novelId: 'book', sessionId: 'thread' })
-  expect(f.model.prepare.mock.calls[0][0].tools?.map(t => t.function.name)).toEqual(['ink_tools'])
+  expect(f.model.prepare.mock.calls[0][0].tools?.map(t => t.function.name)).toEqual(['ink_tools', 'assistant_message_send'])
   expect(f.model.prepare.mock.calls[1][0].tools?.map(t => t.function.name)).toEqual(expect.arrayContaining(['ink_studio', 'ink_find']))
   expect(f.studio.library).toHaveBeenCalledOnce()
   expect(catalog).toHaveBeenCalledWith('a', expect.objectContaining({ novelId: 'book', sessionId: 'thread' }))

@@ -37,7 +37,7 @@ export const inkApi = {
   execute: (command: InkCommand) => post<InkReply>('/commands', command),
   device: (decision: DeviceDecision) => post<DeviceResolution>('/device', decision),
   status: (id: string, epoch?: number) => requestJson<InkReply>(base + '/status/' + encodeURIComponent(id) +
-    (epoch === undefined ? '' : '?epoch=' + epoch), { headers: controls, cache: 'no-store' }),
+    (epoch === undefined ? '' : '?epoch=' + epoch), { headers: controls, cache: 'no-store' }, { retryRead: false }),
 }
 
 export function command(epoch: number, action: InkAction): InkCommand {

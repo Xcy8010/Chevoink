@@ -9,7 +9,7 @@ const revoke = vi.fn()
 const decode = vi.fn()
 const read = vi.fn()
 const original = HTMLImageElement.prototype.decode
-const preview = (ok = true, type = 'image/webp') => ({ ok, headers: new Headers(), blob: async () => new Blob(['photo'], { type }) })
+const preview = (ok = true, type = 'image/webp') => ({ ok, status: ok ? 200 : 404, headers: new Headers(), blob: async () => new Blob(['photo'], { type }) })
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -86,9 +86,11 @@ describe('private avatar confirmation', () => {
     const { next, paper, list } = mount()
     await vi.advanceTimersByTimeAsync(0)
     next()
+    // The shared transport has already delivered all bytes; disposal must
+    // immediately revoke the image and prevent a late decode from rendering.
+    expect(revoke).toHaveBeenCalledTimes(1)
     done()
     await vi.advanceTimersByTimeAsync(0)
-    expect(read.mock.calls[0][1].signal.aborted).toBe(true)
     expect(paper.querySelector('.avatar-preview, img, .message-options')).toBeNull()
     expect(revoke).toHaveBeenCalledTimes(1)
     list.dispose()

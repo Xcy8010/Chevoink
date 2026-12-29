@@ -27,7 +27,7 @@ export default function InkSettings() {
       <button type="button" className="shrink-0 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-sm" onClick={ink.togglePet}>{show ? '隐藏智能伙伴' : '显示智能伙伴'}</button>
     </div>
     <div className="mb-8 flex flex-col items-center gap-3">
-      <InkPortrait size={130} fish={profile?.look === 'fish'} quiet={ink.pet.quiet}/>
+      <InkPortrait size={130} fish={profile?.look === 'fish'} quiet={ink.pet.quiet} preview/>
       <button type="button" className="flex items-center gap-2 text-lg font-semibold" onClick={() => profile ? setEditing(true) : ink.open()}>
         {profile ? <><PencilLine size={16}/>{profile.name}</> : '领养小墨'}
       </button>
@@ -49,7 +49,7 @@ export default function InkSettings() {
               if (view.profile?.look !== look.id) setError('设置有变化，请重新选择。')
             } catch { setError('暂时没能换好，稍后再试。') } finally { setBusy(false) }
           }} className="flex min-w-0 items-center gap-3 rounded-2xl border border-[var(--border-subtle)] px-4 py-3 text-left hover:bg-[var(--surface-muted)] aria-pressed:border-[var(--text-secondary)]">
-            <InkPortrait fish={look.id === 'fish'} size={80} quiet/>
+            <InkPortrait fish={look.id === 'fish'} size={80} still/>
             <span className="flex flex-1 flex-col gap-1"><strong>{look.name}</strong>
               <span className="text-xs text-[var(--text-secondary)]">{look.description}</span></span>
             {selected && <Check size={18} className="shrink-0"/>}

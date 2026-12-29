@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, BookOpen, ChevronLeft, FileImage, PencilLine, Settings } from 'lucide-react'
+import { ArrowLeft, BookOpen, ChevronLeft, ChevronRight, FileImage, FileText, PencilLine, Settings } from 'lucide-react'
 import type { InkSource } from '../../../shared/contracts/ink-assistant'
 import { tabs, type useInspector } from './thread/use-activity-panel'
 import { ActivityDetail, Mark } from './thread/ActivityDetail'
 import { activityItems, stateLabels, timestamp } from './thread/activity-item'
 import type { InkThread } from './use-ink-thread'
 import { InkMemoryPanel } from './InkMemoryPanel'
+import { InkCustomInstructionsDialog } from './InkCustomInstructionsDialog'
 
 export type PanelActions = {
   thread: InkThread
@@ -33,6 +34,10 @@ export function InkActivityPanel(props: Props) {
   const { thread, jump, edit, settings, inspector: { selection, select, drawer } } = props
   const { tab, expanded, memory } = selection
   const accessible = !!thread.view?.profile
+  const [instructions, setInstructions] = useState(false)
+  useLayoutEffect(() => {
+    if (!drawer || tab !== '自定义' || !accessible) setInstructions(false)
+  }, [drawer, tab, accessible])
   const rows = accessible ? [...thread.turns].reverse() : []
   const indexed = new Map(rows.map(row => [row.id, row]))
   const items = tab === '活动' ? activityItems(rows, indexed) : []
@@ -123,13 +128,14 @@ export function InkActivityPanel(props: Props) {
               <time dateTime={row.at}>{timestamp(row.at)}</time></span>
           </button>)}
         </div>}
-        {tab === '自定义' && <div className="ink-custom">
-          <button onClick={edit}><PencilLine/>编辑名字和形象</button>
-          <button onClick={settings}><Settings/>伙伴设置</button>
-          <button disabled={!accessible} onClick={event => {
+        {tab === '自定义' && <div className="ink-custom" role="group" aria-label="自定义小墨">
+          <button className="custom-row" onClick={edit}><PencilLine aria-hidden="true"/><span>编辑名字和形象</span><ChevronRight className="custom-arrow" aria-hidden="true"/></button>
+          <button className="custom-row" disabled={!accessible} onClick={() => setInstructions(true)}><FileText aria-hidden="true"/><span>说明</span><ChevronRight className="custom-arrow" aria-hidden="true"/></button>
+          <button className="custom-row" onClick={settings}><Settings aria-hidden="true"/><span>伙伴设置</span><ChevronRight className="custom-arrow" aria-hidden="true"/></button>
+          <button className="custom-row" disabled={!accessible} onClick={event => {
             origin.current = event.currentTarget
             select({ tab, memory: true })
-          }}><BookOpen/>管理记忆</button>
+          }}><BookOpen aria-hidden="true"/><span>管理记忆</span><ChevronRight className="custom-arrow" aria-hidden="true"/></button>
         </div>}
         {tab !== '自定义' && !thread.olderFailed && (thread.older || thread.loadingOlder) &&
           <button className="link muted" disabled={thread.loadingOlder} onClick={() => void thread.older?.()}>
@@ -144,5 +150,6 @@ export function InkActivityPanel(props: Props) {
       {item && <ActivityDetail key={item.row.id} item={item} controls={props}/>}
       {managing && <div className="tabpage"><InkMemoryPanel thread={thread} jump={id => jump(id, 'user')}/></div>}
     </div>
+    {drawer && tab === '自定义' && accessible && instructions && <InkCustomInstructionsDialog thread={thread} close={() => setInstructions(false)}/>}
   </div>
 }

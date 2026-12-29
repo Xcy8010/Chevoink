@@ -57,25 +57,3 @@ export async function reactToTurn(tx: ControlJournal, studio: StudioBridge, owne
   await tx.save(row)
   return { ok: true, tag, ...(review && { review: true }) } as const
 }
-
-// Paragraphs belong to the same message. Only an explicit, standalone
-// boundary in the model reply requests another delivery.
-export function conversationalParts(answer: string) {
-  if (!answer.includes('[[下一条]]')) return [answer]
-  const parts: string[] = []
-  let start = 0
-  let fence = ''
-  for (const line of answer.matchAll(/^ {0,3}(`{3,}|~{3,})(.*)$|^[ \t]*\[\[下一条\]\][ \t]*$/gmu)) {
-    if (line[1]) {
-      if (!fence) fence = line[1]
-      else if (line[1].startsWith(fence) && !line[2].trim()) fence = ''
-    } else if (!fence) {
-      const part = answer.slice(start, line.index).trim()
-      if (part) parts.push(part)
-      start = line.index + line[0].length
-    }
-  }
-  const tail = answer.slice(start).trim()
-  if (tail || !parts.length) parts.push(tail)
-  return parts
-}

@@ -119,10 +119,10 @@ describe('ordered direct approvals across batches', () => {
     const req = command({ kind: 'chat', text: '先关闭本书主动建议，再恢复。', novelId: 'book' })
     await f.service.execute('a', req)
     const { entries, account } = f.store.read()
-    expect(entries.get(req.id)?.tools?.steps.slice(1).map(s => s.state)).toEqual(
-      mode === 'ordered' ? ['ok', 'ok'] : mode === 'reversed' ? ['failed', 'ok'] : ['failed'])
+    expect(entries.get(req.id)?.tools?.steps.slice(1).map(s => s.state)).toEqual(mode === 'skipped' ? ['ok'] : ['ok', 'ok'])
     expect(account.version).toBe(mode === 'ordered' ? 3 : mode === 'reversed' ? 2 : 1)
-    if (mode !== 'skipped') expect(account.bookAttention).toMatchObject([{ novelId: 'book', muted: mode !== 'ordered' }])
+    if (mode !== 'skipped') expect(account.bookAttention).toMatchObject([{ novelId: 'book', muted: mode === 'reversed' }])
+    expect(f.review).not.toHaveBeenCalled()
   })
 })
 
@@ -234,19 +234,17 @@ describe('appointment evidence in the native loop', () => {
     const name = 'agreement_cancel'
     const text = mode === 'withdrawn' ? '第二条讲什么？' : '取消第二条。'
     if (mode === 'expiry during audit' || mode === 'later message') {
-      f.review.mockImplementationOnce(async () => {
+      f.post.mockImplementationOnce(async () => {
         if (mode === 'expiry during audit') f.state.now += 61000
         else await f.store.locked('a', async tx => {
           await tx.save({ turn: { id: command({ kind: 'chat', text: '稍等' }).id, at: iso(0),
             message: '稍等', reply: { text: '' } }, epoch: tx.account.epoch, phase: 'pending',
             version: tx.account.version, fingerprint: 'synthetic' })
         })
-        return { ...receipt(''), calls: [call('report_identity_requests', { changes: [], operations: [{
-          name, args: { kind: 'remind', index: 2 }, source: text, speech: 'decision', authority: 'speaker', effective: 'now',
-        }] })] }
+        return { ...receipt(''), calls: [discover(name)] }
       })
     } else directReview(f, { name, args: { kind: 'remind', index: 2 } })
-    queueTools(f, [[discover(name)], [call(name, { agreementId: initial[1].id })]], '收到。')
+    if (mode !== 'withdrawn') queueTools(f, [ ...(['expiry during audit', 'later message'].includes(mode) ? [] : [[discover(name)]]), [call(name, { agreementId: initial[1].id, index: 2 })]], '收到。')
     await f.say(text)
     expect(f.store.read().account.agreements).toEqual(mode === 'ok' ? [initial[0]] : initial)
   })

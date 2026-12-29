@@ -52,6 +52,7 @@ import type {
   User,
 } from '../../../shared/contracts/index.js'
 import { buildApiUrl } from '@/app/api-base'
+import { readApiResponse, ReadNetworkError } from '@/app/read-recovery'
 import { ApiClientError } from '@/app/api-client'
 import { buildAuthHeader } from '@/lib/auth-token'
 
@@ -72,22 +73,17 @@ function normalizeFetchError(error: unknown): string {
 }
 
 async function requestData<T>(path: string, options?: RequestDataOptions): Promise<T> {
-  const controller = new AbortController()
   const timeoutMs = options?.timeoutMs ?? 30000
-  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs)
-
   try {
-    const response = await fetch(buildApiUrl(path), {
+    const { response, rawText } = await readApiResponse(buildApiUrl(path), {
       headers: {
         'Content-Type': 'application/json',
         ...buildAuthHeader(),
         ...(options?.headers ?? {}),
       },
       ...options,
-      signal: controller.signal,
-    })
+    }, { timeoutMs })
 
-    const rawText = await response.text()
     let result: ApiResponse<T> | null = null
     try {
       result = rawText ? (JSON.parse(rawText) as ApiResponse<T>) : null
@@ -113,10 +109,8 @@ async function requestData<T>(path: string, options?: RequestDataOptions): Promi
 
     return result.data
   } catch (error) {
-    if (error instanceof ApiClientError) throw error
+    if (error instanceof ApiClientError || error instanceof ReadNetworkError || options?.signal?.aborted) throw error
     throw new Error(normalizeFetchError(error))
-  } finally {
-    window.clearTimeout(timeoutId)
   }
 }
 

@@ -63,7 +63,7 @@ function observationDraft(text: string, watches: Watch[], facts: string[][], tar
       const result = fit([
         { role: 'system', content: instruction },
         { role: 'user', content: JSON.stringify({ ...context, passage }) },
-      ], tariff, available)
+      ], tariff, available, undefined, undefined, 'cloud')
       if (result && result.maxOutput >= 220) {
         const ceiling = result.ceiling - (result.maxOutput - 220) * tariff.output
         best = { draft: { ...result, ceiling, maxOutput: 220 }, length: passage.length }

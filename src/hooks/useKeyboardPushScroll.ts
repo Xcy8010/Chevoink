@@ -12,7 +12,7 @@ import type { RefObject } from 'react'
  * ready 用于容器延迟挂载的场景（如消息区加载完成后才渲染）：
  * ready 翻真时重新绑定观察器。
  */
-export function useKeyboardPushScroll(scrollRef: RefObject<HTMLElement | null>, ready = true) {
+export function useKeyboardPushScroll(scrollRef: RefObject<HTMLElement | null>, ready = true, alreadyOwnsResize?: (node: HTMLElement) => boolean) {
   useEffect(() => {
     if (!ready) {
       return
@@ -27,12 +27,12 @@ export function useKeyboardPushScroll(scrollRef: RefObject<HTMLElement | null>, 
       const nextHeight = node.clientHeight
       const shrink = previousHeight - nextHeight
       previousHeight = nextHeight
-      if (shrink <= 0) {
+      if (shrink <= 0 || alreadyOwnsResize?.(node)) {
         return
       }
       node.scrollTop += shrink
     })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [scrollRef, ready])
+  }, [scrollRef, ready, alreadyOwnsResize])
 }

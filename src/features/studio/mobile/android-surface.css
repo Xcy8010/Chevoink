@@ -1,3 +1,4 @@
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 /* Non-reader Android reports only overlap remaining inside the WebView.
    An overlay IME occupies that same edge. A resized WebView reports zero. */
 html[data-studio-android] {
@@ -13,30 +14,28 @@ html[data-studio-android] .studio-settings-page .studio-settings-sidebar > nav {
 /* A rotated phone can keep its docked assistant after switching to the
    wider layout. The phone tab bar no longer reserves space in that layout. */
 @media (min-width: 768px) {
-  html[data-studio-android] #ink-studio-outlet > #ink-dialog-layer[data-docked] {
+  html:where(:not([data-studio-pocket]))[data-studio-android] #ink-studio-outlet > #ink-dialog-layer[data-docked] {
     --ink-wide-overlap: var(--studio-overlap);
   }
 }
-@media (max-width: 767px) {
-  html[data-studio-android] {
+html:where([data-studio-pocket])[data-studio-android] {
     --dock-safe: var(--bottom-bar-inset, 0px);
     --ink-bottom: max(8px, var(--studio-overlap));
   }
-  /* Push navigation and nested tool lists already end above the tab bar.
+/* Push navigation and nested tool lists already end above the tab bar.
      Full-height overlay drawers and bottom sheets still own their inset. */
-  html[data-studio-android] [data-mobile-page] > .studio-mobile-push-navigation,
-  html[data-studio-android] .ink-tools:is([data-mode=manage], [data-mode=metadata]) .ink-browser {
+html:where([data-studio-pocket])[data-studio-android] [data-mobile-page] > .studio-mobile-push-navigation,
+ html:where([data-studio-pocket])[data-studio-android] .ink-tools:is([data-mode=manage], [data-mode=metadata]) .ink-browser {
     --ink-bottom: 8px;
   }
-  html[data-studio-android] .studio-settings-page[data-phone-index] {
+html:where([data-studio-pocket])[data-studio-android] .studio-settings-page[data-phone-index] {
     --index-floor: max(13px, var(--studio-overlap));
   }
-  html[data-studio-android] .studio-settings-page[data-phone-index] nav.ink-prefnav {
+html:where([data-studio-pocket])[data-studio-android] .studio-settings-page[data-phone-index] nav.ink-prefnav {
     margin-bottom: var(--studio-overlap);
     padding-bottom: calc(var(--index-tail) - var(--studio-overlap));
     scroll-padding-bottom: calc(var(--index-tail) - var(--studio-overlap));
   }
-}
 @media (max-width: 767px) and (max-height: 460px) {
   html[data-studio-android] .studio-settings-page[data-phone-index] {
     --index-floor: max(9px, var(--studio-overlap));

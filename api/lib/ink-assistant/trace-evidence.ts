@@ -9,7 +9,7 @@ export type DecisionCommit = NonNullable<InkRunTrace['decision']>['commit']
 // Match the recorded tool step under the owner lock. This mapping never
 // grants permission to execute or changes the state of an unspent card.
 const producers: Record<ActionOffer['action']['kind'], string[]> = {
-  quiet: ['assistant_silence'], historyDocument: ['ink_find'],
+  renameBook: ['novel_rename'], quiet: ['assistant_silence'], historyDocument: ['ink_find'],
   profile: ['assistant_profile_update'], publicProfile: ['account_profile_update'],
   submit: ['studio_delegate', 'studio_target_choose', 'studio_task_manage', 'novel_initialize', 'web_search'],
   pause: ['studio_task_manage'], withdraw: ['studio_withdraw'], draw: ['image_prepare'], restore: ['archive_restore_preview'],
@@ -34,7 +34,7 @@ export function binding(owner: string, entry: RecordEntry, origin: RecordEntry, 
   const step = origin.tools?.steps[index]
   const action = offer.action
   if (step?.state !== 'pending' || step.source !== 'model' || !producers[action.kind]?.includes(step.name) ||
-      (action.kind === 'quiet' || action.kind === 'historyDocument') && (action.owner !== owner || action.origin !== originId) ||
+      (action.kind === 'quiet' || action.kind === 'historyDocument' || action.kind === 'renameBook') && (action.owner !== owner || action.origin !== originId) ||
       action.kind === 'publicProfile' && (action.owner !== owner || action.origin !== originId) ||
       action.kind === 'restore' && (action.owner !== owner || action.originId !== originId)) return
   return { originId, offerId, index, step }

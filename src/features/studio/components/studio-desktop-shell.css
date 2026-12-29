@@ -1,6 +1,14 @@
 .studio-desktop-shell { --studio-rail-width: 52px; background: var(--studio-rail-bg, var(--app-bg)); }
 .studio-desktop-shell [data-agent-composer-editor] { min-height: 54px; }
 .studio-desktop-shell .agent-conversation-body { --agent-composer-gap: 8px; }
+/* The new Android tablet shell keeps its full layout viewport. Only the
+   center conversation grid shrinks; its fixed header and both sidebars
+   retain their layout and scroll positions. */
+@property --studio-center-ime-inset { syntax: "<length>"; inherits: false; initial-value: 0px; }
+html[data-native-tablet-ime-overlay="true"] [data-app-shell][data-studio-route="true"] { height: 100dvh; }
+html[data-native-tablet-ime-overlay="true"] .work-agent-frame [data-agent-body][data-desktop] {
+  margin-block-end: var(--studio-center-ime-inset, 0px);
+}
 .studio-task-view-toggle { display: grid; width: 28px; height: 28px; flex: none; place-items: center; border-radius: 50%; color: var(--text-secondary); }
 .studio-task-view-toggle:hover { background: var(--studio-selection); }
 .studio-task-view-toggle[aria-pressed=true] { background: #dfedf8; color: #145b89; }

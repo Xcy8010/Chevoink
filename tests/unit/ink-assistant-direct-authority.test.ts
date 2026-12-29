@@ -12,8 +12,8 @@ const dark = () => call('device_settings_apply', { patch: { theme: 'dark' } })
 const silence = () => call('assistant_silence', { silence: { zone, start: 1320, end: 480 } })
 const style = () => call('writing_preferences_update', { style: 'professional' })
 const later = { due: '2026-12-20T15:00:00+08:00', zone }
-const schedule = (agreementId: string) => call('reminder_reschedule', { agreementId, ...later })
-const cancel = (agreementId: string) => call('agreement_cancel', { agreementId })
+const schedule = (agreementId: string) => call('reminder_reschedule', { agreementId, ...later, source: 'previous', selectedText: '核对船票' })
+const cancel = (agreementId: string, index = 2) => call('agreement_cancel', { agreementId, index })
 const reminder = (text: string) => call('reminder_create', { text, due: iso(1290 * 60000), zone })
 const list = () => call('assistant_agreements')
 const reviews = (f: ReturnType<typeof fixture>) => f.model.prepare.mock.calls.map(([draft]) => draft)
@@ -161,7 +161,7 @@ describe('metered independent decisions before native direct effects', () => {
       { settings: { preferences: { detail: 'more' } } }])
   })
 
-  it('denies a hidden direct follow, global write, bulk read and silent book creation without approval', async () => {
+  it('allows the explicitly selected low-risk watches but denies a global write, bulk read and legacy book creation without approval', async () => {
     const f = await setup()
     const effect = vi.fn()
     Object.assign(f.studio, { createBlankBook: effect, globalMemory: effect, communityRead: effect })
@@ -170,9 +170,9 @@ describe('metered independent decisions before native direct effects', () => {
       call('writing_memory_save', { text: '偏好短句' }), call('book_watch', { book: target.novelTitle, text: '月色' })]
     directReview(f)
     queueTools(f, [[discover(...batch.map(c => c.function.name))], batch], '收到。')
-    await f.act({ kind: 'chat', text: '《月色》里偏好短句，这个例子如何？', novelId: 'book', sessionId: 'thread' })
+    await f.act({ kind: 'chat', text: '跟踪本任务完成情况，也关注月色。偏好短句，这个例子如何？', novelId: 'book', sessionId: 'thread' })
     expect(effect).not.toHaveBeenCalled()
-    expect(f.store.read().account.agreements).toEqual([])
+    expect(f.store.read().account.agreements).toHaveLength(2)
     expect(f.review).toHaveBeenCalledOnce()
   })
 })
@@ -195,12 +195,9 @@ describe('appointment scope and short replies', () => {
     if (mode === 'ok' || mode === 'wrong target') directReview(f, { name: 'reminder_reschedule',
       args: { kind: 'remind', text: '核对船票', due: '2026-12-20T07:00:00Z', zone } })
     else directReview(f)
-    queueTools(f, [[discover('reminder_reschedule')], [schedule(initial[mode === 'wrong target' ? 0 : 1].id)]], '收到。')
+    if (mode !== 'withdrawn') queueTools(f, [[discover('reminder_reschedule')], [schedule(initial[mode === 'wrong target' ? 0 : 1].id)]], '收到。')
     await f.say(mode === 'withdrawn' ? '核对船票也保持原样。' : '核对船票那条。')
-    const facts = JSON.stringify(reviews(f)[0].messages)
-    expect(facts.includes('后天下午三点')).toBe(!['hidden', 'expired', 'new request'].includes(mode))
-    expect(facts).not.toContain('交稿')
-    expect(facts).not.toContain(initial[0].id)
+    expect(reviews(f)).toHaveLength(0)
     expect(f.store.read().account.agreements).toEqual(mode === 'ok' ? [initial[0], { ...initial[1], due: Date.parse(later.due) }] : initial)
   })
 
@@ -217,7 +214,7 @@ describe('appointment scope and short replies', () => {
     const grant = { name: 'agreement_cancel', args: { kind: 'remind', index: 2 } }
     if (mode === 'duplicate') directReview(f, grant, grant)
     else directReview(f, grant)
-    queueTools(f, [[discover('assistant_agreements', 'agreement_cancel')], [list(), cancel(initial[1].id)]], '收到。')
+    queueTools(f, [[discover('assistant_agreements', 'agreement_cancel')], [list(), cancel(initial[1].id, mode === 'duplicate' ? 1 : 2)]], '收到。')
     await f.say('取消第二条。')
     expect(f.store.read().account.agreements).toEqual(initial)
   })

@@ -51,7 +51,7 @@ function createSurface(view: MobileView = 'assistant', drawerOpen = false, enabl
     return <div ref={swipe.root} data-testid="workspace" {...swipe.handlers}>
       <div className="studio-mobile-motion-main" data-testid="main">
         <div className="studio-mobile-tab-pages">
-          <div className="studio-mobile-tab-page" data-page="assistant" data-testid="assistant" />
+          <div className="studio-mobile-tab-page" data-page="assistant" data-testid="assistant"><div data-studio-ignore-swipe><button type="button" data-testid="welcome-card">创作提示</button></div></div>
           {swipe.showEditor && <div className="studio-mobile-tab-page" data-page="editor" data-testid="editor" />}
         </div>
         <span className="studio-mobile-tab-indicator" data-testid="indicator" />
@@ -185,4 +185,19 @@ it('returns from the editor and closes the drawer with the original reverse thre
   paint()
   expect(navigation.onDrawer).toHaveBeenCalledExactlyOnceWith(false)
   expect(navigation.onView).not.toHaveBeenCalled()
+})
+
+it.each([-1, 1])('does not capture a welcome deck horizontal gesture (%s)', direction => {
+  const { workspace, capture, onDrawer, onView } = createSurface()
+  const card = screen.getByTestId('welcome-card')
+  pointer(card, 'pointerdown', 200, 10)
+  pointer(card, 'pointermove', 200 + direction * 60, 50)
+  pointer(card, 'pointermove', 200 + direction * 125, 130)
+  pointer(card, 'pointerup', 200 + direction * 125, 180)
+  paint()
+  paint()
+  expect(workspace.dataset.swipeDragging).toBeUndefined()
+  expect(capture).not.toHaveBeenCalled()
+  expect(onDrawer).not.toHaveBeenCalled()
+  expect(onView).not.toHaveBeenCalled()
 })

@@ -162,9 +162,10 @@ export async function liveDiscussion(tx: Pick<ControlJournal, 'entry' | 'account
 // A missing receipt or an active business operation supplies metadata only.
 export function concurrentChat(account: Account, row: RecordEntry) {
   return row.phase === 'pending' && row.turn.message && !row.turn.image && !row.turn.attachmentNames &&
-    !row.picture && !row.delivery && !row.pendingDevice && !row.tools && !row.work && !row.waitingForPicture &&
+    !row.picture && !row.delivery && !row.pendingDevice &&
+    (!row.tools && !row.work || row.sentMessages && row.tools?.steps.every(step => step.name === 'assistant_message_send')) && !row.waitingForPicture &&
     row.memoryRevision === contextRevision(account) && row.version === account.version &&
-    reservations(account).some(({ hold }) => hold.phase === 'dispatched' && hold.request === row.turn.id &&
+    reservations(account).some(({ hold }) => hold.phase === 'dispatched' && (hold.request === row.turn.id || row.sentMessages && hold.turnId === row.turn.id) &&
       hold.epoch === account.epoch && hold.version === row.memoryRevision && !hold.disputed)
 }
 
@@ -184,15 +185,25 @@ export function activityKind(row: RecordEntry) {
 // references and carry their read restrictions forward just like history.
 export async function recentActivity(account: Account, studio: StudioBridge, owner: string,
   rows: RecordEntry[], at: number, scope?: string) {
-  const active = rows.filter(row => row.phase !== 'done' && !row.answeredBy && !row.outcome &&
-    !row.notification && !row.actionConsumedBy && row.version === account.version &&
-    (row.memoryRevision ?? row.version) === contextRevision(account) && Date.parse(row.turn.at) <= at &&
-    (!row.pendingDevice || row.pendingDevice.deadline > at && account.activeDevice?.request === row.turn.id) &&
-    recallable(account, row, scope)).slice(-4)
+  const active = rows.filter(row => {
+    const card = row.turn.reply.component
+    const running = card?.kind === 'task' && ['queued', 'pending', 'running'].includes(card.status)
+    // A settled request can have accepted a background task that is still
+    // running. Settings changes do not revoke that receipt or resolve it.
+    const committed = running || (studioOperation(row) || !!row.picture) &&
+      (row.phase === 'queued' || row.phase === 'unknown' || row.phase === 'cancel-pending')
+    return (row.phase !== 'done' || running) && !row.answeredBy && !row.outcome &&
+      !row.notification && !row.actionConsumedBy &&
+      (committed ? row.version <= account.version : row.version === account.version) &&
+      (row.memoryRevision ?? row.version) === contextRevision(account) && Date.parse(row.turn.at) <= at &&
+      (!row.pendingDevice || row.pendingDevice.deadline > at && account.activeDevice?.request === row.turn.id) &&
+      recallable(account, row, scope)
+  }).slice(-4)
   if (!active.length) return []
   return visibleContext(studio, owner, active.map(row => {
     if (!studioOperation(row)) return row
-    const target = row.delivery?.target ?? row.pause?.target
+    const card = row.turn.reply.component
+    const target = row.delivery?.target ?? row.pause?.target ?? (card?.kind === 'task' ? card.target : undefined)
     return { ...row, readTools: [...new Set([...recordReadTools(row), 'task_context_list'])],
       dependencies: target ? [...row.dependencies ?? [], { novelId: target.novelId, sessionId: target.sessionId }] : row.dependencies }
   }))
@@ -201,7 +212,7 @@ export async function recentActivity(account: Account, studio: StudioBridge, own
 export function activityFacts(active: RecordEntry[]) {
   if (!active.length) return
   return { 核对: '可用 assistant_tasks 核对原请求。unknown 未收到确定结果，不代表已执行或未执行。不能重发或用另一创作会话代替。',
-    记录: active.map(row => ({ 时间: row.turn.at, 类型: activityKind(row), 状态: row.phase, 步骤: row.work })) }
+    记录: active.map(row => ({ 时间: row.turn.at, 类型: activityKind(row), 状态: row.phase !== 'unknown' && row.phase !== 'cancel-pending' && row.turn.reply.component?.kind === 'task' ? row.turn.reply.component.status : row.phase, 步骤: row.work })) }
 }
 
 export function undoFacts(account: Account, action: ChatInput, at: number, session?: string) {

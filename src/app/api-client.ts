@@ -1,6 +1,7 @@
 import type { ApiFailure, ApiResponse } from '../../shared/contracts'
 import { buildAuthHeader } from '@/lib/auth-token'
 import { buildApiUrl } from './api-base'
+import { readApiResponse } from './read-recovery'
 
 export const ACCOUNT_REQUIREMENT_EVENT = 'chevoink:account-requirement'
 
@@ -26,8 +27,8 @@ export class ApiClientError extends Error {
   }
 }
 
-export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(buildApiUrl(path), {
+export async function requestJson<T>(path: string, init?: RequestInit, recovery?: { retryRead?: boolean }): Promise<T> {
+  const { response, rawText } = await readApiResponse(buildApiUrl(path), {
     credentials: 'include',
     ...init,
     headers: {
@@ -37,9 +38,14 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
       ...(init?.credentials === 'omit' ? {} : buildAuthHeader()),
       ...(init?.headers ?? {}),
     },
-  })
+  }, recovery)
 
-  const payload = (await response.json()) as ApiResponse<T>
+  let payload: ApiResponse<T>
+  try { payload = JSON.parse(rawText) as ApiResponse<T> }
+  catch (error) {
+    if (!response.ok) throw new ApiClientError('请求失败', response.status)
+    throw error
+  }
 
   if (!response.ok || !payload.success) {
     const errorPayload = payload as ApiFailure

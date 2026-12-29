@@ -16,6 +16,7 @@ export async function cancelPending(ctx: ToolContext): Promise<ToolResult> {
     row.actionConsumedBy = ctx.entry.turn.id
     delete row.studioOffer
     delete row.confirmBookTitle
+    delete row.confirmBookGenre
     delete row.turn.reply.component
     if (row.tools) delete row.tools.presentation
     await ctx.tx.save(row)

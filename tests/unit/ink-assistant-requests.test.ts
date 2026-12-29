@@ -1,5 +1,6 @@
 import { directReview } from './ink-assistant-direct.fixture.js'
 import { memoryReview, eraseItem, personalNote, workNote } from './ink-assistant-memory.fixture.js'
+import { nativeCall } from './ink-assistant-native.fixture.js'
 import { queue, noAction } from './ink-assistant-personal.fixture.js'
 import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
@@ -231,34 +232,36 @@ describe('private assistant expressed requests', () => {
     await f.adopt()
     const original = '我能替你核对前后几章的人物关系。'
     const offer = '要不要我先看看前两章的时间线？'
-    f.post.mockResolvedValueOnce(receipt(original + '\n[[下一条]]\n' + offer))
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('assistant_message_send', { text: original })] })
+    f.post.mockResolvedValueOnce(receipt(offer))
     const req = command({ kind: 'chat', text: '小墨，你会啥？' })
     const first = await f.service.execute('a', req)
-    expect(first.text).toBe(original)
+    expect(first.text).toBe(offer)
     expect(await f.service.execute('a', req)).toEqual(first)
-    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.post).toHaveBeenCalledTimes(2)
     expect(f.model.prepare.mock.calls[0][0].messages[0].content).toContain('合适时才邀请继续，用户已拒绝就别再追问')
     const view = await f.boot().view('a')
     expect(view.turns.slice(-2).map(t => t.reply.text)).toEqual([original, offer])
-    expect(view.turns.at(-1)?.replyTo).toBeUndefined()
+    expect(view.turns.at(-1)?.resultOf).toBe(req.id)
     expect(view.turns.at(-1)?.id).not.toBe(req.id)
     expect(view.inbox.received).toBe(4)
     await f.say('你是谁？')
-    expect(f.model.prepare.mock.calls[1][0].messages[1].content).not.toContain('聊天建议')
-    expect(f.model.prepare.mock.calls[1][0].messages.map(m => m.content)).toContain(offer)
+    expect(f.model.prepare.mock.calls[2][0].messages[1].content).not.toContain('聊天建议')
+    expect(f.model.prepare.mock.calls[2][0].messages.map(m => m.content)).toContain(offer)
   })
   it('keeps a concrete example with the model invitation after a multi-paragraph introduction', async () => {
     const f = fixture()
     await f.adopt()
     const intro = '我能找到你的作品和写作任务。\n\n还有上次商量过的人物关系，我也记着。'
     const question = '要不要我先帮你做一件小事？比如我看看最近哪本书还有细纲没写。'
-    f.post.mockResolvedValueOnce(receipt(intro + '\n[[下一条]]\n' + question))
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('assistant_message_send', { text: intro })] })
+    f.post.mockResolvedValueOnce(receipt(question))
     const request = command({ kind: 'chat', text: '你会啥' })
     const answer = await f.service.execute('a', request)
-    expect(answer.text).toBe(intro)
+    expect(answer.text).toBe(question)
     expect(await f.service.execute('a', request)).toEqual(answer)
     expect((await f.boot().view('a')).turns.slice(-2).map(row => row.reply.text)).toEqual([intro, question])
-    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.post).toHaveBeenCalledTimes(2)
   })
   it('does not append a system question to an introduction or nudge after a decline', async () => {
     const f = fixture()

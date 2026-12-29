@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import {useState as useFieldState} from 'react'
 import {BookOpen as PBook,Type as PTitle,AlignLeft as PText,Tags as PTag,Eye as PEye,Image as PImage,LockKeyhole as PLock,Cloud as PCloud,ChevronRight as PRight,Trash2 as PTrash} from 'lucide-react'
 import { PocketEdit } from '@/features/studio/Handheld'
@@ -113,7 +114,7 @@ export default function MetaPanel({
     </section>
   )
 
-  if(mobile && typeof window!=='undefined' && window.innerWidth<768){
+  if(mobile && typeof window!=='undefined' && isStudioPocketViewport()){
     const visibility={private:'仅自己可见',followers:'关注者可见',public:'公开可见'}[novelForm.visibility]
     const state={draft:'草稿',published:'上架中',completed:'已完结',archived:'已下架'}[novelForm.status]
     const groups=[

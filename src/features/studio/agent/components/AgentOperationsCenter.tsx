@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import { SlidingFilters, ToolSearch } from '@/features/studio/Handheld'
 import { useStudioPresence, studioInert } from '@/features/studio/components/use-studio-presence'
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react'
@@ -292,7 +293,7 @@ export default function AgentOperationsCenter({
         </header>
 
         <div className="flex min-h-0 flex-1 flex-col">
-          {embedded&&window.innerWidth<768?<SlidingFilters name="Agent 操作导航" labels={tabs.map(t=>t.label)} value={tabs.find(t=>t.id===tab)!.label} change={value=>setTab(tabs.find(t=>t.label===value)!.id)}/>:<nav className="studio-settings-operation-tabs" aria-label="Agent 操作导航">
+          {embedded&&isStudioPocketViewport()?<SlidingFilters name="Agent 操作导航" labels={tabs.map(t=>t.label)} value={tabs.find(t=>t.id===tab)!.label} change={value=>setTab(tabs.find(t=>t.label===value)!.id)}/>:<nav className="studio-settings-operation-tabs" aria-label="Agent 操作导航">
             {tabs.map((item) => (
               <button key={item.id} type="button" aria-pressed={tab === item.id} onClick={() => setTab(item.id)} className="studio-settings-button">
                 <item.icon className="h-4 w-4 shrink-0" />
@@ -308,7 +309,7 @@ export default function AgentOperationsCenter({
 
               {tab === 'tasks' ? (
                 <section>
-                  {embedded&&window.innerWidth<768?<>
+                  {embedded&&isStudioPocketViewport()?<>
    <div className="ink-task-filters"><label><input type="checkbox" checked={includeArchived} onChange={event=>setIncludeArchived(event.target.checked)}/>显示已归档</label></div>
    <ToolSearch value={query} set={setQuery} placeholder="搜索任务标题或作品名"/>
    </>:<><SectionHeader title="任务" description="查找全部作品中的 Agent 对话，快速打开、置顶或归档。" />

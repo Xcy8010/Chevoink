@@ -1,9 +1,10 @@
+import { recoverConversation, recallTerms, recallScore } from '../../api/lib/ink-assistant/archive.js'
 import { memoryReview, eraseItem, personalNote, workNote } from './ink-assistant-memory.fixture.js'
 import { queue } from './ink-assistant-personal.fixture.js'
 import { discover, queueTools, nativeCall } from './ink-assistant-native.fixture.js'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { fixture, command, receipt } from './ink-assistant.fixture.js'
+import { fixture, command, receipt, iso } from './ink-assistant.fixture.js'
 import { relevantNotes } from '../../api/lib/ink-assistant/memory-notebook.js'
 import { compact, selectedNotes } from '../../api/lib/ink-assistant/memory-context.js'
 import { conversationContext } from '../../api/lib/ink-assistant/model.js'
@@ -185,6 +186,7 @@ describe('decisions and personal memories in one long conversation', () => {
     expect(read.mock.calls[0][1].chapters.size).toBe(3)
     notes[0].basis!.savedAt++
     expect((await find()).map(n => n.id)).toEqual(['m1199', 'm1198', 'm1197'])
+    expect(read.mock.calls.at(-1)![1].chapters.size).toBeLessThanOrEqual(12)
   })
   it('bounds model input even after many long notes and keeps complete Unicode code points', () => {
     const notes = Array.from({ length: 2000 }, (_, i): Note => ({ label: i ? '旁注' + i : '旧船票',
@@ -197,5 +199,94 @@ describe('decisions and personal memories in one long conversation', () => {
     expect(Buffer.byteLength(input)).toBeLessThan(12500)
     expect(compact('🧩'.repeat(400), 150)).not.toMatch(/[\uD800-\uDFFF]/u)
     expect(input).not.toMatch(/\\ud[89a-f]\w{2}/iu)
+  })
+})
+
+describe('bounded two-level recall', () => {
+  it('recovers old distinct Chinese entities in a reordered query without broad weak-word matches', async () => {
+    const f = fixture()
+    await f.adopt()
+    const query = '蓝色船舱和旧船票的约定'
+    const work = 'book'
+    const row = (message: string, index: number, scope = work): RecordEntry => ({
+      phase: 'done', context: true, epoch: 0, version: 1, memoryRevision: 1,
+      scope, fingerprint: 'synthetic', turn: { id: randomUUID(), at: iso(-10000 + index), message, reply: { text: '' } }
+    })
+    const first = row('旧船票藏在灯塔下面。', 1)
+    const second = row('蓝色船舱的钥匙放在木盒里。', 2)
+    await f.store.locked('a', async tx => {
+      await tx.save(first); await tx.save(second)
+      await tx.save(row(second.turn.message!, 3))
+      await tx.save(row('别处作品的旧船票其实是红色。', 4, 'other'))
+      await tx.save({ ...row('旧船票是已撤回的私密设定。', 5), noArchive: true })
+      await tx.save({ ...row('旧船票是上一代身份的记录。', 6), epoch: 1 })
+      for (let i = 0; i < 240; i++) await tx.save(row('蓝色的墙上挂着船票，普通闲聊' + i, 10 + i))
+      tx.account.notes.push({ id: 'n1', scope: { kind: 'work', novelId: work }, label: '舱门', value: '蓝色船舱的钥匙放在木盒里。', updated: Date.parse(iso(-1000)) })
+      tx.account.notes.push({ id: 'other', scope: { kind: 'work', novelId: 'other' }, label: '别处', value: '旧船票的其他作品信息', updated: Date.parse(iso(-1000)) })
+    })
+    const run = async () => f.store.locked('a', async tx => {
+      const baselineStart = performance.now()
+      const literal = await tx.recall({ epoch: 0, scope: work, floor: 1, terms: [query] })
+      const baselineMs = performance.now() - baselineStart
+      const begin = performance.now()
+      const result = await recoverConversation(tx, f.studio, 'a', row('查询', 999), work, query)
+      return { literal, result, baselineMs, recallMs: performance.now() - begin }
+    })
+    const before = f.post.mock.calls.length
+    const { literal, result, baselineMs, recallMs } = await run()
+    expect(literal).toHaveLength(0)
+    expect(result?.之前的对话).toHaveLength(2)
+    expect(JSON.stringify(result)).toContain(first.turn.message)
+    expect(JSON.stringify(result)).toContain(second.turn.message)
+    expect(JSON.stringify(result)).not.toMatch(/普通闲聊|别处作品|私密设定|上一代身份|其他作品信息/u)
+    expect(result?.已确认?.[0][2]).toMatchObject({ 范围: '作品', 来源: '笔记', 更新时间: iso(-1000) })
+    expect(JSON.stringify(result).length).toBeLessThan(700)
+    expect(f.post.mock.calls.length).toBe(before)
+    console.info('recall synthetic 246 records: literal=%d/2, recall=%d/2, chars=%d, in-memory baseline=%sms recall=%sms, extra model calls=%d',
+      literal.length, result?.之前的对话.length, JSON.stringify(result).length, baselineMs.toFixed(2), recallMs.toFixed(2), f.post.mock.calls.length - before)
+    await f.store.locked('a', async tx => {
+      tx.account.notes = []
+      tx.account.recallFloor = { personal: 2, works: [] }
+    })
+    expect((await run()).result).toBeUndefined()
+  })
+
+  it('uses compound entity recall for explicit notebook lookups, not unrelated communication rules or an extra automatic inference', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.store.locked('a', async tx => {
+      tx.account.notes.push({ id: 'personal', label: '航行安排', scope: { kind: 'personal' },
+        value: '蓝羽号停泊在北门。', updated: Date.parse(iso(-100)) })
+      tx.account.notes.push({ id: 'voice', label: '昵称', scope: { kind: 'personal' },
+        value: '称呼我星野。', updated: Date.parse(iso(-99)) })
+      tx.account.notes.push({ id: 'work', label: '另一作品', scope: { kind: 'work', novelId: 'book' },
+        value: '蓝羽号停泊在南门。', updated: Date.parse(iso(-98)) })
+    })
+    const before = f.post.mock.calls.length
+    await f.say('你好。')
+    expect(f.post.mock.calls.length - before).toBe(1)
+    const start = f.post.mock.calls.length
+    queueTools(f, [[discover('assistant_memory_find')], [nativeCall('assistant_memory_find', { query: '之前关于蓝羽号的约定是什么' })]])
+    await f.say('去找一下之前记录的事情。')
+    const output = JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages.filter(m => m.role === 'tool'))
+    expect(output).toContain('蓝羽号停泊在北门')
+    expect(output).not.toContain('蓝羽号停泊在南门')
+    expect(output).not.toContain('星野')
+    expect(f.post.mock.calls.length - start).toBe(3)
+  })
+
+  it('retains contiguous single-character names, literal symbols and quoted two-character subjects; weak fragments alone do not qualify', () => {
+    const name = recallTerms('之前关于蓝羽号的约定是什么')!
+    expect(name.terms).toContain('蓝羽号')
+    expect(recallScore(name, '蓝羽号停泊在北门。')).toBeGreaterThan(0)
+    expect(recallScore(name, '关于原来的约定，不要再改了。')).toBe(0)
+    const compound = recallTerms('暗号 印章')!
+    expect(recallScore(compound, '印章是木质的。')).toBe(0)
+    expect(recallScore(compound, '印章背面刻着暗号。')).toBeGreaterThan(0)
+    const quoted = recallTerms('“印章”和蓝羽号')!
+    expect(recallScore(quoted, '印章是木质的。')).toBeGreaterThan(0)
+    const literal = recallTerms('10%_A')!
+    expect(recallScore(literal, '10%_a')).toBeGreaterThan(0)
+    expect(recallScore(literal, '10xxa')).toBe(0)
   })
 })

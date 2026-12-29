@@ -14,6 +14,14 @@ import { outgoingMotion, prepareArrival } from './message-motion'
 import { historyRetention } from './use-ink-history'
 import type { DraftScope } from './use-ink-draft'
 
+export function visibleModal(root: Document | ShadowRoot) {
+  // The chat host is not a native modal. Inside its shadow tree only a
+  // genuinely opened dialog can cover the underlying conversation.
+  const selector = root instanceof ShadowRoot ? 'dialog[open]' : 'dialog[open],[aria-modal="true"]'
+  return Array.from(root.querySelectorAll<HTMLElement>(selector))
+    .some(el => !el.closest('[aria-hidden="true"],[hidden],[inert]') && el.getClientRects().length > 0)
+}
+
 type Anchor = { line: string; offset: number; at: number }
 const anchors = new WeakMap<DraftScope, Anchor>()
 
@@ -165,13 +173,16 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         if (!shown || !displayed || displayed.received <= displayed.seen || blocked || viewer ||
           (opened && overlay()) || moving() || !document.hasFocus() ||
           document.visibilityState !== 'visible' || !sheet.isConnected || (!log.inert && !flow.following())) return
-        const modal = Array.from(document.querySelectorAll<HTMLElement>('dialog[open],[aria-modal="true"]'))
-          .some(el => !el.closest('[aria-hidden="true"],[hidden],[inert]') && el.getClientRects().length > 0)
-        if (modal) {
-          // The native navigation drawer can remain mounted after it closes.
+        const root = sheet.getRootNode()
+        const pageModal = visibleModal(document)
+        const shadowModal = root instanceof ShadowRoot && visibleModal(root)
+        if (pageModal || shadowModal) {
           // Observe only while an actual cover blocks an unread message.
-          covers.observe(document.body, { childList: true, subtree: true, attributes: true,
-            attributeFilter: ['aria-hidden', 'aria-modal', 'hidden', 'inert', 'open'] })
+          // A document observer cannot see a shadow dialog's open/close.
+          const options = { childList: true, subtree: true, attributes: true,
+            attributeFilter: ['aria-hidden', 'aria-modal', 'hidden', 'inert', 'open'] }
+          if (pageModal) covers.observe(document.body, options)
+          if (shadowModal) covers.observe(root, options)
           return
         }
         if (!log.inert) return ink.viewed(displayed)
@@ -216,7 +227,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         if (!sheet.isConnected || current.current.ink.owner !== owner || current.current.ink.identity?.epoch !== ink.identity?.epoch) return
         await current.current.thread.retryOne(id)
       },
-      act(action) { if (current.current.thread.send(action)) { actions.hide(); flow.end(true) } },
+      act(action) { if (!current.current.thread.send(action)) return false; actions.hide(); flow.end(true); return true },
       navigate(path, sessionId) {
         const live = current.current.ink
         if (!sheet.isConnected || live.owner !== owner || live.identity?.epoch !== ink.identity?.epoch) return
@@ -356,11 +367,12 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         const openingPage = !current.current.thread.view && !turns.length && !reconnect
         log.classList.toggle('has-older', paged || openingPage)
         log.setAttribute('aria-busy', String(loadingOlder || openingPage))
-        list.render(turns, ephemeral, profileChoice, composing, paged, considering)
+        const waiting = list.render(turns, ephemeral, profileChoice, composing, paged, considering)
         first = turns[0]?.id || ''
         if (before?.isConnected && offset !== undefined) log.scrollTop += before.getBoundingClientRect().top - offset
-        const thinking = considering || !opening && turns.some(turn => turn.pending && turn.id !== composing)
-        flow.work(pending?.activity?.kind || (thinking ? 'thinking' : ''))
+        const thinking = considering || !opening && waiting
+        const work = pending?.activity?.kind
+        flow.work(work && work !== 'thinking' ? work : thinking ? 'thinking' : '')
         flow.reconnect(reconnect)
         flow.end()
         if (!loaded && current.current.thread.view) restorePosition()

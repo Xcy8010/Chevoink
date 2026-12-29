@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { allowance, emptyBudget, paidCaps, reservations, reserve, settle } from '../../api/lib/ink-assistant/allowance.js'
+import { nativeCall } from './ink-assistant-native.fixture.js'
+import { modelReply } from '../../api/lib/ink-assistant/model.js'
 import { command, fixture, origin, receipt, tariff } from './ink-assistant.fixture.js'
 
 function latch<T>() {
@@ -77,23 +79,32 @@ describe('independent messages in one assistant conversation', () => {
     expect(JSON.stringify(f.model.prepare.mock.calls[1][0].messages)).not.toContain('最后一盏灯')
   })
 
-  it('publishes a short conversational burst once, with distinct ids but a single charge', async () => {
+  it('publishes autonomous early messages once with distinct ids and one charge per provider receipt', async () => {
     const f = fixture()
     await f.adopt()
     const req = chat('刚到家，今天总算把开头写完啦')
     const parts = ['写完开头啦，真好！🎉', '那封信最后还是没拆吗？', '我还惦记着邮戳呢。']
-    f.post.mockResolvedValueOnce(receipt(parts.join('\n[[下一条]]\n')))
+    const sent = latch<void>()
+    const finish = latch<ReturnType<typeof receipt>>()
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: parts.map(text => nativeCall('assistant_message_send', { text })) })
+    f.post.mockImplementationOnce(async () => { sent.resolve(); return finish.promise })
     const received = (await f.view()).inbox.received
-    await f.service.execute('a', req)
+    const pending = f.service.execute('a', req)
+    await sent.promise
+    const early = await f.boot().view('a')
+    expect(early.turns.find(t => t.id === req.id)?.pending).toBeTruthy()
+    expect(early.turns.slice(-3).map(turn => turn.reply.text)).toEqual(parts)
+    finish.resolve(modelReply({ id: randomUUID(), usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }, choices: [{ message: { content: '' }, finish_reason: 'stop' }] }, false))
+    await pending
     await f.boot().execute('a', req)
     const view = await f.view()
     const burst = view.turns.slice(-3)
     expect(burst.map(turn => turn.reply.text)).toEqual(parts)
     expect(new Set(burst.map(turn => turn.id))).toHaveProperty('size', 3)
-    expect(burst[0].id).toBe(req.id)
+    expect(burst[0].id).not.toBe(req.id)
     expect(view.inbox.received).toBe(received + 3)
-    expect(f.post).toHaveBeenCalledOnce()
-    expect(f.store.read().charges).toHaveLength(1)
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.store.read().charges).toHaveLength(2)
     await f.say('对，他不敢拆')
     const context = f.model.prepare.mock.calls.at(-1)![0].messages.map(m => m.content)
     expect(context).toEqual(expect.arrayContaining(parts))
@@ -104,6 +115,7 @@ describe('independent messages in one assistant conversation', () => {
     ['你会啥', '我能查人物关系。\n\n要不要我先看看前两章的时间线？'],
     ['你会啥', '我能查人物关系。要不要我先看看前两章的时间线？'],
     ['举个例子', '示例：\n```txt\n[[下一条]]\n```'],
+    ['举个例子', '示例：\n[[下一条]]\n这是普通字符。'],
     ['帮我写一段开头', '灰蓝的海。\n\n一封干燥的信。'],
     ['我刚读到这里', '有人没走。\n\n| 人 | 去向 |\n|---|---|\n| 黎 | 灯塔 |'],
     ['今天做点什么好？', '可以做两件事。\n\n1. 读书\n2. 休息'],

@@ -46,3 +46,47 @@ it('prioritizes unfinished work over 1000 newer messages, isolates owners, versi
   expect(f.studio.send).not.toHaveBeenCalled()
   expect(f.pictures.draw).not.toHaveBeenCalled()
 })
+
+it('finds an older authorized running task in another work then checks its actual current session state, without restarting it', async () => {
+  const f = fixture()
+  await f.adopt()
+  const other = { novelId: 'book-b', sessionId: 'thread-b', novelTitle: '夜航', title: '续章' }
+  const inaccessible = { novelId: 'book-c', sessionId: 'thread-c', novelTitle: '不可访问的作品', title: '私有任务' }
+  f.studio.readable.mockImplementation(async owner => ({
+    books: new Set(owner === 'a' ? ['book', other.novelId] : []),
+    sessions: new Map(owner === 'a' ? [['thread', 'book'], [other.sessionId, other.novelId]] : []),
+    chapters: new Map(),
+  }))
+  f.studio.booksNamed.mockImplementation(async (owner, title) => owner === 'a' && title === other.novelTitle ? [other.novelId] : [])
+  f.studio.lookup.mockImplementation(async (owner, session, book) =>
+    owner === 'a' && session === other.title && book === other.novelId ? [other] : [])
+  f.studio.taskState.mockResolvedValue({ target: other, runId: 'live-b', state: 'done' })
+  const row = (target: typeof other): RecordEntry => ({
+    phase: 'done', version: 1, epoch: 0, scope: target.novelId, fingerprint: 'local',
+    turn: { id: randomUUID(), at: new Date(origin - 60_000).toISOString(), message: '原始请求', reply: {
+      text: '', component: { kind: 'task', target, by: '小墨', status: 'running' },
+    } },
+  })
+  await f.store.locked('a', async tx => {
+    await tx.save(row(other))
+    await tx.save(row(inaccessible))
+    for (let n = 0; n < 45; n++) await tx.save({
+      phase: 'done', epoch: 0, version: 1, fingerprint: 'newer', context: true,
+      turn: { id: randomUUID(), at: new Date(origin - n).toISOString(), message: '后续闲聊' + n, reply: { text: '好。' } },
+    })
+  })
+  await f.store.locked('b', tx => tx.save(row({ ...other, novelTitle: '另一个账号的作品' })))
+  queueTools(f, [[discover('assistant_tasks', 'studio_task_status')], [nativeCall('assistant_tasks')],
+    [nativeCall('studio_task_status', { book: other.novelTitle, session: other.title })]], '任务已经有结果了。')
+  await f.act({ kind: 'chat', text: '帮我看看所有任务，再核对夜航中的续章任务现在怎么样了。',
+    novelId: 'book', sessionId: 'thread', situation: { page: 'studio', entry: 'chat' } })
+  const tools = f.model.prepare.mock.calls.at(-1)![0].messages.filter(message => message.role === 'tool')
+  const saved = JSON.parse(tools.at(-2)!.content)
+  const current = JSON.parse(tools.at(-1)!.content)
+  expect(saved.data).toEqual(expect.arrayContaining([expect.objectContaining({ work: '夜航', session: '续章', status: 'running' })]))
+  expect(JSON.stringify(saved)).not.toMatch(/不可访问的作品|另一个账号的作品|原始请求/u)
+  expect(current.data).toMatchObject({ target: '《夜航》「续章」', state: 'done' })
+  expect(f.studio.taskState).toHaveBeenCalledWith('a', other.novelId, other.sessionId, undefined)
+  expect(f.studio.send).not.toHaveBeenCalled()
+  expect(f.pictures.draw).not.toHaveBeenCalled()
+})

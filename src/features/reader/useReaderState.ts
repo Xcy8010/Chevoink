@@ -45,6 +45,10 @@ async function fetchReaderPayload(
   fromStudio: boolean,
 ): Promise<ReaderPayload> {
   if (!fromStudio) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const cached = getCachedReaderPayload(novelId, chapterId)
+      if (cached) return { ...cached, fromOfflineCache: true }
+    }
     try {
       const payload = await getReaderPayload(novelId, chapterId)
       // 读成功的章节落一份本地缓存：断网时回落它继续阅读（番茄式离线体验）
@@ -166,9 +170,11 @@ export function useReaderState() {
       return fetchReaderPayload(novelId, chapterId, fromStudio)
     },
     enabled: Boolean(novelId && chapterId),
-    // 断网时 fetch 直接失败：不空转重试，立刻落错误态（缓存兜底已在 queryFn 内做）；
-    // 创作预览的结构化错误才少量重试
-    retry: (failureCount, error) => fromStudio && error instanceof ApiClientError && failureCount < 2,
+    // Public reading can immediately display offline chapters; on reconnect
+    // refresh the offline copy even before the normal five-minute stale time.
+    networkMode: fromStudio ? 'online' : 'always',
+    refetchOnReconnect: query => query.state.data?.fromOfflineCache ? 'always' : true,
+    retry: false,
     // 预取未命中时旧章数据作占位：换章等待期间不闪骨架屏、不重挂阅读器，
     // 布局层以 reader.currentChapter.id === chapterId 判断数据新鲜度后再动页码
     placeholderData: keepPreviousData,

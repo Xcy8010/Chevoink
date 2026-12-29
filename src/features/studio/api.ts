@@ -2,6 +2,7 @@ import { COVER_DESIGN_CLIENT_TIMEOUT_MS } from '../../../shared/cover-prompt-tim
 import { PROVIDER_QUOTA_EXCEEDED_MESSAGE } from '../../../shared/agent-interruption'
 import type { PlanLinkFields, PlanMetadataPatch } from '../../../shared/contracts/novel-plans'
 import { buildApiUrl } from '@/app/api-base'
+import { readApiResponse, ReadNetworkError } from '@/app/read-recovery'
 import { ApiClientError, notifyAccountRequirement } from '@/app/api-client'
 import { buildAuthHeader } from '@/lib/auth-token'
 import type {
@@ -109,13 +110,9 @@ function normalizeResponseError(path: string, status: number, message?: string, 
 }
 
 export async function requestData<T>(path: string, options?: RequestDataOptions): Promise<T> {
-  const controller = new AbortController()
   const timeoutMs = options?.timeoutMs ?? 30000
-  const timeoutId =
-    timeoutMs > 0 ? window.setTimeout(() => controller.abort(), timeoutMs) : null
-
   try {
-    const response = await fetch(buildApiUrl(path), {
+    const { response, rawText } = await readApiResponse(buildApiUrl(path), {
       ...options,
       credentials: 'include',
       headers: {
@@ -123,10 +120,8 @@ export async function requestData<T>(path: string, options?: RequestDataOptions)
         ...buildAuthHeader(),
         ...(options?.headers ?? {}),
       },
-      ...(timeoutMs > 0 ? { signal: controller.signal } : {}),
-    })
+    }, { timeoutMs })
 
-    const rawText = await response.text()
     let result: ApiResponse<T> | null = null
 
     if (rawText) {
@@ -155,12 +150,8 @@ export async function requestData<T>(path: string, options?: RequestDataOptions)
 
     return result.data
   } catch (error) {
-    if (error instanceof ApiClientError) throw error
+    if (error instanceof ApiClientError || error instanceof ReadNetworkError || options?.signal?.aborted) throw error
     throw new Error(normalizeFetchError(error))
-  } finally {
-    if (timeoutId !== null) {
-      window.clearTimeout(timeoutId)
-    }
   }
 }
 

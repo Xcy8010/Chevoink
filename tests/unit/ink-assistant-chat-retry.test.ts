@@ -40,7 +40,17 @@ describe('retrying only the failed private assistant message', () => {
     f.post.mockResolvedValueOnce(receipt('找到了，叫《雾港来信》。'))
     const reply = await f.boot().retry('a', input)
     expect(reply.text).toContain('雾港来信')
-    expect(f.model.prepare.mock.calls.at(-1)![0].messages).toEqual(previous)
+    const retried = f.model.prepare.mock.calls.at(-1)![0].messages
+    const beforeFacts = JSON.parse(previous[1].content.slice('参考资料\n'.length))
+    const afterFacts = JSON.parse(retried[1].content.slice('参考资料\n'.length))
+    expect(afterFacts.墨域资料.当前时间).toBe(new Date(f.state.now).toISOString())
+    expect(afterFacts.墨域资料.原请求时间).toBe(beforeFacts.墨域资料.当前时间)
+    // Only the execution clock advances; the exact original history, model
+    // tool pair and revalidated frozen business facts remain unchanged.
+    delete afterFacts.墨域资料.原请求时间
+    afterFacts.墨域资料.当前时间 = beforeFacts.墨域资料.当前时间
+    expect(afterFacts).toEqual(beforeFacts)
+    expect(retried.filter((_, i) => i !== 1)).toEqual(previous.filter((_, i) => i !== 1))
     expect(f.post).toHaveBeenCalledTimes(4)
     expect(f.store.read().charges).toHaveLength(3)
     expect(f.store.read().charges.filter(c => c.turnId === request.id)).toHaveLength(2)

@@ -27,7 +27,17 @@ export const framing=id=>{
   return 'scale:'+scale+';translate:0 '+(lift*100)+'%;pointer-events:none;'+(scale>1?'clip-path:inset(23% 22% 22%);':'')
 }
 export const still = new URL('./assets/master.png',import.meta.url).href
-export function player(host, change = ()=>{}, travel = ()=>{}, initial=0) {
+export function portraitStill(id) {
+  const fish=id===3,p=profiles[fish?3:0]
+  return {
+    background:fish?
+      'url("'+new URL('./assets/fish-turns.webp',import.meta.url).href+'") 14.285714% 50% / 800% 500% no-repeat':
+      'url("'+still+'") center / contain no-repeat',
+    translate:'0 '+(p.lift*100)+'%',
+    scale:fish?String(344*p.scale/640):'1'
+  }
+}
+export function player(host, change = ()=>{}, travel = ()=>{}, initial=0, preview=false) {
   let who=initial===3?3:0
   // Until a decoded frame is available, use the same artwork as the idle
   // clip. Fish frame 17 is the forward-facing pose in the 8 by 5 gaze atlas.
@@ -35,18 +45,52 @@ export function player(host, change = ()=>{}, travel = ()=>{}, initial=0) {
   poster.setAttribute('aria-hidden','true')
   poster.style.cssText='position:absolute;inset:0;pointer-events:none'
   function showStill(){
-    const p=profiles[who]
-    poster.style.background=who===3?
-      'url("'+new URL('./assets/fish-turns.webp',import.meta.url).href+'") 14.285714% 50% / 800% 500% no-repeat':
-      'url("'+still+'") center / contain no-repeat'
-    poster.style.translate='0 '+(p.lift*100)+'%'
-    poster.style.scale=who===3?String(344*p.scale/640):'1'
+    Object.assign(poster.style,portraitStill(who))
     poster.hidden=false
   }
   host.append(poster)
   showStill()
   const videos = new Map()
   let front, ticket = 0, current = '', background = 'idle', frozen = true
+  // The editor must keep its correctly selected still until the decoder
+  // presents a nonempty frame, not merely until play() resolves.
+  let pendingFrame, sample
+  function cancelPreviewFrame(){
+    if(pendingFrame){pendingFrame.video.cancelVideoFrameCallback?.(pendingFrame.id);pendingFrame=null}
+  }
+  function previewFrame(video, valid, present){
+    const fallback=()=>{
+      video.pause()
+      if(front){front.pause();front.classList.remove('front');front=null}
+      showStill()
+    }
+    if(typeof video.requestVideoFrameCallback!=='function'){fallback();return}
+    if(!sample){
+      const canvas=document.createElement('canvas')
+      canvas.width=canvas.height=16
+      sample={ctx:canvas.getContext('2d',{willReadFrequently:true})}
+    }
+    if(!sample.ctx){fallback();return}
+    let attempts=0
+    const next=()=>{
+      const request={video,id:video.requestVideoFrameCallback(()=>{
+        if(pendingFrame===request)pendingFrame=null
+        if(!valid())return
+        const {ctx}=sample
+        try{
+          if(video.readyState>=2){
+            ctx.clearRect(0,0,16,16)
+            ctx.drawImage(video,0,0,16,16)
+            if(ctx.getImageData(0,0,16,16).data.some((channel,i)=>i%4===3&&channel>8)){present();return}
+          }
+        }catch{/* Keep the original artwork if a frame cannot be sampled. */}
+        if(++attempts<6)next()
+        else fallback()
+      })}
+      pendingFrame=request
+    }
+    next()
+  }
   let sequence = null, frame = 0, quiet = false, idleTurns = 0
   const cuddle=headResponse(host)
   const legs=walkLayer(host,travel)
@@ -89,6 +133,7 @@ export function player(host, change = ()=>{}, travel = ()=>{}, initial=0) {
     frame = requestAnimationFrame(()=>follow(v))
   }
   function play(name,petting=false,retrying=false) {
+    cancelPreviewFrame()
     cuddle.stop()
     if(!repertoire.includes(name))return
     const id = ++ticket
@@ -112,6 +157,7 @@ export function player(host, change = ()=>{}, travel = ()=>{}, initial=0) {
     v.onerror = ()=>{
       if(id!==ticket||frozen)return
       ++ticket
+      cancelPreviewFrame()
       showStill()
       videos.forEach(x=>{x.classList.remove('front');x.pause()})
       front = null
@@ -170,12 +216,13 @@ export function player(host, change = ()=>{}, travel = ()=>{}, initial=0) {
     // Ready media need not spend a frame behind a previously finished pose.
     // 'playing' already means the first frame is decoded. Waiting for a second
     // video frame callback here adds an entire 24 fps tick at every boundary.
-    const primed=!v.seeking&&v.readyState>=2&&v!==front
+    const primed=!preview&&!v.seeking&&v.readyState>=2&&v!==front
     const start=v.play()
     if(primed)swap()
     start.then(()=>{
       if(id!==ticket){if(v!==front&&v!==videos.get(current))v.pause();return}
-      if(!primed)swap()
+      if(preview)previewFrame(v,()=>id===ticket&&!frozen,swap)
+      else if(!primed)swap()
     }).catch(()=>{if(id===ticket)v.onerror?.()})
   }
   function resume(){
@@ -227,7 +274,7 @@ export function player(host, change = ()=>{}, travel = ()=>{}, initial=0) {
     dispose(){
       cuddle.stop()
       gaze.enable(false)
-      frozen=true;++ticket;cancelAnimationFrame(frame);legs.reset()
+      frozen=true;++ticket;cancelPreviewFrame();cancelAnimationFrame(frame);legs.reset()
       videos.forEach(v=>{v.onended=v.onerror=null;v.pause();v.removeAttribute('src');v.load();v.remove()})
       videos.clear();poster.remove()
     },
@@ -236,7 +283,7 @@ export function player(host, change = ()=>{}, travel = ()=>{}, initial=0) {
       const next=id===3?3:0
       if(next===who)return
       cuddle.stop();gaze.refresh()
-      ++ticket;sequence=null;priorShow="";idleTurns=0;idleIndex=0;cancelAnimationFrame(frame);legs.reset()
+      ++ticket;cancelPreviewFrame();sequence=null;priorShow="";idleTurns=0;idleIndex=0;cancelAnimationFrame(frame);legs.reset()
       const old=front
       videos.forEach(v=>{
         v.onended=v.onerror=null;v.pause()
@@ -254,7 +301,7 @@ export function player(host, change = ()=>{}, travel = ()=>{}, initial=0) {
       gaze.enable(!b)
       if(b){
         cuddle.stop()
-        ++ticket;sequence=null;cancelAnimationFrame(frame);legs.reset()
+        ++ticket;cancelPreviewFrame();sequence=null;cancelAnimationFrame(frame);legs.reset()
         videos.forEach(v=>v.pause())
       }else play(background)
     }

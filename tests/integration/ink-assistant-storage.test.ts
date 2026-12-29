@@ -753,6 +753,11 @@ it('uses the private journal to recover distant details across ordinary addition
     await say('以后叫我阿夏。')
     const ranked = await store.locked('a', j => j.recall({ terms: ['见面', '暗号'], epoch: 0, floor: 0 }))
     expect(ranked).toHaveLength(10)
+    const split = await store.locked('a', j => j.recall({
+      terms: ['纸山雀的见面暗号是什么', '纸山雀', '暗号'], exact: '纸山雀的见面暗号是什么', minimumMatches: 2, epoch: 0, floor: 0
+    }))
+    expect(split).toHaveLength(1)
+    expect(split[0].turn.message).toContain('纸山雀')
     expect(ranked.at(-1)?.turn.message).toContain('折纸山雀')
     queueTools(f, [[nativeCall('ink_find', { area: 'history', keyword: '暗号' })]])
     await say('你还记得我们上次定的暗号吗？')

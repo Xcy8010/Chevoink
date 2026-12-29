@@ -1,9 +1,9 @@
 import type { InkAction, InkComponent, InkView } from '../../../../shared/contracts/ink-assistant'
 import { icons } from './icons.js'
 
-type Commands = { act(value: InkAction): void; navigate(path: string): void }
+type Commands = { act(value: InkAction): boolean | void; navigate(path: string): void }
 export type ProfileChoice = Pick<InkView, 'version' | 'coverQuestionId' | 'pendingReplacement'> & { nickname: string; latestUserTurnId?: string | null; deliveredAt?: string }
-type Choice = { icon: 'BookMarked' | 'BookOpen' | 'UserRound' | 'RotateCw' | 'Plus' | 'ArrowUpRight'; label: string; select(): void }
+type Choice = { icon?: 'BookMarked' | 'BookOpen' | 'UserRound' | 'RotateCw' | 'Plus' | 'ArrowUpRight'; label: string; disabled?: boolean; once?: boolean; select(): boolean | void }
 
 export function cancelChoice(id: string, events: Commands, label = '取消'): Choice {
   return { icon: 'RotateCw', label, select: () => events.act({ kind: 'actionCancel', offerId: id }) }
@@ -72,22 +72,41 @@ export function messageOptions(id: string, item: InkComponent | undefined, event
   }
 }
 
+/** Ordinary options always send the visible text through the normal composer.
+ * They are never a substitute for a typed authorization action. */
+export function quickReplyOptions(id: string, labels: string[], events: Commands, live: boolean): Choice[] {
+  return labels.map(label => ({ label, disabled: !live, once: true, select: () =>
+    live ? events.act({ kind: 'chat', text: label, replyTo: { turnId: id, side: 'ink' } }) : false }))
+}
+
 export function optionRow(key: string, choices: Choice[]) {
   const row = document.createElement('div')
   row.className = 'message-options'
   row.dataset.optionsFor = key
-  choices.forEach(({ icon, label, select }, index) => {
+  choices.forEach(({ icon, label, select, disabled, once }, index) => {
     const button = document.createElement('button')
     button.type = 'button'
     button.dataset.do = String(index + 1)
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    svg.setAttribute('viewBox', '0 0 24 24')
-    svg.setAttribute('aria-hidden', 'true')
-    svg.innerHTML = icons[icon]
+    button.disabled = !!disabled
+    if (icon) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      svg.setAttribute('viewBox', '0 0 24 24')
+      svg.setAttribute('aria-hidden', 'true')
+      svg.innerHTML = icons[icon]
+      button.append(svg)
+    }
     const text = document.createElement('span')
     text.textContent = label
-    button.append(svg, text)
-    button.onclick = select
+    button.append(text)
+    button.onclick = () => {
+      if (button.disabled) return
+      const accepted = select() === true
+      if (accepted && once) row.querySelectorAll('button').forEach(option => { option.disabled = true })
+      if (accepted && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        button.animate?.([{ opacity: .64, transform: 'scale(.985)' }, { opacity: 1, transform: 'scale(1)' }],
+          { duration: 220, easing: 'ease-out' })
+      }
+    }
     row.append(button)
   })
   return row

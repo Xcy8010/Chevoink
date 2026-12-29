@@ -1,29 +1,29 @@
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 @media (min-width:768px) {
-  [data-agent-body] .agent-process-stack :is([data-message-bubble],[data-agent-quote],[data-author-progress]) {
+  :where(html:not([data-studio-pocket])) [data-agent-body] .agent-process-stack :is([data-message-bubble],[data-agent-quote],[data-author-progress]) {
     font-size:calc(.875rem - .5px);
     font-weight:400;
   }
 }
-@media (max-width:767px) {
-  [data-agent-body] .agent-conversation-scroll > .agent-conversation-width {
+:where(html[data-studio-pocket]) [data-agent-body] .agent-conversation-scroll > .agent-conversation-width {
     padding-inline:18px;
   }
-  [data-agent-body] .agent-process-stack :is([data-message-bubble],[data-agent-quote],[data-author-progress]) {
+:where(html[data-studio-pocket]) [data-agent-body] .agent-process-stack :is([data-message-bubble],[data-agent-quote],[data-author-progress]) {
     font-size:16.5px;
     line-height:26px;
     font-weight:415;
     overflow-wrap:anywhere;
     -webkit-touch-callout:none;
   }
-  [data-agent-body] [data-message-bubble] {
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-bubble] {
     padding:12px 17px;
     border-radius:23px;
   }
-  [data-agent-body] [data-message-held] { user-select:none; -webkit-user-select:none }
-  [data-agent-body] [data-agent-quote] :is(a,button) { -webkit-touch-callout:default }
-  /* The existing controls keep their height and keyboard tab order. Ignore
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-held] { user-select:none; -webkit-user-select:none }
+:where(html[data-studio-pocket]) [data-agent-body] [data-agent-quote] :is(a,button) { -webkit-touch-callout:default }
+/* The existing controls keep their height and keyboard tab order. Ignore
      emulated :hover so a quick tap cannot reveal or activate a hidden action. */
-  [data-agent-body] [data-message-tools] {
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools] {
     display:flex;
     align-items:center;
     gap:0;
@@ -35,27 +35,27 @@
     pointer-events:none;
     transition:opacity .14s ease;
   }
-  [data-agent-body] [data-message-tools=created] { min-height:22px }
-  [data-agent-body] [data-message-tools] > time {
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools=created] { min-height:22px }
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools] > time {
     opacity:1;
     font-size:12px;
     color:var(--text-secondary);
     white-space:nowrap;
   }
-  [data-agent-body] [data-message-tools] > button {
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools] > button {
     width:40px;
     height:40px;
     color:var(--text-secondary);
     border-radius:50%;
     -webkit-tap-highlight-color:transparent;
   }
-  [data-agent-body] [data-message-tools] > button svg { width:17px; height:17px }
-  [data-agent-body] [data-message-tools]:is([data-message-open],:has(:focus-visible)) { opacity:1 !important }
-  [data-agent-body] [data-message-tools]:is([data-message-open=actions],:has(:focus-visible)) { pointer-events:auto }
-  [data-agent-body] [data-message-tools][data-message-open=time]:not(:has(:focus-visible)) > button { opacity:0 }
-  [data-agent-body] [data-message-tools][data-message-open=time]:not(:has(:focus-visible)) > time { margin:0; order:-1 }
-  [data-agent-body] [data-message-tools=author][data-message-open=time]:not(:has(:focus-visible)) > time { order:1 }
-  [data-agent-body] [data-message-tools][data-message-floating] {
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools] > button svg { width:17px; height:17px }
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools]:is([data-message-open],:has(:focus-visible)) { opacity:1 !important }
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools]:is([data-message-open=actions],:has(:focus-visible)) { pointer-events:auto }
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools][data-message-open=time]:not(:has(:focus-visible)) > button { opacity:0 }
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools][data-message-open=time]:not(:has(:focus-visible)) > time { margin:0; order:-1 }
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools=author][data-message-open=time]:not(:has(:focus-visible)) > time { order:1 }
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools][data-message-floating] {
     position:relative;
     z-index:2;
     background:color-mix(in srgb,var(--ink-card) 92%,var(--ink-primary));
@@ -64,9 +64,9 @@
     padding-inline:10px;
     transform:translateY(var(--message-offset));
   }
-  [data-agent-body] [data-message-floating][data-message-open=time] > button { display:none }
-  [data-agent-body] [data-message-tools=author][data-message-floating] { margin-left:auto; padding-inline:7px 3px }
-  [data-pocket-composer] [data-composer-toolbar] > div:last-child > button[title="停止运行"]:is([aria-label="停止运行"],[aria-label="正在停止运行"]) {
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-floating][data-message-open=time] > button { display:none }
+:where(html[data-studio-pocket]) [data-agent-body] [data-message-tools=author][data-message-floating] { margin-left:auto; padding-inline:7px 3px }
+:where(html[data-studio-pocket]) [data-pocket-composer] [data-composer-toolbar] > div:last-child > button[title="停止运行"]:is([aria-label="停止运行"],[aria-label="正在停止运行"]) {
     width:36px;
     height:36px;
     min-width:36px;
@@ -76,14 +76,13 @@
     background:#fff;
     -webkit-tap-highlight-color:transparent;
   }
-  [data-pocket-composer] [data-composer-toolbar] button[title="停止运行"] > svg {
+:where(html[data-studio-pocket]) [data-pocket-composer] [data-composer-toolbar] button[title="停止运行"] > svg {
     width:12px;
     height:12px;
     border-radius:2px;
     background:currentColor;
   }
-  [data-pocket-composer] [data-composer-toolbar] button[title="停止运行"]:disabled { opacity:.65 }
-  @media (prefers-reduced-motion:reduce) {
-    [data-agent-body] [data-message-tools] { transition:none }
+:where(html[data-studio-pocket]) [data-pocket-composer] [data-composer-toolbar] button[title="停止运行"]:disabled { opacity:.65 }
+@media (prefers-reduced-motion:reduce) {
+    :where(html[data-studio-pocket]) [data-agent-body] [data-message-tools] { transition:none }
   }
-}

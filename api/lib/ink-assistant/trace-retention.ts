@@ -21,7 +21,7 @@ function eligible(cutoff: number) {
     AND NOT d ?| ARRAY['followUp','hidden','approvalId','approvalKey','actionOffer','actionSource','actionConsumedBy',
       'confirmedAction','delivery','pause','chatRetry','pendingDevice','deviceClaim','resumeOffer','studioOffer',
       'craftOffer','profileAvatarOffer','communitySendOffer','authorModelOffer','globalMemory','waitingForPicture',
-      'picture','offer','redemption','withdrawing','resumeReceipt','approvedOrder','accepted','confirmBookTitle']
+      'picture','offer','redemption','withdrawing','resumeReceipt','approvedOrder','accepted','confirmBookTitle','confirmBookGenre']
     AND (NOT d ? 'outcome' OR d->>'outcome'='done')
     AND d#>>'{turn,id}'=id::text AND NOT (d->'turn') ? 'resentAt'
     AND jsonb_typeof(d#>'{turn,reply}')='object'

@@ -14,6 +14,7 @@ import { BookOpen, Compass, FileText, LoaderCircle, LogOut, MessageSquareMore, S
 import { requestJson } from '@/app/api-client'
 import { useToast } from '@/components/ui/toast-context'
 import { MessageUnreadContext } from './message-unread-context'
+import { usePocketViewport } from '@/lib/handheld'
 import { useDesktopStudioLayout } from '@/features/studio/components/use-workspace-layout'
 import { StudioRailContext } from './studio-rail-context'
 import SiteRail from './SiteRail'
@@ -108,6 +109,16 @@ export default function AppShell({ title, description, children }: AppShellProps
   const [headerSearchOpen, setHeaderSearchOpen] = useState(false)
   const [headerFocus, setHeaderFocus] = useState<'search' | 'controls' | null>(null)
   const desktopStudio = useDesktopStudioLayout()
+  const studioPocket = usePocketViewport()
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    // Narrow web clients preserve their previous media-sized pocket styles.
+    // Wider native pocket presentation applies only within Studio.
+    const update = () => root.toggleAttribute('data-studio-pocket', isStudioRoute ? studioPocket : window.innerWidth < 768)
+    update()
+    if (!isStudioRoute) window.addEventListener('resize', update)
+    return () => { window.removeEventListener('resize', update); root.removeAttribute('data-studio-pocket') }
+  }, [isStudioRoute, studioPocket])
   const [workspaceRail, setWorkspaceRail] = useState<HTMLElement | null>(null)
   const enteringStudio = desktopStudio && !workspaceRail && (isAuthenticated || authStatus === 'checking')
   const mobileHeader = useDeviceType() === 'mobile'

@@ -1,3 +1,4 @@
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 /* Codex Desktop 26.1123.12889.0 power slider styles, scoped to the Studio control. */
 .reasoning-control {
   --reasoning-accent: var(--text-primary);
@@ -80,10 +81,8 @@
 .reasoning-range[data-dragging] input { cursor: grabbing; }
 .reasoning-range input:disabled { cursor: default; }
 .reasoning-range:has(input:focus-visible) .reasoning-thumb::after { outline: 2px solid var(--text-secondary); }
-@media (max-width: 767px) {
-  .reasoning-range { height: 44px; }
-  .reasoning-track { inset-block: 10px; }
-}
+:where(html[data-studio-pocket]) .reasoning-range { height: 44px; }
+:where(html[data-studio-pocket]) .reasoning-track { inset-block: 10px; }
 
 .reasoning-control[data-touch] { width: min(100%, 16rem); margin-inline: auto; }
 .reasoning-control[data-touch] .reasoning-range { height: 52px; }

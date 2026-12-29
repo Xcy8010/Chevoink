@@ -69,6 +69,7 @@ type ImmersiveModePlugin = {
   exit?: () => Promise<ImmersiveInsets | void>
   enableEdgeToEdge?: () => Promise<ImmersiveInsets>
   getInsets?: () => Promise<ImmersiveInsets>
+  setStudioCenterImeOverlay?: (options: { enabled: boolean }) => Promise<ImmersiveInsets>
   addListener?: (event: 'insetsChanged', listener: (insets: ImmersiveInsets) => void) => { remove: () => Promise<void> } | Promise<{ remove: () => Promise<void> }>
 }
 
@@ -81,6 +82,10 @@ export type ImmersiveInsets = {
   immersive?: boolean
   edgeToEdge?: boolean
   measurement?: 'stable' | 'remaining'
+  /** Capability and measured remaining keyboard overlap, supplied together by newer Android shells. */
+  studioCenterImeOverlay?: boolean
+  imeBottom?: number
+  imeVisible?: boolean
 }
 
 const insetListeners = new Set<(insets: ImmersiveInsets) => void>()
@@ -98,6 +103,21 @@ function publishInsets(value: unknown) {
   return true
 }
 
+/** Subscribe to the existing native geometry stream without enabling a second
+ * edge-to-edge listener or replaying the startup transition. */
+export function subscribeNativeInsetUpdates(listener: (insets: ImmersiveInsets) => void): () => void {
+  if (!isNativeApp()) return () => {}
+  insetListeners.add(listener)
+  return () => { insetListeners.delete(listener) }
+}
+
+export async function setNativeStudioCenterImeOverlay(enabled: boolean): Promise<boolean> {
+  if (!isNativeApp()) return false
+  try {
+    const result = await nativePlugins()?.ImmersiveMode?.setStudioCenterImeOverlay?.({ enabled })
+    return publishInsets(result) && typeof result?.studioCenterImeOverlay === 'boolean'
+  } catch { return false }
+}
 /** New shells report WebView-relative geometry; older APKs omit this capability. */
 export async function refreshNativeInsets(): Promise<void> {
   if (!isNativeApp()) return

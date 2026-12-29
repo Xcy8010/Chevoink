@@ -3,8 +3,9 @@ import type { Readable } from './history.js'
 import type { Account, Note, RecordEntry } from './store.js'
 import type { ToolContext } from './tool-contract.js'
 import type { StudioBridge } from './workspace.js'
-import { selectedNotes } from './memory-context.js'
+import { communicationNotes, isCommunicationPreference, recallTopicTerms, selectedNotes } from './memory-context.js'
 import { visibleNotes } from './memory.js'
+import { customInstructionsUndo } from './custom-instructions.js'
 
 type Reader = Pick<StudioBridge, 'readable'>
 
@@ -49,20 +50,26 @@ function current(note: Note, available: Readable) {
 // Validate only the best candidates in the common path. If a chapter
 // changed, keep looking for the next usable note, never the stale revision.
 export async function relevantNotes(studio: Reader, owner: string, notes: Note[], text: string,
-  novelId?: string, limit = 10, onlyWork = false, includeUnmatched = true) {
-  const visible = visibleNotes(notes, novelId, onlyWork)
-  const ranked = selectedNotes(visible, text, limit, includeUnmatched)
+  novelId?: string, limit = 10, onlyWork = false, includeUnmatched = true, includeCommunication = false) {
+  const permitted = visibleNotes(notes, novelId, onlyWork)
+  const pinned = includeCommunication ? communicationNotes(permitted).reverse() : []
+  const visible = includeCommunication ? permitted.filter(note => !isCommunicationPreference(note)) : permitted
+  const lookupTerms = !includeUnmatched && !includeCommunication ? recallTopicTerms(text.toLowerCase()) : undefined
+  const ranked = selectedNotes(visible, text, limit, includeUnmatched, lookupTerms)
   const chapters = new Set(ranked.flatMap(n => n.basis ? [n.basis.chapterId] : []))
-  if (!chapters.size) return ranked
+  if (!chapters.size) return [...pinned, ...ranked]
   const read = (ids: Set<string>) => studio.readable(owner, { books: new Set(), sessions: new Set(), chapters: ids })
   const available = await read(chapters)
-  if (ranked.every(n => current(n, available))) return ranked
-  const missing = new Set(visible.flatMap(n => n.basis && !chapters.has(n.basis.chapterId) ? [n.basis.chapterId] : []))
+  if (ranked.every(n => current(n, available))) return [...pinned, ...ranked]
+  // Fill holes from a second bounded shortlist. Do not read the chapters of
+  // every unrelated note merely because one top entry was superseded.
+  const reserve = selectedNotes(visible.filter(n => !ranked.includes(n)), text, Math.max(limit * 3, 12), includeUnmatched, lookupTerms)
+  const missing = new Set(reserve.flatMap(n => n.basis && !chapters.has(n.basis.chapterId) ? [n.basis.chapterId] : []))
   if (missing.size) {
     const other = await read(missing)
     for (const [id, chapter] of other.chapters) available.chapters.set(id, chapter)
   }
-  return selectedNotes(visible.filter(n => current(n, available)), text, limit, includeUnmatched)
+  return [...pinned, ...[...ranked, ...reserve].filter(n => current(n, available)).slice(0, limit)]
 }
 
 // A remembered decision can point to a specific revision without copying
@@ -91,9 +98,10 @@ export function includeNoteSources(entry: RecordEntry, notes: Note[]) {
 
 export async function memoryPage(studio: Reader, owner: string, account: Account, before?: string): Promise<InkMemories> {
   const { version, epoch, profile } = account
-  const page: InkMemories = { epoch, version, items: [] }
+  const page: InkMemories = { epoch, version, items: [], ...(!before && { customInstructions: account.customInstructions ?? '', customInstructionsUndo: customInstructionsUndo(account) }) }
   if (!profile) return page
-  const ordered = account.notes.slice().reverse().sort((a, b) => b.updated - a.updated)
+  const ordered = account.notes.slice().reverse().sort((a, b) => Number(isCommunicationPreference(b)) - Number(isCommunicationPreference(a)) || b.updated - a.updated)
+  const applied = new Set(account.assistantMemoryDisabled ? [] : communicationNotes(visibleNotes(account.notes)).map(note => note.id))
   const start = before ? ordered.findIndex(n => n.id === before) + 1 : 0
   if (before && !start) return page
   for (let i = start; i < ordered.length; i += 40) {
@@ -104,7 +112,7 @@ export async function memoryPage(studio: Reader, owner: string, account: Account
     for (const { basis, ...note } of rows) {
       if (note.scope.kind === 'work' && !live?.books.has(note.scope.novelId)) continue
       if (page.items.length === 30) return { ...page, before: page.items[29].id }
-      const item: InkMemory = note
+      const item: InkMemory = { ...note, ...(isCommunicationPreference({ ...note, basis }) && { preference: 'communication', preferenceActive: applied.has(note.id) }) }
       if (note.scope.kind === 'work') item.workTitle = live?.names?.get(note.scope.novelId)
       if (basis && live && !current({ ...note, basis }, live)) item.stale = true
       page.items.push(item)

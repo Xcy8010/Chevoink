@@ -8,9 +8,11 @@ export const meQueryKey = ['community', 'me'] as const
 function createQueryClient() {
   return new QueryClient({
     defaultOptions: {
+      mutations: { retry: false },
       queries: {
         refetchOnWindowFocus: false,
-        retry: 1,
+        // API read transport owns bounded retries; query functions may also perform POST.
+        retry: false,
         staleTime: 30_000,
       },
     },

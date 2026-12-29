@@ -87,8 +87,8 @@ async function exercise(f: Fixture, id: number, rounds: ReturnType<typeof call>[
   expect(drafts[0].messages.at(-1)?.content).toBe(text)
   expect(drafts[0].tools).toEqual(nativeTools())
   const reviews = drafts.filter(d => d.tools?.[0]?.function.name === 'report_identity_requests')
-  // Pending cancellation (34/36/48) and rescheduling (44) have direct effects.
-  expect(reviews).toHaveLength([1, 2, 3, 4, 5, 8, 10, 25, 34, 36, 38, 44, 45, 48, 52].includes(id) ? 1 : 0)
+  // Owner- and state-bound pending cancellation (34/36/48) and reminder rescheduling (44) no longer need a second semantic reviewer.
+  expect(reviews).toHaveLength([1, 2, 3, 4, 5, 8, 10, 25, 38, 45, 52].includes(id) ? 1 : 0)
   expect(drafts).toHaveLength(rounds.length + 1 + reviews.length)
   const receipts = drafts.at(-1)!.messages.filter(m => m.role === 'tool')
   expect(receipts.map(m => m.tool_call_id)).toEqual(rounds.flat().map(c => c.id))
@@ -239,12 +239,13 @@ describe('target selection, confirmation and independent operations', () => {
     expect(row.actionOffer?.action).toMatchObject({ kind: 'draw' })
   })
 
-  it.each([31, 35])('case %i needs confirmation before taking a name from the prior turn', async id => {
+  it.each([31, 35])('case %i resolves the explicitly selected prior companion name directly', async id => {
     const f = await setup()
     await f.act({ kind: 'chat', ...address, text: '星野和Nova，这两个怎么样' })
-    const { row } = await exercise(f, id, [[rename('Nova')]], ['pending'])
-    expect(row.actionOffer?.action).toMatchObject({ kind: 'profile', name: 'Nova' })
-    expect(f.store.read().account.profile?.name).toBe('小墨')
+    const { row } = await exercise(f, id, [[call('assistant_profile_update', {name:'Nova', source:prompts[id-1]})]], ['ok'])
+    expect(row.actionOffer).toBeUndefined()
+    expect(f.store.read().account.profile?.name).toBe('Nova')
+    expect(f.review).not.toHaveBeenCalled()
     expect(f.studio.account).not.toHaveBeenCalled()
   })
 

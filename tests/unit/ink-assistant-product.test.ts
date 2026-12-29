@@ -102,14 +102,14 @@ describe('小墨的产品身份和站内使用说明', () => {
     expect(result.split('\n\n')).toEqual(['嗨 👋', expect.stringMatching(/启创墨域.*Nova.*小墨模型/u), work])
     expect(result).not.toMatch(/Claude|Anthropic/iu)
   })
-  it('keeps a valid multi-bubble response verbatim through a renamed chat', async () => {
+  it('keeps a valid single model reply verbatim through a renamed chat', async () => {
     const f = fixture()
     await f.adopt()
     await f.act({ kind: 'profile', name: 'Nova', look: 'fish', version: 1 })
     const bubbles = ['嗨 👋', '我是 Nova，在启创墨域用的是「小墨模型」。', '我能帮你核对不同作品的时间线。']
-    f.post.mockResolvedValueOnce(receipt(bubbles.join('\n[[下一条]]\n')))
+    f.post.mockResolvedValueOnce(receipt(bubbles.join('\n\n')))
     await f.say('小墨，你在哪个平台、你又是什么模型？')
-    expect((await f.view()).turns.slice(-3).map(row => row.reply.text)).toEqual(bubbles)
+    expect((await f.view()).turns.at(-1)?.reply.text).toEqual(bubbles.join('\n\n'))
     expect(f.post).toHaveBeenCalledOnce()
   })
   it('keeps the product team distinct from the model in a combined question', () => {

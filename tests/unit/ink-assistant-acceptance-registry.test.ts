@@ -12,7 +12,7 @@ const all = [...catalog, 'ink_find', 'ink_studio', 'ink_tools']
 // and the model-facing directory. Only task management refines by action.
 const registered = [
   ['伙伴', 'assistant_profile_get', 'read'], ['伙伴', 'assistant_profile_update', 'write'],
-  ['伙伴', 'assistant_look_update', 'write'], ['伙伴', 'user_address_preference_update', 'write'],
+  ['伙伴', 'assistant_look_update', 'write'], ['伙伴', 'user_address_preference_update', 'write'], ['伙伴', 'assistant_custom_instructions_update', 'write'],
   ['伙伴', 'assistant_usage_get', 'read'], ['平台', 'platform_help', 'read'],
   ['伙伴记忆', 'assistant_memory_toggle', 'write'], ['伙伴记忆', 'assistant_memory_find', 'read'],
   ['伙伴记忆', 'assistant_memory_save', 'write'], ['伙伴记忆', 'assistant_memory_forget', 'write'],
@@ -37,13 +37,14 @@ const registered = [
   ['提醒关注', 'book_attention_set', 'write'], ['创作进度', 'archive_restore_preview', 'confirm'],
   ['任务操作', 'ink_pending_cancel', 'write'], ['任务操作', 'studio_target_choose', 'confirm'],
   ['任务查询', 'studio_task_status', 'read'], ['任务操作', 'studio_task_manage', 'confirm'],
-  ['任务操作', 'studio_delegate', 'confirm'], ['作品管理', 'novel_blank_create', 'write'],
+  ['任务操作', 'studio_delegate', 'confirm'], ['作品管理', 'novel_blank_create', 'write'], ['作品管理', 'novel_rename', 'write'],
   ['作品管理', 'novel_initialize', 'confirm'], ['网站检索', 'web_search', 'confirm'],
   ['画图封面', 'image_prepare', 'confirm'], ['画图封面', 'image_stop', 'write'],
   ['画图封面', 'cover_preview', 'confirm'], ['账号用量', 'reset_card_preview', 'confirm'],
   ['设置导航', 'settings_link', 'read'], ['创作进度', 'studio_progress', 'read'],
   ['任务操作', 'studio_withdraw', 'confirm'], ['设备设置', 'device_settings_cancel', 'write'],
   ['设备设置', 'device_settings_get', 'read'], ['设备设置', 'device_settings_apply', 'write'],
+  ['对话', 'assistant_message_send', 'read'],
 ] as const
 const actions = { watch: 'write', pause: 'confirm', resume: 'confirm', supplement: 'confirm' }
 
@@ -56,7 +57,7 @@ describe('assistant discovery through the actual service loop', () => {
     const receipt = f.model.prepare.mock.calls[1][0].messages.at(-1)!
     const data = JSON.parse(receipt.content).data
     expect(toolRegistry.map(t => [t.group, t.definition.function.name, t.kind])).toStrictEqual(registered)
-    expect(data).toHaveLength(68)
+    expect(data).toHaveLength(registered.length + 2)
     expect(data).toStrictEqual([...registered.map(([group, name, kind]) =>
       [group, name, name === 'studio_task_manage' ? actions : kind]),
       ['创作', 'ink_find', 'read'], ['创作', 'ink_studio', 'confirm']])
@@ -80,10 +81,10 @@ describe('assistant discovery through the actual service loop', () => {
     expect(definition.description).toMatch(/watch.*核验.*不派发.*本人确认/u)
     const tool = toolRegistry.find(t => t.definition.function.name === name)!
     expect(tool).toMatchObject({ kind: 'confirm', source: 'workspace' })
-    for (const [action, kind] of Object.entries(actions)) {
+    for (const action of Object.keys(actions)) {
       const input = { action, current: true }
       expect(tool.normalize(input)).toStrictEqual(input)
-      expect(changesData(name, input)).toBe(kind === 'write')
+      expect(changesData(name, input)).toBe(false)
     }
     expect(tool.normalize({ current: true, action: 'status' })).toBeUndefined()
     expect(f.store.read().account.agreements).toHaveLength(0)

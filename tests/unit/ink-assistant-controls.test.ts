@@ -64,10 +64,10 @@ describe('assistant message controls', () => {
     expect(paper.querySelectorAll('.bubble.user')).toHaveLength(4)
     expect(list.find('first')?.querySelector('.retry-one')).toBeTruthy()
   })
-  it('keeps a picture command outside the message and sends its original source once', () => {
+  it('embeds a picture command in the owning message and sends its original source once', () => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
     const { paper, act, render, list } = mount({ kind: 'picture', url: '/api/ink-assistant/pictures/abc' })
-    const button = paper.querySelector<HTMLButtonElement>('.bubble + .message-options button')!
+    const button = paper.querySelector<HTMLButtonElement>('.bubble > .message-options button')!
     expect(button?.textContent).toBe('用作封面')
     expect(button.type).toBe('button')
     expect(button.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
@@ -111,7 +111,7 @@ describe('assistant message controls', () => {
     list.render([turn], undefined, { nickname: '旧昵称', version: 7 })
     list.render([turn], undefined, account)
     expect(paper.textContent).not.toContain('旧昵称')
-    const choice = paper.querySelector<HTMLButtonElement>('.bubble + .message-options button')!
+    const choice = paper.querySelector<HTMLButtonElement>('.bubble > .message-options button')!
     expect(choice.textContent).toBe(name)
     choice.click()
     expect(act.mock.calls).toEqual([[{ kind: 'remember', label: '称呼', scope: { kind: 'personal' }, value: name, version: 8 }]])
@@ -128,6 +128,8 @@ describe('assistant message controls', () => {
     expect(paper.querySelector('.waiting,.message-options')).toBeNull()
     list.render([turn, work])
     expect(paper.querySelector('.bubble.user')).toBe(outgoing)
+    expect(paper.querySelector('.waiting i')).toBeNull()
+    list.render([turn, { ...work, modelReadAt: work.at }])
     expect(paper.querySelector('.waiting i')).toBeTruthy()
     list.render([turn, { ...work, pending: false, acknowledgement: '我来换封面。', reply: { text: '换好了。' } }])
     expect(paper.querySelector('.waiting,.message-options')).toBeNull()
@@ -164,4 +166,30 @@ describe('assistant message controls', () => {
     expect(navigate.mock.calls).toEqual([['/studio/novel/n%2F1?session=t%2F1', 't/1']])
     expect(act).not.toHaveBeenCalled()
   })
+})
+
+it.each([
+  [{ kind: 'action', label: '确认发送邮件', detail: '测试详情' }, '确认发送邮件', { kind: 'actionConfirm', offerId: 'delivery' }],
+  [{ kind: 'authorModel', label: '确认切换模型', cancellable: true }, '确认切换模型', { kind: 'authorModelConfirm', offerId: 'delivery' }],
+  [{ kind: 'studio', label: '确认交给写作助手' }, '确认交给写作助手', { kind: 'studioConfirm', offerId: 'delivery' }],
+] as const)('embeds server-issued %o controls while preserving bubble and action identity', (item, label, expected) => {
+  const { paper, list, act, render, turn } = mount(item as InkComponent)
+  const bubble = paper.querySelector<HTMLElement>('.bubble.ink')!
+  const options = bubble.querySelector<HTMLElement>(':scope > .message-options')!
+  const buttons = Array.from(options.querySelectorAll('button'))
+  expect(buttons.map(button => button.textContent)).toEqual([label, '取消'])
+  expect(paper.querySelector('.bubble + .message-options')).toBeNull()
+  render()
+  expect(paper.querySelector('.bubble.ink')).toBe(bubble)
+  expect(bubble.querySelector('.message-options')).toBe(options)
+  expect(bubble.classList.contains('has-options')).toBe(true)
+  act.mockReturnValue(true)
+  buttons[0].click()
+  expect(act).toHaveBeenCalledExactlyOnceWith(expected)
+  render({ ...turn, reply: { text: '已完成。' } })
+  expect(paper.querySelector('.message-options')).toBeNull()
+  expect(paper.textContent).toContain('已完成。')
+  expect(paper.querySelector('.bubble.has-options')).toBeNull()
+  expect(act).toHaveBeenCalledTimes(1)
+  list.dispose()
 })

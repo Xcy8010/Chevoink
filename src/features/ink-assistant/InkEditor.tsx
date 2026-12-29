@@ -37,7 +37,7 @@ function EditDialog({ close }: { close: () => void }) {
   return <dialog aria-label="编辑伙伴" ref={ref} onCancel={close}>
     <button id="close" type="button" ref={exit} aria-label="关闭编辑" onClick={close}><X size={18}/></button>
     <form onSubmit={e => { e.preventDefault(); void save() }}>
-      <div className="portrait"><InkPortrait fish={look === 'fish'} size={132}/></div>
+      <div className="portrait"><InkPortrait fish={look === 'fish'} size={132} preview/></div>
       <label className="name" htmlFor="nickname"><PencilLine/>
         <input maxLength={24} id="nickname" autoComplete="off" aria-label="伙伴名称" spellCheck={false}
           value={name} onChange={event => setName(event.target.value)} placeholder="小墨"
@@ -45,7 +45,7 @@ function EditDialog({ close }: { close: () => void }) {
       </label>
       <div className="options" role="group" aria-label="选择形象">
         {(['ink', 'fish'] as const).map(id => <button type="button" key={id} aria-pressed={look === id} onClick={() => setLook(id)}>
-          <InkPortrait fish={id === 'fish'} quiet size={82}/><span>{id === 'ink' ? '小墨' : '大肥鱼'}</span>
+          <InkPortrait fish={id === 'fish'} size={82} still/><span>{id === 'ink' ? '小墨' : '大肥鱼'}</span>
         </button>)}
       </div>
       {status && <p role="status">{status}</p>}

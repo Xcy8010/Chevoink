@@ -1,5 +1,6 @@
+import { lazyPage } from '@/app/lazy-page'
 import ViewerLines, { type ViewerActions } from './ViewerLines'
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Element, ElementContent, Root } from 'hast'
@@ -15,7 +16,7 @@ import { useStreamingAutoFollow } from './useStreamingAutoFollow'
 import { readPlanPosition, savePlanPosition } from './plan-view-position'
 import { restoreReviewPosition, type ReviewPosition } from './review-scroll-position'
 
-const PlanRichMarkdownEditor = lazy(() => import('./PlanRichMarkdownEditor'))
+const PlanRichMarkdownEditor = lazyPage(() => import('./PlanRichMarkdownEditor'))
 
 // ProseMirror preserves whitespace. Markdown's HTML formatting newlines between
 // blocks would paint as extra lines until the editable document replaces them.

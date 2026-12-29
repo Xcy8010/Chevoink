@@ -1,3 +1,4 @@
+import { recallScore } from '../../api/lib/ink-assistant/archive.js'
 import { randomUUID } from 'node:crypto'
 import { vi } from 'vitest'
 import type { CreditAccountSummary } from '../../shared/contracts/credits.js'
@@ -103,13 +104,11 @@ export class TestStore implements InkStore {
               (!e.pendingDevice || e.turn.id === row.account.activeDevice?.request && e.pendingDevice.deadline > now) && rank(e) < 5)
             .sort((a, b) => rank(a) - rank(b)).slice(0, 41))
         },
-        recall: async ({ epoch, scope, floor, terms }) => structuredClone([...row.entries.values()].filter(e =>
+        recall: async ({ epoch, scope, floor, ...search }) => structuredClone([...row.entries.values()].filter(e =>
           !e.hidden && e.epoch === epoch && e.phase === 'done' && e.context && !e.accountContext && !e.noArchive &&
-          e.scope === scope && (e.memoryRevision ?? e.version) >= floor && terms.some(term =>
-            e.turn.message?.toLowerCase().includes(term) || e.turn.reply.text.toLowerCase().includes(term)))
-          .map(e => ({ e, score: terms.reduce((n, t) => n + (e.turn.message?.toLowerCase().includes(t)
-            ? 3 : e.turn.reply.text.toLowerCase().includes(t) ? 1 : 0), 0) }))
-          .sort((a, b) => a.score - b.score).slice(-10).map(({ e }) => e)),
+          e.scope === scope && (e.memoryRevision ?? e.version) >= floor)
+          .map(e => ({ e, score: recallScore(search, e.turn.message, e.turn.reply.text) }))
+          .filter(({ score }) => score > 0).sort((a, b) => a.score - b.score).slice(-10).map(({ e }) => e)),
         erase: async () => { row.assets.clear(); row.entries.clear() },
         charge: async item => {
           if (this.failures > 0) { this.failures--; throw Error('fixture-ledger') }

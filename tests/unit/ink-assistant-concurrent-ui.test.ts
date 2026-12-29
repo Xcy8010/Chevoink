@@ -24,8 +24,8 @@ function head(epoch = 1): InkView {
     inbox: { epoch, received: 1, seen: 1 } }
 }
 function deferred<T>() {
-  let done!: (result: T) => void, fail!: () => void
-  const wait = new Promise<T>((resolve, reject) => { done = resolve; fail = () => reject(Error('timeout')) })
+  let done!: (result: T) => void, fail!: (error?: Error) => void
+  const wait = new Promise<T>((resolve, reject) => { done = resolve; fail = error => reject(error ?? Error('timeout')) })
   return { wait, done, fail }
 }
 
@@ -113,7 +113,7 @@ afterEach(() => {
 })
 
 describe('independent assistant messages', () => {
-  it('reveals one delivery at a time, even across refetches and an intervening send', () => {
+  it('renders every delivery in the same real snapshot immediately without inventing waiting dots or timers', () => {
     vi.useFakeTimers()
     const panel = paper()
     const page = head()
@@ -123,39 +123,65 @@ describe('independent assistant messages', () => {
     page.unread = replies.map(({ id }, i) => ({ sequence: i + 2, key: id + ':ink' }))
     page.inbox.received = 4
     const outbox = createInkOutbox('writer', 1)
-    const hook = renderHook((outgoing?: { id: string; until: number }) =>
-      useMessageSequence(outbox, { ...useSyncExternalStore(outbox.subscribe, outbox.read), arrival: outgoing }, page.turns, page), { reactStrictMode: true })
-    function check(count: number) {
+    const hook = renderHook((snapshot: InkView) =>
+      useMessageSequence(outbox, useSyncExternalStore(outbox.subscribe, outbox.read), snapshot.turns, snapshot),
+      { initialProps: page, reactStrictMode: true })
+    function check() {
       const ui = hook.result.current
       panel.list.render(ui.turns, undefined, undefined, ui.composing, false, ui.typing)
-      const bubbles = Array.from(panel.page.querySelectorAll('.bubble.ink:not(.waiting)'), node => node.textContent)
-      expect(bubbles).toEqual([first.reply.text, ...items.slice(0, count)])
-      expect(!!panel.page.querySelector('.waiting')).toBe(count < 3)
-      expect(ui.displayed?.received).toBe(count + 1)
+      expect(Array.from(panel.page.querySelectorAll('.bubble.ink:not(.waiting)'), node => node.textContent))
+        .toEqual([first.reply.text, ...items])
+      expect(panel.page.querySelector('.waiting')).toBeNull()
+      expect(ui.displayed?.received).toBe(4)
     }
-    check(1)
-    act(() => vi.advanceTimersByTime(350))
-    page.inbox.seen = 2
-    page.unread = page.unread.slice(1)
-    page.turns.push({ id: 'new', at, message: '接着说', reply: { text: '' }, pending: true })
-    hook.rerender({ id: 'new', until: Date.now() + 350 })
-    expect(hook.result.current.turns.map(row => row.id)).toEqual(['first', 'part0', 'new'])
-    act(() => vi.advanceTimersByTime(360))
-    check(1)
-    act(() => vi.advanceTimersByTime(400))
-    check(2)
-    hook.rerender()
-    check(2)
-    act(() => vi.advanceTimersByTime(1200))
-    page.turns.pop()
-    hook.rerender()
-    check(3)
+    check()
+    expect(vi.getTimerCount()).toBe(0)
+    const original = panel.page.querySelector('.bubble.ink[data-turn="part0"]')
+    hook.rerender({ ...page, version: 2, unread: page.unread.slice(1), inbox: { ...page.inbox, seen: 2 } })
+    check()
+    expect(panel.page.querySelector('.bubble.ink[data-turn="part0"]')).toBe(original)
     panel.close()
   })
 
-  it('pauses in a hidden tab, skips seen history and resets the timer on account change', () => {
+  it('displays real early and final child deliveries around a later user message immediately and exactly once', () => {
     vi.useFakeTimers()
-    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const panel = paper()
+    const outbox = createInkOutbox('writer', 1)
+    const original: InkTurn = { id: 'original', at, message: '帮我先做这件事', pending: true,
+      modelReadAt: at, reply: { text: '' } }
+    const early: InkTurn = { id: 'early-child', at, resultOf: original.id, reply: { text: '这是先发的独立消息。' } }
+    const user: InkTurn = { id: 'next-user', at, message: '我再补充一点', pending: true, reply: { text: '' } }
+    const final: InkTurn = { id: 'final-child', at, resultOf: original.id, reply: { text: '原任务已经完成。' } }
+    const base = { ...head(), turns: [first, original] }
+    const hook = renderHook((page: InkView) =>
+      useMessageSequence(outbox, useSyncExternalStore(outbox.subscribe, outbox.read), page.turns, page), { initialProps: base })
+    const draw = () => {
+      const ui = hook.result.current
+      panel.list.render(ui.turns, undefined, undefined, ui.composing, false, ui.typing)
+      return Array.from(panel.page.querySelectorAll('.bubble:not(.waiting)'), el => el.textContent)
+    }
+    expect(draw()).toEqual([first.reply.text, original.message])
+    const two = { ...base, turns: [...base.turns, early], inbox: { ...base.inbox, received: 2 },
+      unread: [{ key: early.id + ':ink', sequence: 2 }] }
+    hook.rerender(two)
+    expect(draw()).toEqual([first.reply.text, original.message, early.reply.text])
+    const earlyBubble = panel.page.querySelector('[data-turn="early-child"]')
+    hook.rerender({ ...two, turns: [...two.turns, user] })
+    expect(draw()).toEqual([first.reply.text, original.message, early.reply.text, user.message])
+    const finished = { ...two, turns: [first, { ...original, pending: false }, early, user, final ],
+      inbox: { ...two.inbox, received: 3 }, unread: [...two.unread, { key: final.id + ':ink', sequence: 3 }] }
+    hook.rerender(finished)
+    expect(draw()).toEqual([first.reply.text, original.message, early.reply.text, user.message, final.reply.text])
+    hook.rerender({ ...finished, version: 2 })
+    expect(draw()).toEqual([first.reply.text, original.message, early.reply.text, user.message, final.reply.text])
+    expect(panel.page.querySelector('[data-turn="early-child"]')).toBe(earlyBubble)
+    expect(vi.getTimerCount()).toBe(0)
+    panel.close()
+  })
+
+  it('renders committed history immediately even across hidden tabs, remounts and account changes without replaying a timer', () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
     const page = head()
     page.turns.push({ id: 'next', at, reply: { text: '补充' } })
     page.inbox = { epoch: 1, received: 2, seen: 0 }
@@ -164,21 +190,16 @@ describe('independent assistant messages', () => {
     const mount = () => renderHook((outbox: typeof box) =>
       useMessageSequence(outbox, useSyncExternalStore(outbox.subscribe, outbox.read), page.turns, page), { initialProps: box })
     const popup = mount()
-    expect(popup.result.current.turns).toHaveLength(1)
+    expect(popup.result.current.turns).toHaveLength(2)
+    expect(popup.result.current.displayed).toEqual(page.inbox)
     popup.unmount()
-    page.inbox.seen = 1
     const hook = mount()
-    expect(hook.result.current.turns).toHaveLength(1)
-    hidden.mockReturnValue(true)
-    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    act(() => vi.advanceTimersByTime(5000))
-    expect(hook.result.current.turns).toHaveLength(1)
+    expect(hook.result.current.turns).toHaveLength(2)
     hidden.mockReturnValue(false)
     act(() => { document.dispatchEvent(new Event('visibilitychange')) })
     expect(hook.result.current.turns).toHaveLength(2)
-    page.inbox.seen = 0
     hook.rerender(createInkOutbox('other', 1))
-    expect(hook.result.current.turns).toHaveLength(1)
+    expect(hook.result.current.turns).toHaveLength(2)
     page.inbox.seen = 2
     page.unread = []
     hook.rerender(box)
@@ -347,10 +368,10 @@ describe('independent assistant messages', () => {
     view.close()
   })
 
-  it('keeps one indicator at the visible end even when the only pending turn is outside mounted history', () => {
+  it('keeps one indicator at the visible end when an independent drawing task is outside mounted history', () => {
     const view = paper()
     const entries: InkTurn[] = Array.from({ length: 250 }, (_, i) => ({ id: String(i), at,
-      message: '发出 ' + i, pending: i === 140, reply: { text: i === 140 ? '' : '回复 ' + i } }))
+      message: '发出 ' + i, pending: i === 140, drawing: i === 140 ? { root: '140', rank: 0 } : undefined, reply: { text: i === 140 ? '' : '回复 ' + i } }))
     view.list.render(entries)
     expect(view.page.querySelector('[data-turn="140"]')).toBeNull()
     const dots = view.page.lastElementChild
@@ -377,4 +398,143 @@ describe('independent assistant messages', () => {
     expect(animate).toHaveBeenCalledOnce()
     view.close()
   })
+})
+
+describe('silent recovery of ordinary chat transport', () => {
+  function connectivity(initial = true) {
+    let online = initial
+    vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online)
+    return (value: boolean) => {
+      online = value
+      window.dispatchEvent(new Event(value ? 'online' : 'offline'))
+    }
+  }
+
+  it('checks the same command after reconnect and consumes an existing reply without sending again', async () => {
+    const setOnline = connectivity()
+    const ui = session()
+    const status = vi.spyOn(inkApi, 'status').mockResolvedValue({ text: '已经收到' })
+    ui.send('聊一聊')
+    await act(async () => { setOnline(false); ui.requests[0].fail(new TypeError('Failed to fetch')) })
+    expect(status).not.toHaveBeenCalled()
+    expect(ui.current().sending).toBe(true)
+    await act(async () => setOnline(true))
+    await waitFor(() => expect(ui.current().sending).toBe(false))
+    expect(status).toHaveBeenCalledExactlyOnceWith(ui.requests[0].command.id, 1)
+    expect(ui.requests).toHaveLength(1)
+  })
+
+  it('resends a proven absent ordinary chat exactly once, under its original UUID', async () => {
+    const setOnline = connectivity()
+    const ui = session()
+    const status = vi.spyOn(inkApi, 'status').mockResolvedValue({ text: '', absent: true })
+    ui.send('聊一聊')
+    await act(async () => { setOnline(false); ui.requests[0].fail(new TypeError('Failed to fetch')) })
+    await act(async () => setOnline(true))
+    await waitFor(() => expect(ui.requests).toHaveLength(2))
+    expect(ui.requests[1].command).toEqual(ui.requests[0].command)
+    expect(status).toHaveBeenCalledOnce()
+    await act(async () => { ui.requests[1].fail(new TypeError('Failed to fetch again')) })
+    await waitFor(() => expect(ui.current().sending).toBe(false))
+    expect(ui.requests).toHaveLength(2)
+    expect(ui.current().uncertainCount).toBe(1)
+  })
+
+  it('never replays an uncertain provider receipt or a real business failure', async () => {
+    const setOnline = connectivity()
+    const ui = session()
+    const status = vi.spyOn(inkApi, 'status').mockResolvedValue({ text: '', delivery: 'unanswered', failure: 'unknown' })
+    ui.send('聊一聊')
+    await act(async () => { setOnline(false); ui.requests[0].fail(new TypeError('Failed to fetch')) })
+    await act(async () => setOnline(true))
+    await waitFor(() => expect(ui.current().sending).toBe(false))
+    expect(ui.requests).toHaveLength(1)
+    expect(status).toHaveBeenCalledOnce()
+    ui.send('再聊一聊')
+    const denied = Object.assign(new Error('真实额度不足'), { status: 402, code: 'INK_UNAVAILABLE' })
+    await act(async () => { ui.requests[1].fail(denied) })
+    await waitFor(() => expect(ui.current().sending).toBe(false))
+    expect(status).toHaveBeenCalledOnce()
+    expect(ui.requests).toHaveLength(2)
+  })
+
+  it('stops a queued recovery after changing accounts', async () => {
+    const setOnline = connectivity()
+    const ui = session()
+    const status = vi.spyOn(inkApi, 'status').mockResolvedValue({ text: '', absent: true })
+    ui.send('旧消息')
+    await act(async () => { setOnline(false); ui.requests[0].fail(new TypeError('Failed to fetch')) })
+    ui.change('other', 2)
+    await act(async () => setOnline(true))
+    expect(status).not.toHaveBeenCalled()
+    expect(ui.requests).toHaveLength(1)
+    expect(ui.current().turns.some(t => t.message === '旧消息')).toBe(false)
+  })
+
+  it('checks but does not replay an absent older message after the user sends a new one', async () => {
+    const setOnline = connectivity()
+    const ui = session()
+    const check = deferred<InkReply>()
+    const status = vi.spyOn(inkApi, 'status').mockReturnValue(check.wait)
+    ui.send('旧消息')
+    await act(async () => { setOnline(false); ui.requests[0].fail(new TypeError('Failed to fetch')) })
+    await act(async () => setOnline(true))
+    await waitFor(() => expect(status).toHaveBeenCalledOnce())
+    ui.send('新消息')
+    await act(async () => { check.done({ text: '', absent: true }); ui.requests[1].done({ text: '收到新消息' }) })
+    await waitFor(() => expect(ui.current().sending).toBe(false))
+    expect(ui.requests).toHaveLength(2)
+    expect(ui.messages()).toEqual(['旧消息', '新消息'])
+    expect(ui.current().uncertainCount).toBe(1)
+  })
+})
+
+it('keeps recovered chat unread before the real receipt and shows only one bubble and reply', async () => {
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  const ui = session(), view = paper()
+  vi.spyOn(inkApi, 'status').mockResolvedValue({ text: '', absent: true })
+  ui.send('新的对话')
+  online.mockReturnValue(false)
+  await act(async () => { window.dispatchEvent(new Event('offline')); ui.requests[0].fail(new TypeError('Failed to fetch')) })
+  view.draw(ui.current())
+  expect(view.page.querySelector('.waiting')).toBeNull()
+  online.mockReturnValue(true)
+  await act(async () => window.dispatchEvent(new Event('online')))
+  await waitFor(() => expect(ui.requests).toHaveLength(2))
+  const sending: InkTurn = { ...ui.echo(0), acknowledgement: undefined,
+    activity: { kind: 'thinking', state: 'running', title: '正在思考', summary: '正在思考', steps: [] } }
+  await ui.publish(sending)
+  view.draw(ui.current())
+  expect(view.page.querySelector('.ink-receipt')?.textContent).toContain('已送达')
+  expect(view.page.querySelector('.waiting')).toBeNull()
+  const read = { ...sending, modelReadAt: at }
+  await ui.publish(read)
+  view.draw(ui.current())
+  expect(view.page.querySelector('.ink-receipt')?.textContent).toContain('已读')
+  expect(view.page.querySelector('.waiting')).toBeTruthy()
+  await ui.publish({ ...read, pending: false, reply: { text: '收到。' } })
+  await act(async () => ui.requests[1].done({ text: '收到。' }))
+  await waitFor(() => expect(ui.current().sending).toBe(false))
+  view.draw(ui.current())
+  expect(view.page.querySelector('.waiting')).toBeNull()
+  expect(view.page.querySelectorAll('.bubble.user')).toHaveLength(1)
+  expect(view.page.textContent?.split('收到。')).toHaveLength(2)
+  view.close()
+})
+
+it('returns a long-offline chat to the recoverable original row instead of holding sending indefinitely', async () => {
+  vi.useFakeTimers()
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  const ui = session()
+  const status = vi.spyOn(inkApi, 'status')
+  ui.send('断网消息')
+  online.mockReturnValue(false)
+  await act(async () => { window.dispatchEvent(new Event('offline')); ui.requests[0].fail(new TypeError('Failed to fetch')) })
+  expect(ui.current().sending).toBe(true)
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_100) })
+  expect(ui.current().sending).toBe(false)
+  expect(ui.current().uncertainCount).toBe(1)
+  expect(ui.messages()).toEqual(['断网消息'])
+  expect(status).not.toHaveBeenCalled()
+  expect(ui.requests).toHaveLength(1)
 })

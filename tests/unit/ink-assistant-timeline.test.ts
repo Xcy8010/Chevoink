@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
-import { act, renderHook } from '@testing-library/react'
+import { renderHook } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import type { InkTurn, InkView } from '../../shared/contracts/ink-assistant'
 import { createInkOutbox, projectOutbox } from '@/features/ink-assistant/thread/ink-outbox'
-import { precedingAnswer, useMessageSequence } from '@/features/ink-assistant/thread/use-message-sequence'
+import { useMessageSequence } from '@/features/ink-assistant/thread/use-message-sequence'
 import { join } from '@/features/ink-assistant/thread/use-ink-history'
 import { admission, clock, groupLabel, lastUser, receiptFor, startsGroup, timeOf } from '@/features/ink-assistant/thread/timeline'
 import { prepareArrival } from '@/features/ink-assistant/thread/message-motion'
@@ -101,15 +101,20 @@ describe('assistant timeline', () => {
   })
 })
 
-it('reveals queued answers before later users without fast forwarding future replies', () => {
-  const first = { ...turn('a'), answeredBy:'answer1' }
-  const second = { ...turn('b'), replyAt:at, reply:{ text:'answer2' } }
-  const third = turn('c')
-  const tail = {id:'answer1',at,reply:{text:'answer1'}}
-  const waiting = [{key:'b:ink',sequence:3},{key:'answer1:ink',sequence:4},{key:'c:ink',sequence:5}]
-  expect(precedingAnswer([first,second],waiting,2)).toBe(2)
-  expect(precedingAnswer([first,second,third,tail],waiting,2)).toBe(3)
-  expect(precedingAnswer([first,second,third,tail,turn('d')],waiting,2)).toBe(5)
+it('renders both committed welcome messages immediately without staging an artificial greeting', () => {
+  vi.useFakeTimers()
+  try {
+    const box = createInkOutbox('writer', 1)
+    const greeting: InkTurn = { id: 'intro', at, acknowledgement: '你好。', reply: { text: '怎么称呼你？', component: { kind: 'greeting' } } }
+    const page: InkView = { epoch: 1, version: 1, profile: null, silence: null, turns: [greeting],
+      inbox: { epoch: 1, received: 2, seen: 0 }, unread: [{ key: 'intro:ack', sequence: 1 }, { key: 'intro:ink', sequence: 2 }] }
+    const hook = renderHook(() => useMessageSequence(box, useSyncExternalStore(box.subscribe, box.read), page.turns, page))
+    expect(hook.result.current.turns).toEqual([greeting])
+    expect(hook.result.current.displayed).toEqual(page.inbox)
+    expect(hook.result.current.opening).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+    hook.unmount()
+  } finally { vi.useRealTimers() }
 })
 
 it('reanchors pagination when the original oldest cached id is retried', () => {
@@ -142,9 +147,9 @@ it('never restores a desktop receipt over an already visible fast reply, includi
     const mount = () => renderHook(() =>
       useMessageSequence(box, useSyncExternalStore(box.subscribe, box.read), turns, view))
     const first = mount()
-    expect(receiptFor(first.result.current.turns, 'a', false)?.at).toBe(at)
-    act(() => vi.advanceTimersByTime(200))
+    expect(first.result.current.turns[0].reply.text).toBe('done')
     expect(receiptFor(first.result.current.turns, 'a', false)).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
     first.unmount()
     const next = mount()
     expect(receiptFor(next.result.current.turns, 'a', false)).toBeUndefined()
@@ -222,5 +227,108 @@ it.each([true, false].flatMap(phone =>
   revalidate()
   expect(list.find('id')).toBe(bubble)
   expect(motion).toHaveBeenCalledOnce()
+  list.dispose()
+})
+
+it.each([true, false])('starts normal chat dots only with its visible read receipt and stops on answer/failure (phone=%s)', phone => {
+  const { list, paper } = panel(phone)
+  const sending: InkTurn = { ...turn('chat'), pending: true,
+    activity: { kind: 'thinking', state: 'running', title: '正在思考', summary: '正在思考', steps: [] } }
+  const read = { ...sending, modelReadAt: at }
+  const reply = { ...read, pending: false, reply: { text: 'done' } }
+  const awaiting = () => !!paper.querySelector('.waiting')
+  const status = () => paper.querySelector('.ink-receipt')?.textContent
+  const render = (rows: InkTurn[], ephemeral?: string) =>
+    list.render(rows, ephemeral, { nickname: '', version: 1, ...admission({ turns: rows }) })
+  render([sending], sending.id)
+  expect(awaiting()).toBe(false)
+  expect(status()).toBeUndefined()
+  render([sending])
+  expect(awaiting()).toBe(false)
+  expect(status()).toContain('已送达')
+  render([read])
+  expect(awaiting()).toBe(true)
+  expect(status()).toContain('已读')
+  render([reply])
+  expect(awaiting()).toBe(false)
+  render([read, { ...turn('next'), pending: true }], 'next')
+  expect(awaiting()).toBe(false)
+  render([{ ...read, resentAt: '2026-12-29T00:00:00.000Z' }])
+  expect(awaiting()).toBe(false)
+  expect(status()).toContain('已送达')
+  render([{ ...read, reply: { text: '', delivery: 'not-sent' }, pending: false }])
+  expect(awaiting()).toBe(false)
+  expect(status()).toBeUndefined()
+  list.dispose()
+})
+
+it.each([true, false])('shows real pending read dots and renders the fast delivered reply without delay (phone=%s)', phone => {
+  vi.useFakeTimers()
+  try {
+    const box = createInkOutbox('writer', 1)
+    box.start(sent('chat'), false)
+    const { list, paper } = panel(phone)
+    const base: InkView = { epoch: 1, version: 1, profile: { name: '小墨', look: 'ink' },
+      turns: [{ ...turn('chat'), pending: true }], silence: null,
+      inbox: { epoch: 1, received: 0, seen: 0 } }
+    const hook = renderHook((page: InkView) =>
+      useMessageSequence(box, useSyncExternalStore(box.subscribe, box.read), page.turns, page),
+      { initialProps: base })
+    const render = (page: InkView) => {
+      const sequence = hook.result.current
+      list.render(sequence.turns, undefined, { nickname: '', version: page.version, ...admission(page) },
+        sequence.composing, false, sequence.typing)
+    }
+    render(base)
+    expect(paper.querySelector('.waiting')).toBeNull()
+    const admitted: InkView = { ...base, version: 2, turns: [{ ...turn('chat'), modelReadAt: at, pending: true }] }
+    hook.rerender(admitted)
+    render(admitted)
+    expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已读')
+    expect(paper.querySelector('.waiting')).toBeTruthy()
+    const response: InkView = { ...admitted, version: 3, inbox: { ...base.inbox, received: 1 }, unread: [{ key: 'chat:ink', sequence: 1 }],
+      turns: [{ ...turn('chat'), modelReadAt: at, replyAt: at, reply: { text: 'done' } }] }
+    hook.rerender(response)
+    render(response)
+    if (phone) expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已读')
+    else expect(paper.querySelector('.ink-receipt')).toBeNull()
+    expect(paper.querySelector('.waiting')).toBeNull()
+    expect(paper.textContent).toContain('done')
+    expect(vi.getTimerCount()).toBe(0)
+    const next: InkView = { ...response, version: 3, turns: [...response.turns, { ...turn('next'), pending: true }] }
+    hook.rerender(next)
+    render(next)
+    expect(paper.querySelector('.waiting')).toBeNull()
+    list.dispose()
+    hook.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('starts entry animations for all messages in one real delivery batch without a staggering delay', () => {
+  const { list, paper } = panel(false)
+  Object.defineProperty(paper, 'clientHeight', { value: 600 })
+  const arrive = prepareArrival(paper, paper)
+  const messages = ['早发一条', '补充另一条', '完成第三条'].map((text, i) => ({
+    id: 'delivery-' + i, at, reply: { text },
+  }))
+  list.render(messages)
+  const bubbles = Array.from(paper.querySelectorAll<HTMLElement>('.bubble.ink'))
+  expect(bubbles.map(bubble => bubble.textContent)).toEqual(messages.map(message => message.reply.text))
+  const animations = bubbles.map(bubble => {
+    const motion = vi.fn<HTMLElement['animate']>(() => ({} as Animation))
+    bubble.animate = motion
+    return motion
+  })
+  arrive()
+  for (const motion of animations) {
+    expect(motion).toHaveBeenCalledOnce()
+    expect(motion.mock.calls[0][1]).toMatchObject({ delay: 0, duration: 220 })
+  }
+  const revalidate = prepareArrival(paper, paper)
+  list.render(messages)
+  revalidate()
+  for (const motion of animations) expect(motion).toHaveBeenCalledOnce()
   list.dispose()
 })

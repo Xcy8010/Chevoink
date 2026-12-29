@@ -1,6 +1,7 @@
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 :host{all:initial;position:fixed!important;inset:0!important;display:block!important;z-index:65!important;isolation:isolate;pointer-events:none!important;font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif!important;color:#efefef!important}
 /* Stay above the desktop composer and its sticky toolbar, below dialogs. */
-@media(min-width:768px){:host(#ink-companion){z-index:110!important}}
+@media(min-width:768px){:host(#ink-companion:not([data-studio-pocket])){z-index:110!important}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 button,select,input{font:inherit;color:inherit}
@@ -8,10 +9,8 @@ button,a{border:0;display:inline-flex;align-items:center;justify-content:center;
 button:focus-visible,a:focus-visible{outline:2px solid #78acdc;outline-offset:1px}
 svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75}
 #float{position:fixed;inset:0;pointer-events:none}
-@media(max-width:767px){
-  #float[data-studio]{display:var(--ink-pet-slot,none)}
-  #float[data-studio] #buddy{outline-offset:0;border-radius:50%;translate:none!important}
-}
+:host([data-studio-pocket]) #float[data-studio]{display:var(--ink-pet-slot,none)}
+:host([data-studio-pocket]) #float[data-studio] #buddy{outline-offset:0;border-radius:50%;translate:none!important}
 #buddy{position:absolute;pointer-events:auto;width:var(--size);height:var(--size);touch-action:none;outline-offset:-16px;isolation:isolate;user-select:none;cursor:pointer}
 #buddy[data-contact="drag"]{cursor:grabbing}
 @media(prefers-reduced-motion:no-preference){#buddy{transition:opacity .16s ease}}

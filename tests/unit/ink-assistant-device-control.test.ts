@@ -111,16 +111,18 @@ it('only the original login can collect and acknowledge the exact reservation', 
   expect(f.store.read().account.lastSetting).toEqual(committed.account.lastSetting)
 })
 
-it.each(['approved', 'denied', 'wrong login', 'expired review'] as const)('uses the independently reviewed cancellation tool (%s)', async mode => {
+it.each(['approved', 'denied', 'wrong login', 'expired review'] as const)('uses the owner-bound cancellation tool (%s)', async mode => {
   const f = await reserve()
   const origin = mode === 'wrong login' ? local('second') : f.origin
   const request = chat(mode === 'denied' ? '别取消刚才的设置。' : '把刚才没生效的设置撤回。')
   if (mode === 'expired review') f.state.now += 120000
-  directReview(f, ...mode === 'denied' ? [] : [{ name: revoke, args: {} }])
-  queueTools(f, [[discover(revoke)], [nativeCall(revoke)]], '收到。')
+  f.review.mockClear()
+  if (mode !== 'denied') queueTools(f, [[discover(revoke)], [nativeCall(revoke)]], '收到。')
   await f.service.execute('a', request, origin)
   const row = f.store.read().entries.get(request.id)!
-  expect(row.tools?.steps.at(-1)).toMatchObject({ name: revoke, state: mode === 'approved' ? 'ok' : 'failed' })
+  if (mode !== 'denied') expect(row.tools?.steps.at(-1)).toMatchObject({ name: revoke, state: mode === 'approved' ? 'ok' : 'failed' })
+  else expect(row.tools?.steps).toBeUndefined()
+  expect(f.review).not.toHaveBeenCalled()
   expect(!!f.store.read().entries.get(f.request.id)?.deviceCancellation).toBe(mode === 'approved')
   const sent = JSON.stringify(f.model.prepare.mock.calls)
   for (const secret of [f.claim.nonce, f.ticket, f.origin.session]) expect(sent).not.toContain(secret)

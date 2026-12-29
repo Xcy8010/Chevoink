@@ -47,7 +47,8 @@ export function settings(account: Account, action: InkAction, now: number,
       return { text: '好，叫我' + action.name + '就行，叫小墨我也在。' }
     case 'remember': {
       if (containsCredential(action.label + ' ' + action.value)) return { text: '这条内容可能含有私密凭据，没有保存。' }
-      const item = { id: prior?.id ?? randomUUID(), scope: action.scope, label: action.label, value: action.value, updated: now }
+      const item = { id: prior?.id ?? randomUUID(), scope: action.scope, label: action.label, value: action.value, updated: now,
+        ...(prior?.preference && { preference: prior.preference }) }
       // Keep a stable newest-last tie break for decisions made in one turn
       // or corrected within the same millisecond.
       if (prior) account.notes.splice(account.notes.indexOf(prior), 1)

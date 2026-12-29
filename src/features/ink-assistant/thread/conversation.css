@@ -1,3 +1,4 @@
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 :host{all:initial;display:block;pointer-events:none!important;position:fixed!important;inset:0!important;z-index:85!important;isolation:isolate!important;font:15px/1.54 "Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif!important;text-rendering:optimizeLegibility}
 :host([hidden]),[hidden]{display:none!important}
 :host([data-docked]){position:absolute!important;inset:0!important;z-index:1!important}
@@ -133,19 +134,25 @@ header{position:relative;height:76px;flex:none;display:flex;align-items:center;j
 .ink-verbatim{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .avatar-preview{margin-top:10px;font-size:.9em;line-height:1.5}
 .avatar-preview img{display:block;width:104px;height:104px;object-fit:cover;border-radius:50%}
-.message-options button:disabled{opacity:.55;cursor:default}
 .light .jump{color:#315e97}
-.message-options{display:flex;align-items:flex-start;flex-wrap:wrap;gap:8px;max-width:100%;margin:8px 0 3px;flex:none}
+.bubble.has-options{min-width:min(236px,82%);max-width:min(87%,460px);box-sizing:border-box}
+.wide .bubble.has-options{max-width:min(86.5%,460px)}
+:host([data-docked]) .wide .bubble.has-options{max-width:min(88%,460px)}
+.message-options{display:flex;flex-direction:column;align-items:stretch;gap:6px;max-width:100%;margin:10px 0 2px;flex:none}
+.message-options:only-child{margin-top:0}
 .message-options button{
-  min-height:35px;max-width:100%;padding:7px 13px;gap:6px;border-radius:22px;
-  border:1px solid color-mix(in srgb,var(--text) 20%,transparent);
-  background:var(--bg);color:var(--text);text-align:start;font:inherit;font-size:13px;font-weight:500;line-height:1.45;
-  white-space:normal;overflow-wrap:anywhere;touch-action:manipulation;
+  display:flex;align-items:center;justify-content:flex-start;width:100%;min-height:36px;max-width:100%;padding:8px 12px;gap:8px;border-radius:9px;
+  border:0;background:color-mix(in srgb,currentColor 9%,transparent);color:inherit;text-align:start;font:inherit;font-size:13px;font-weight:500;line-height:1.45;
+  white-space:normal;overflow-wrap:anywhere;touch-action:manipulation;cursor:pointer;transition:transform .16s ease-out,opacity .16s ease-out,background-color .16s ease-out;
 }
-.message-options button span{min-width:0}
+.message-options button:disabled{opacity:.48;cursor:default}
+.message-options button:enabled:is(:active,[data-option-pressed]){transform:scale(.985);opacity:.76}
+.message-options button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.message-options button span{min-width:0;flex:1;text-align:start}
 .message-options svg{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-@media(hover:hover){.message-options button:hover{background:var(--button)}}
-@media(pointer:coarse){.message-options button{min-height:42px;padding:9px 14px;font-size:14px}}
+@media(hover:hover){.message-options button:enabled:hover{background:color-mix(in srgb,currentColor 14%,transparent)}}
+@media(pointer:coarse){.message-options button{min-height:42px;padding:9px 12px;font-size:14px}}
+@media(prefers-reduced-motion:reduce){.message-options button{transition:none}.message-options button:enabled:is(:active,[data-option-pressed]){transform:none}}
 .paper,.rx-stack{overflow-y:clip}
 .picture{display:flex;overflow:hidden;border-radius:14px;margin:0}
 .content+.picture,.picture+.content,.picture+.picture{margin-top:8px}
@@ -196,7 +203,8 @@ textarea::placeholder{color:var(--input)}
 .composeLine .ink-expand{position:absolute;top:0;right:0;width:32px;height:32px;border-radius:50%;color:var(--sub)}
 .composeLine .ink-expand svg{width:15px;height:15px}
 .composeLine .ink-expand:is(:hover,:focus-visible){color:var(--text);background:var(--button)}
-@media(max-width:767px){.wide .composeLine .ink-expand{width:40px;height:40px}.wide .composeLine .ink-expand svg{width:18px;height:18px}}
+:host([data-studio-pocket]) .wide .composeLine .ink-expand{width:40px;height:40px}
+:host([data-studio-pocket]) .wide .composeLine .ink-expand svg{width:18px;height:18px}
 .composeLine:has(.ink-voice)>:is(#attach,#send,textarea){display:none}
 .ink-voice{display:flex;align-items:center;gap:6px;width:100%;min-height:32px;grid-column:1/-1;font-size:13px}
 .ink-duration:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -207,11 +215,9 @@ textarea::placeholder{color:var(--input)}
 .ink-voice .ink-voice-send svg{width:18px;height:18px}
 @keyframes ink-listening{to{transform:rotate(1turn)}}
 @media(prefers-reduced-motion:no-preference){.ink-voice-spinner{animation:ink-listening 1s linear infinite}}
-@media(max-width:767px){
- .wide .ink-voice{min-height:44px;gap:10px}
- .wide .composer .ink-voice .ib.ink-voice-send{width:36px;height:36px;background:var(--ink-outgoing,#00a2ef);margin-right:6px}
- .wide .ink-voice .ink-voice-send svg{width:22px;height:22px}
-}
+:host([data-studio-pocket]) .wide .ink-voice{min-height:44px;gap:10px}
+:host([data-studio-pocket]) .wide .composer .ink-voice .ib.ink-voice-send{width:36px;height:36px;background:var(--ink-outgoing,#00a2ef);margin-right:6px}
+:host([data-studio-pocket]) .wide .ink-voice .ink-voice-send svg{width:22px;height:22px}
 .ink-voice [role=status]{text-align:center;flex:1;overflow-wrap:anywhere}
 .attachmentStrip{display:flex;align-items:flex-start;gap:12px;margin-inline:4px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
 .attachmentCard{
@@ -287,6 +293,7 @@ header{padding:8px 10px;height:66px}
 .wide .title strong{font-size:15px}
 .paper{padding-inline:12px}
 .bubble,.wide .bubble{font-size:14px;line-height:1.55;max-width:90%;padding:8px 13px}
+.bubble.has-options,.wide .bubble.has-options{max-width:min(90%,460px)}
 footer,.wide footer{padding:5px 10px max(12px,env(safe-area-inset-bottom))}
 }
 @media(max-height:530px){

@@ -1,7 +1,8 @@
+import { lazyPage } from '@/app/lazy-page'
 import { useAccountField } from '@/app/navigation-type'
 import { useQuery } from '@tanstack/react-query'
 import { BookOpen, Bookmark, FileText, PenLine } from 'lucide-react'
-import { ChangeEvent, FormEvent, lazy, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { ChangeEvent, FormEvent, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import { ApiClientError, requestJson } from '@/app/api-client'
@@ -26,16 +27,7 @@ import ShelfPanel, { type ShelfBook } from '@/features/profile/components/ShelfP
 import { useShellStore } from '@/store/useShellStore'
 import type { UpdateMyAvatarRequest, UpdateMyCoverRequest, UpdateMyProfileRequest, User } from '../../shared/contracts'
 
-const ProfileActivityPanel = lazy(() => import('@/features/profile/components/ProfileActivityPanel').catch(() => ({
-  default: () => (
-    <AppState
-      compact
-      tone="error"
-      title="暂时无法打开这里"
-      primaryAction={{ label: '重新加载', onClick: () => window.location.reload() }}
-    />
-  ),
-})))
+const ProfileActivityPanel = lazyPage(() => import('@/features/profile/components/ProfileActivityPanel'))
 
 function ProfileActivity({ panel, userId }: { panel: 'bookmarks' | 'liked' | 'replies'; userId: string }) {
   return (

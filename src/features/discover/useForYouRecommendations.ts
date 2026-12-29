@@ -39,7 +39,7 @@ export function useForYouRecommendations({ fallbackPool, excludeIds }: UseForYou
   const serverQuery = useQuery({
     queryKey: ['for-you'],
     queryFn: () => getForYouRecommendations(),
-    retry: 1,
+    retry: false,
     staleTime: 5 * 60 * 1000,
   })
 

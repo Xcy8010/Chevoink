@@ -54,6 +54,72 @@
   }
 })()
 
+// The app-level resource recovery cannot run if the initial module itself
+// never arrives. Only retry the current document's same-origin Vite entry
+// script; leave old archived bootstraps and ordinary runtime errors alone.
+;(function () {
+  const root = document.documentElement
+  if (root.dataset.sessionActivity !== 'native' || location.pathname.startsWith('/api/app-releases/artifacts/')) return
+  const waits = [300, 900]
+  let count = 0
+  let entry
+  let timer
+  let notice
+
+  function match(target) {
+    if (!(target instanceof HTMLScriptElement) || target.type !== 'module' || !target.src) return false
+    const url = new URL(target.src, location.href)
+    return url.origin === location.origin && /^\/assets\/index-[\w-]+\.js$/.test(url.pathname)
+  }
+  function retry() {
+    if (!entry?.isConnected) return
+    // Cloning script elements can preserve their already-started flag.
+    const replacement = document.createElement('script')
+    for (const attribute of entry.attributes) replacement.setAttribute(attribute.name, attribute.value)
+    if (entry.nonce) replacement.nonce = entry.nonce
+    const previous = entry
+    entry = replacement
+    previous.replaceWith(replacement)
+  }
+  function exhausted() {
+    const splash = document.getElementById('app-loading')
+    if (!splash || notice) return
+    notice = document.createElement('div')
+    notice.setAttribute('role', 'alert')
+    const message = document.createElement('p')
+    message.textContent = '暂时无法加载应用，请检查网络连接。'
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = '重试'
+    button.addEventListener('click', function () {
+      count = 0
+      notice.remove()
+      notice = undefined
+      retry()
+    })
+    notice.append(message, button)
+    splash.append(notice)
+  }
+  function onError(event) {
+    if (!match(event.target) || entry && entry !== event.target || timer !== undefined) return
+    entry = event.target
+    if (count >= waits.length) return exhausted()
+    timer = setTimeout(function () {
+      timer = undefined
+      retry()
+    }, waits[count++])
+  }
+  function onLoad(event) {
+    if (!match(event.target) || entry && entry !== event.target) return
+    clearTimeout(timer)
+    notice?.remove()
+    document.removeEventListener('error', onError, true)
+    document.removeEventListener('load', onLoad, true)
+  }
+  document.addEventListener('error', onError, true)
+  document.addEventListener('load', onLoad, true)
+})()
+
 // Loaded by the delivery layer for older documents; an already resident document
 // can only install this listener on its next real navigation.
 ;(function () {

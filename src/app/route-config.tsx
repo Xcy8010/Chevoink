@@ -89,7 +89,7 @@ const AdminSettingsPage = lazyPage(() => import('@/features/admin/pages/AdminSet
 const AdminAppReleasesPage = lazyPage(() => import('@/features/admin/pages/AdminAppReleasesPage'))
 const AppVersionPage = lazyPage(() => import('@/features/app-releases/AppVersionPage'))
 const AdminContentPage = lazyPage(() => import('@/features/admin/pages/AdminContentPage'))
-const AdminSiteSettingsPage = lazyPage(() => import('@/features/admin/pages/AdminContentPage').then(module => ({default:module.AdminSiteSettingsPage})))
+const AdminSiteSettingsPage = lazyPage(() => import('@/features/admin/pages/AdminContentPage'), module => module.AdminSiteSettingsPage)
 const PublicReports = lazyPage(() => import('@/features/governance/Reports'))
 const AppealsPage = lazyPage(() => import('@/features/governance/AppealsPage'))
 const AdminGovernance = lazyPage(() => import('@/features/admin/governance/AdminGovernance'))

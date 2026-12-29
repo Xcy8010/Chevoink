@@ -8,6 +8,7 @@ import { ACCOUNT_REQUIREMENT_EVENT, ApiClientError, requestJson } from '@/app/ap
 import { useCreditResetRefresh, useLiveConfiguration } from './live-configuration'
 import { requestSessionSignIn } from './session-activity'
 import { getSessionQueryScope, meQueryKey } from './session-query-cache'
+import { isTransientReadError } from './read-recovery'
 import { DEVICE_SELECTION_KEY, readDeviceSelection, selectedDevice } from '@/lib/auth-token'
 import { isWebClient, isWelcomeRelatedPath } from '@/lib/web-client'
 import { DeviceProvider } from '@/components/layout/DeviceProvider'
@@ -128,16 +129,37 @@ export default function AppProviders({ children }: PropsWithChildren) {
   useEffect(() => {
     let disposed = false
     let refreshingRequirements = false
+    let recoveryPending = false
+    let recovering = false
+    let recoveryAttempts = 0
+    let recoveryTimer = 0
+    const clearRecovery = () => {
+      recoveryPending = false
+      recoveryAttempts = 0
+      window.clearTimeout(recoveryTimer)
+    }
+    const recoverSession = () => {
+      if (disposed || recovering || !recoveryPending || navigator.onLine === false) return
+      window.clearTimeout(recoveryTimer)
+      recovering = true
+      void bootstrapShellSession('recover').finally(() => { recovering = false })
+    }
+    const scheduleRecovery = () => {
+      recoveryPending = true
+      if (navigator.onLine === false || recoveryAttempts >= 2) return
+      window.clearTimeout(recoveryTimer)
+      recoveryTimer = window.setTimeout(recoverSession, [3000, 7000][recoveryAttempts++])
+    }
     const canSyncOtherTab = () => isWebClient() && isWelcomeRelatedPath(window.location.pathname)
 
-    async function bootstrapShellSession(mode: 'open' | 'requirements' | 'other-tab' = 'open', canRetrySelection = true) {
+    async function bootstrapShellSession(mode: 'open' | 'recover' | 'requirements' | 'other-tab' = 'open', canRetrySelection = true) {
       const requestScope = getSessionQueryScope()
       const { client } = requestScope
       const { authTokens } = useShellStore.getState()
       const selection = selectedDevice()
-      const opening = mode === 'open'
+      const opening = mode === 'open' || mode === 'recover'
       const otherTab = mode === 'other-tab'
-      const fetchMe = () => requestJson<UserMePayload>('/api/users/me')
+      const fetchMe = (signal?: AbortSignal) => requestJson<UserMePayload>('/api/users/me', { signal })
       const isCurrentSession = () =>
         !disposed && getSessionQueryScope() === requestScope && useShellStore.getState().authTokens === authTokens
       function selectionChanged(confirmedId?: string) {
@@ -150,7 +172,7 @@ export default function AppProviders({ children }: PropsWithChildren) {
         }
         return true
       }
-      if (opening) setSessionChecking()
+      if (mode === 'open' && useShellStore.getState().authStatus !== 'authenticated') setSessionChecking()
 
       try {
         // 经 react-query 缓存拉取：与页面级 ['community','me'] 查询共享同一请求/缓存，避免首屏重复请求 /api/users/me
@@ -158,15 +180,17 @@ export default function AppProviders({ children }: PropsWithChildren) {
         // device before it can replace this tab's guest session.
         const payload = await (otherTab ? fetchMe() : client.fetchQuery({
           queryKey: meQueryKey,
-          queryFn: fetchMe,
+          queryFn: ({ signal }) => fetchMe(signal),
           // Share in-flight requests with the route, but always verify this login at open.
           staleTime: 0,
           retry: false,
+          networkMode: 'always',
         }))
 
         if (isCurrentSession()) {
           if (otherTab && (!canSyncOtherTab() || selectedDevice() !== selection || payload.deviceSessionId !== selection || !payload.user)) return
           if (selectionChanged(payload.deviceSessionId)) return
+          if (opening) clearRecovery()
           if (!payload.user) {
             setGuest()
             return
@@ -197,6 +221,7 @@ export default function AppProviders({ children }: PropsWithChildren) {
         if (selectionChanged()) return
 
         if (error instanceof ApiClientError && (error.status === 401 || error.status === 403)) {
+          clearRecovery()
           const previous = readDeviceSelection()?.userId ?? useShellStore.getState().lastVerifiedUserId
           if (error.status === 401 && (previous || error.code === 'AUTH_SESSION_IDLE')) {
             requestSessionSignIn()
@@ -206,7 +231,11 @@ export default function AppProviders({ children }: PropsWithChildren) {
           return
         }
 
-        setSessionUnavailable()
+        // A temporary outage must not replace an already verified workspace
+        // with a login/loading gate. Recover its session in the background.
+        if (useShellStore.getState().authStatus !== 'authenticated') setSessionUnavailable()
+        if (isTransientReadError(error)) scheduleRecovery()
+        else clearRecovery()
       }
     }
 
@@ -230,11 +259,14 @@ export default function AppProviders({ children }: PropsWithChildren) {
     void bootstrapShellSession()
     window.addEventListener(ACCOUNT_REQUIREMENT_EVENT, refreshAccountRequirements)
     window.addEventListener('storage', onDeviceSelection)
+    window.addEventListener('online', recoverSession)
 
     return () => {
       disposed = true
+      clearRecovery()
       window.removeEventListener(ACCOUNT_REQUIREMENT_EVENT, refreshAccountRequirements)
       window.removeEventListener('storage', onDeviceSelection)
+      window.removeEventListener('online', recoverSession)
     }
   }, [setGuest, setSessionChecking, setSessionUnavailable, syncSessionUser])
 

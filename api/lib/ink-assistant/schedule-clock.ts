@@ -7,6 +7,27 @@ const weekdays = '日一二三四五六'
 type Scheduled = { due: number; zone: string; repeat?: InkRepeat }
 const chinese = '零一二三四五六七八九'
 
+// A bounded one-off personal reminder is a reversible self-notification,
+// not authority to perform its subject or change a work/recurring schedule.
+export function oneOffReminderInput(input: unknown) {
+  if (!input || typeof input !== 'object') return false
+  const x = input as Record<string, unknown>
+  return !x.book && !x.source && !x.repeat && (x.oneOff === true || typeof x.afterSeconds === 'number')
+}
+
+export const defaultReminderSubject = '时间到啦'
+export const maxReminderDelaySeconds = 366 * 24 * 60 * 60
+
+// The turn timestamp is server-authored and stable across retries; never let
+// the model supply a current time. A relative delay does not need a civil zone.
+export function relativeReminderDue(turnAt: string, afterSeconds: number, deviceZone?: string) {
+  const at = Date.parse(turnAt)
+  if (!Number.isFinite(at) || !Number.isInteger(afterSeconds) || afterSeconds < 1 || afterSeconds > maxReminderDelaySeconds) return
+  const instant = at + afterSeconds * 1000
+  if (!Number.isFinite(instant)) return
+  return { due: new Date(instant).toISOString(), zone: ianaZone(deviceZone) ?? 'UTC' }
+}
+
 // Structured device/tool fields are identifiers, not user language. An
 // equal offset today does not make two civil calendars interchangeable.
 export function ianaZone(value: unknown) {

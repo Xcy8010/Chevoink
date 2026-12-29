@@ -58,8 +58,19 @@
 .thread .bubble.same,:host([data-docked]) .wide .thread .bubble.same{margin-top:13px}
 .thread .time+.bubble{margin-top:8px}
 .rx-receipt{font-size:12px;line-height:18px;color:var(--sub);margin:5px 13px 0 auto;align-self:flex-end;animation:rx-in .2s ease-out;flex:none;display:block}
-.bubble .rx-quote{display:block;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:100%;font-size:.89em;line-height:1.4;padding:0 0 0 8px;margin:0 0 4px;opacity:.86;color:inherit;border-left:2px solid currentColor;border-radius:0;background:transparent}
-.bubble .rx-quote:hover{opacity:1}
+/* References sit above, not inside, the independently sized chat bubble. */
+.thread .rx-quote{display:flex;align-items:center;gap:5px;align-self:flex-start;flex:none;box-sizing:border-box;min-width:0;max-width:calc(86.5% - 18px);margin:15px 9px 0;padding:0;border:0;border-radius:0;background:transparent;color:var(--rx-muted);font:inherit;font-size:12px;line-height:1.4;text-align:left;cursor:pointer;transition:color .15s ease-out;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.thread .rx-quote[hidden]{display:none}
+.thread .rx-quote-user{align-self:flex-end}
+.thread .rx-quote svg{width:13px;height:13px;flex:none;align-self:center}
+.rx-quote-text{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread .rx-quote:is(:hover,:focus-visible){color:var(--text)}
+.thread .rx-quote:focus-visible{outline:1px solid var(--rx-muted);outline-offset:3px;border-radius:3px}
+.thread .time+.rx-quote{margin-top:0}
+.thread .rx-quote:not([hidden])+.bubble,:host([data-docked]) .wide .thread .rx-quote:not([hidden])+.bubble.same{margin-top:6px}
+.thread .rx-quote:not([hidden])+.bubble>.rx-badges{top:-6px}
+@container story (max-width:660px){.thread .rx-quote{max-width:calc(100% - 58px);margin-inline:8px}}
+:host([data-studio-pocket]) .sheet.wide .thread .history .rx-quote{max-width:calc(81% - 8px);font-size:calc(var(--type,18px) * .78);margin-inline:10px}
 /* Reply focuses just the selected message and its replies. The composer stays in place. */
 .sheet:has(.rx-focusing)~.carrier{visibility:hidden}
 .rx-quick [data-face="‼️"] img,.rx-grid [data-face="‼️"] img{filter:hue-rotate(217deg) brightness(1.42)}
@@ -70,10 +81,12 @@
 .rx-title{display:flex;flex:none;height:54px;align-items:center;justify-content:center;gap:6px;font-size:14px;color:var(--text);padding-top:env(safe-area-inset-top)}
 .rx-title .rx-icon{position:absolute;left:15px;width:32px;height:32px}
 .rx-title strong{font-weight:570}
+:host([data-studio-pocket]) .sheet.wide .thread .rx-title{box-sizing:border-box;height:calc(max(15px,var(--safe-top,0px)) + var(--ink-hit,54px) + 8px);padding:max(15px,var(--safe-top,0px)) 0 8px;font-size:16px}
+:host([data-studio-pocket]) .sheet.wide .thread .rx-title .rx-icon{left:var(--gap-x,22px);top:max(15px,var(--safe-top,0px));width:var(--ink-hit,54px);height:var(--ink-hit,54px);border-radius:50%;border:1px solid var(--ink-frame,#454545);background:var(--ink-card,#303030);color:var(--text)}
+:host([data-studio-pocket]) .sheet.wide .thread .rx-title .rx-icon svg{width:23px;height:23px}
 .rx-transcript{flex:1;overflow:auto;overscroll-behavior:contain;min-height:0;scrollbar-width:none;margin-bottom:var(--rx-footer,70px)}
 .rx-stack{min-height:100%;display:flex;flex-direction:column;align-items:flex-start;max-width:var(--col);margin:auto;padding:26px 14px 13px;user-select:text}
 .rx-stack:before{content:'';flex:1}
-.ink .rx-quote{color:var(--sub);border-inline-start:2px solid var(--stroke)}
 .rx-stack>.bubble.rx-chosen{animation:none;background:color-mix(in srgb,var(--text) 10%,var(--reply))}
 .rx-stack>.bubble.rx-chosen.user{background:var(--accent)}
 .rx-stack .bubble.story-media,.paper .bubble.story-media,:host([data-docked]) .wide .bubble.story-media{background:transparent;padding:0;line-height:1;max-width:90%;border-radius:14px}
@@ -86,6 +99,7 @@
  .bubble .rx-tools{padding-inline:3px;height:26px;bottom:6px;gap:0}
  .rx-tools .rx-icon{width:24px;height:26px}
  .thread .bubble:is([data-msg],.user){max-width:calc(100% - 49px)}
+ .thread .bubble.has-options:is([data-msg],.user){max-width:min(calc(100% - 49px),460px)}
  .rx-stack,.paper{padding-inline:14px}
  .rx-grid .rx-tile{font-size:clamp(18px,6.5cqw,24px)}
  .rx-quick button{width:clamp(28px,10cqw,36px)}
@@ -102,6 +116,7 @@
  .thread .bubble .rx-tools{left:auto;right:0;visibility:visible;pointer-events:none;opacity:0;width:1px;height:1px;padding:0;overflow:hidden}
  .thread .bubble .rx-tools:focus-within{width:auto;height:30px;bottom:100%;padding:2px 5px;opacity:1;overflow:visible;pointer-events:auto;background:var(--rx-surface);border-radius:16px}
  .thread .bubble:is([data-msg],.user){max-width:90%}
+ .thread .bubble.has-options:is([data-msg],.user){max-width:min(90%,460px)}
  .thread .bubble[data-msg]{-webkit-touch-callout:none}
  .thread .bubble.rx-pressing{user-select:none}
 }

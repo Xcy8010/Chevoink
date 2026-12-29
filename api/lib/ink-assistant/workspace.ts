@@ -111,7 +111,8 @@ export interface StudioBridge {
   communityReadable?(owner: string, refs: import('./community-read.js').CommunityRef[]): Promise<Set<string>>
   bindAttachments?(owner: string, items: NonNullable<StartAgentLoopRunRequest['attachments']>): Promise<NonNullable<Delivery['attachments']> | null>
   profileAvatar?(owner: string, input: import('./profile-avatar.js').ProfileAvatarInput, now: number): Promise<import('./profile-avatar.js').ProfileAvatarResult>
-  createBlankBook?(owner: string, title: string, approved: boolean): Promise<import('./blank-book.js').CreatedBook>
+  renamePrivateBook?(owner: string, novelId: string, title: string, expected?: import('./book-rename.js').RenameSnapshot): Promise<import('./book-rename.js').RenamedBook>
+  createBlankBook?(owner: string, title: string, approved: boolean, genre?: string): Promise<import('./blank-book.js').CreatedBook>
   communitySend?(owner: string, request: import('./community-send.js').CommunitySendRequest,
     context: Parameters<CommunitySend['runCommunitySend']>[3]): ReturnType<CommunitySend['runCommunitySend']>
   communityRead?(owner: string, request: import('./community-read.js').CommunityReadRequest, now: number): Promise<import('./community-read.js').CommunityReadResult>
@@ -327,7 +328,8 @@ export function studioBridge(db: PrismaClient): StudioBridge {
       }
     },
     profileAvatar: async (owner, input, at) => (await import('./profile-avatar.js')).profileAvatarAction(reader(db), owner, input, at),
-    createBlankBook: async (owner, title, approved) => (await import('./blank-book.js')).createBlankBook(reader(db), owner, title, approved),
+    renamePrivateBook: async (owner, novelId, title, expected) => (await import('./book-rename.js')).renamePrivateBook(reader(db), owner, novelId, title, expected),
+    createBlankBook: async (owner, title, approved, genre) => (await import('./blank-book.js')).createBlankBook(reader(db), owner, title, approved, genre),
     communitySend: async (owner, request, context) => (await import('./community-send.js')).runCommunitySend(reader(db), owner, request, context),
     catalog: async (owner, scope) => (await import('./studio-catalog.js')).writingCatalog(reader(db), owner, scope),
     communityReadable: async (owner, refs) => (await import('./community-access.js')).readableCommunity(reader(db), owner, refs),

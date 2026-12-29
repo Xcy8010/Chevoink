@@ -1,4 +1,5 @@
 import type { Note, RecordEntry } from './store.js'
+import type { InkScope } from '../../../shared/contracts/ink-assistant.js'
 
 // Segment the question once. Notes are inert author text, never instructions
 // for a tool. Keep exact names and specific terms ahead of generic recency.
@@ -15,6 +16,30 @@ export function topicTerms(text: string) {
   return [...parts].sort((a, b) => b.length - a.length).slice(0, 6)
 }
 
+// A deliberate recall query may contain a Chinese proper name that Intl
+// divides into single characters. Preserve short contiguous noun fragments
+// on that path; ambient note ranking remains unchanged.
+export function recallTopicTerms(text: string) {
+  const parts = new Set(topicTerms(text))
+  const separators = /^(?:的|地|得|是|在|和|或|与|及|把|被|给|了|吗|呢|啊|吧|过|于|对|从|到|为|就|有|去|来|关于|哪儿|哪里|何时|是否|能否|请问|告诉|有关|约定|位置)$/u
+  let adjacent = ''
+  const flush = () => {
+    if (adjacent.length >= 3 && adjacent.length <= 12) parts.add(adjacent)
+    adjacent = ''
+  }
+  for (const { segment, isWordLike } of segmenter.segment(text.slice(0, 160))) {
+    if (!isWordLike || noise.test(segment) || separators.test(segment) || !/^\p{Script=Han}+$/u.test(segment)) {
+      flush()
+      if (separators.test(segment)) parts.delete(segment)
+      continue
+    }
+    adjacent += segment
+    if (adjacent.length > 12) flush()
+  }
+  flush()
+  return [...parts].sort((a, b) => b.length - a.length).slice(0, 6)
+}
+
 export function compact(text: string, limit: number) {
   if (text.length <= limit) return text
   const front = Math.ceil((limit - 1) * .62)
@@ -24,20 +49,58 @@ export function compact(text: string, limit: number) {
 }
 
 const voice = /^(?:称呼|昵称|交流偏好|语气|回复风格)$/u
+// The exact historical labels are read-only migration compatibility. New
+// communication rules are classified by the model and persisted explicitly.
+export function isCommunicationPreference(note: Note) {
+  return note.scope.kind === 'personal' && !note.basis &&
+    (note.preference === 'communication' || /^(?:交流偏好|语气|回复风格)$/u.test(note.label))
+}
+
+export const communicationCapacity = 2000
+export const communicationCapacityMessage = '长期设定已达容量，请合并或删除部分设定后再保存。'
+const communicationSize = (notes: Note[]) => notes.filter(isCommunicationPreference).reduce((size, note) => size + note.label.length + note.value.length, 0)
+
+// Existing oversized legacy notes remain editable and can be reduced in
+// place, without pretending a new rule was saved into an unapplied slot.
+export function communicationChangeFits(notes: Note[], prior: Note | undefined,
+  scope: InkScope, label: string, value: string, explicit = false) {
+  const candidate: Note = { id: prior?.id ?? '', scope, label, value, updated: 0,
+    ...(explicit || prior?.preference === 'communication' ? { preference: 'communication' } : {}) }
+  if (!isCommunicationPreference(candidate)) return true
+  const before = communicationSize(notes)
+  const after = communicationSize([...notes.filter(note => note !== prior), candidate])
+  return after <= communicationCapacity || after < before
+}
+
+export function communicationNotes(notes: Note[]) {
+  let remaining = communicationCapacity
+  const selected: Note[] = []
+  for (const note of notes.filter(isCommunicationPreference).slice().reverse().sort((a, b) => b.updated - a.updated)) {
+    const size = note.label.length + note.value.length
+    if (size > remaining) continue
+    selected.push(note)
+    remaining -= size
+  }
+  return selected
+}
+
+export function communicationContext(notes: Note[]) {
+  return communicationNotes(notes).map(note => [note.label, note.value])
+}
 type Match = { note: Note; score: number }
 
 // A small, stable top-k avoids sorting or copying the author's full archive.
 // Retain enough room for a relevant older decision and the author's voice.
-export function selectedNotes(notes: Note[], text: string, limit = 10, includeUnmatched = false) {
+export function selectedNotes(notes: Note[], text: string, limit = 10, includeUnmatched = false, lookupTerms?: string[]) {
   const focus = text.slice(0, 1000).toLowerCase()
-  const terms = topicTerms(focus)
+  const terms = lookupTerms ?? topicTerms(focus)
   const fold = /\p{Lowercase}/u.test(focus)
   const ranked: Match[] = []
   for (const note of notes) {
     const label = fold ? note.label.toLowerCase() : note.label
     const direct = label.length > 1 && focus.includes(label)
     const personal = note.scope.kind === 'personal'
-    const pinned = personal && voice.test(note.label)
+    const pinned = !lookupTerms && personal && voice.test(note.label)
     let score = (direct ? 90 : 0) + (pinned ? 120 : 0)
     // One named note shouldn't suppress a second subject in the same question.
     if (terms.length) {
@@ -61,7 +124,7 @@ export function selectedNotes(notes: Note[], text: string, limit = 10, includeUn
 export function noteContext(notes: Note[], text: string) {
   let remaining = 1280
   const result: string[][] = []
-  for (const note of selectedNotes(notes, text)) {
+  for (const note of selectedNotes(notes.filter(note => !isCommunicationPreference(note)), text)) {
     if (remaining < 100) break
     const personal = note.scope.kind === 'personal'
     // relevantNotes already checked any referenced chapter revision. Only

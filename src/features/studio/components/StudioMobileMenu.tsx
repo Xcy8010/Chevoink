@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import { useAccountField } from '@/app/navigation-type'
 import { Search as PhoneSearch, X as PhoneX } from 'lucide-react'
 import ImportDestinationMenu, { type ImportDestination } from './ImportDestinationMenu'
@@ -128,7 +129,7 @@ function ConversationHistory({ novel, viewerId, archivedNovelIds, activeSessionI
   const sessions = useQuery({ queryKey: ['agent', 'sessions', 'mobile-history', viewerId, novel?.id, archived], queryFn: () => fetchAgentSessions(novel?.id, { includeArchived: archived }), staleTime: 10_000 })
   const items = (sessions.data?.items ?? []).filter(item => item.userId === viewerId && !archivedNovelIds.has(item.novelId) && (archived ? item.status === 'archived' : item.status !== 'archived') && match(item.title, query.toLocaleLowerCase()))
   const field=useRef<HTMLInputElement>(null)
-  if (novel && window.innerWidth<768) {
+  if (novel && isStudioPocketViewport()) {
     const update=(str:string)=>{setQuery(str);setVisibleCount(20)}
     const title=bookTitle(novel)
     return <section className="ink-book-browser" aria-label={title+'的对话'}>
@@ -326,7 +327,7 @@ export default function StudioMobileMenu({ currentNovel, novels, loading, busy, 
   />
 
   if (historyTarget) return <><ConversationHistory novel={historyTarget.novel} viewerId={viewerId} archivedNovelIds={archivedNovelIds} activeSessionId={activeSessionId} onBack={() => setHistoryTarget(null)} onSelect={selectSession} onActions={setConversationTarget} />{conversationTarget && <StudioMobileConversationActions session={conversationTarget.session} trigger={conversationTarget.trigger} onChange={onSessionChange} onClose={() => setConversationTarget(null)} />}</>
-  if(typeof window!=='undefined' && window.innerWidth<768){
+  if(typeof window!=='undefined' && isStudioPocketViewport()){
     const list=ownedSessions.slice().sort(sortConversations)
     return <div className="ink-drawer-list" data-which={directory}>
       <div className="ink-drawer-heading">

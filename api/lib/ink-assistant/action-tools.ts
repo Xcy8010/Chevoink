@@ -3,12 +3,15 @@ import { settingDestinations } from './product-context.js'
 import { restoreTool } from './archive-restore.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { PRIMARY_CATEGORIES } from '../../../shared/contracts/novel-tags.js'
+import { maskAuthorQuotations } from '../../../shared/author-quotation.js'
 import type { InkDirection, InkTarget } from '../../../shared/contracts/ink-assistant.js'
 import { publicWebQuestionSchema } from '../../../shared/contracts/public-web-research.js'
 import { asksAboutWorkCost, privateAttachment, refusesSpending, workOnHold } from '../../../shared/ink-work-intent.js'
 import { readCreditResetCardCommand } from '../../../shared/credit-reset-card-command.js'
 import { contextRevision } from './archive.js'
 import { openBlankBook } from './blank-book.js'
+import { renameBookReceipt } from './book-rename.js'
 import { closedSelection, coverDialogue } from './cover-dialogue.js'
 import { confidentialRequest, containsCredential } from './disclosure.js'
 import { stopDrawing } from './drawing-steer.js'
@@ -26,8 +29,10 @@ import { cancelPending } from './takeover.js'
 import { taskDraft } from './workspace.js'
 import { initialization } from './writing-admission.js'
 import { resolveWritingDestination } from './writing-destination.js'
+import { disclosureScope } from './reading.js'
 
 type Action =
+  | import('./book-rename.js').RenameBookOffer
   | import('./quiet-offer.js').QuietOffer
   | import('./task-history-review.js').HistoryOffer
   | import('./account-profile-offer.js').ProfileOffer
@@ -137,7 +142,10 @@ async function taskOperation(ctx: ToolContext, { action, instruction = ctx.actio
     const version = tx.account.version
     const reply = await followTask(tx, entry, task, now)
     tx.account.memoryRevision = before
-    return { data: { target: label, tracking: true, created: tx.account.version !== version,
+    // The owner may control tracking without granting private task titles
+    // to the model. The owner-only watch component retains its own target.
+    return { data: { ...(disclosureScope(ctx.action.text) === 'normal' && { target: label }),
+      tracking: true, created: tx.account.version !== version,
       dispatched: false, studioCharge: false, waiting: task.waiting?.kind }, reply: { ...reply, text: '' } }
   }
   if (action === 'pause') {
@@ -216,13 +224,44 @@ export const actionTools: InkTool[] = [
       mode: 'delegate', queueId: randomUUID(), ...(mode && mode !== 'build' && { execution: mode }) },
     selected.newSession ? '新开写作会话' : '交给写作助手', targetName(selected.target))
   }),
-  inkTool('novel_blank_create', '作品管理', '仅创建私有空白作品。标题必须是用户原文，按权限决定是否需要确认。', z.strictObject({ title: label.max(80) }), 'write',
-    async (ctx, { title }) => {
-      if (!ctx.studio.createBlankBook || !suppliedTitle(ctx, title) || !canForward(ctx)) return expired()
-      const reply = await openBlankBook(ctx, title)
-      return receipt(reply, !!ctx.entry.createdBook, { created: !!ctx.entry.createdBook },
-        reply.component?.kind === 'draftBook' && ctx.entry.confirmBookTitle === title)
-    }),
+  inkTool('novel_blank_create', '作品管理', '直接创建本人仅自己可见、可修改的空白作品，不生成正文、不发布、不启动收费创作任务。明确要求建书时自行决定临时书名；titleSource=suggested 表示自行拟名，provided 表示采用用户提供的书名，无须再问书名。若没有标题可省略。genre 可按明确题材从真实主分类选取，未匹配时可不设置，按实际结果回复。仍遵守账号创建权限。', z.strictObject({
+    title: label.max(80).optional().describe('不带书名号的书名。可自主拟暂名。'),
+    titleSource: z.enum(['suggested', 'provided']).optional().describe('新建私有空白作品时，拟名选 suggested；已有想要的书名选 provided。'),
+    genre: label.max(64).optional().describe('平台当前主分类（不猜ID）：' + PRIMARY_CATEGORIES.join('、')),
+  }), 'write', async (ctx, { title: selected, titleSource, genre }) => {
+    const title = selected ?? '新作品'
+    const autonomous = titleSource !== undefined || !selected || genre !== undefined
+    if (!ctx.studio.createBlankBook || containsCredential(title) ||
+        (autonomous ? !maskAuthorQuotations(ctx.action.text).masked.trim()
+          : !suppliedTitle(ctx, title) || !canForward(ctx))) return expired()
+    if (ctx.entry.createdBook) return { unchanged: true, data: { created: true, alreadyCreated: true } }
+    const reply = await openBlankBook(ctx, title, false, genre)
+    const saved = ctx.entry.createdBook ? ctx.entry.bookReference : undefined
+    return receipt(reply, !!saved, { created: !!saved, ...(saved?.genre && { genre: saved.genre }) },
+      reply.component?.kind === 'draftBook' && ctx.entry.confirmBookTitle === title)
+  }),
+  inkTool('novel_rename', '作品管理', '直接修改本人私有草稿作品的书名，不修改角色、助手、公开昵称，不派发创作任务、不消耗创作额度。指定真实作品书名 book 或 current=true 当前作品，title 是新书名。若账号设为每次询问，用实际确认卡；公开或非草稿作品不会由此工具直接改动。', z.strictObject({
+    book: label.optional(), current: z.literal(true).optional(), title: label.max(120),
+  }), 'write', async (ctx, { book, current, title }) => {
+    if (!!book === !!current || !ctx.studio.renamePrivateBook || containsCredential(title) ||
+        !await ctx.studio.accountAllowed(ctx.owner, ['account_novels'])) return expired()
+    const ids = book ? await ctx.studio.booksNamed(ctx.owner, book) : ctx.action.novelId ? [ctx.action.novelId] : []
+    if (ids.length !== 1 || !await ctx.studio.hasBook(ctx.owner, ids[0])) return expired()
+    const denied = await ctx.studio.access(ctx.owner)
+    if (denied) return receipt(denied)
+    const novelId = ids[0]
+    ctx.entry.readTools = [...new Set([...(ctx.entry.readTools ?? []), 'account_novels'])]
+    ;(ctx.entry.dependencies ??= []).push({ novelId, book: true })
+    const result = await ctx.studio.renamePrivateBook(ctx.owner, novelId, title)
+    if (result.kind === 'confirm') {
+      ctx.entry.scope = novelId
+      return offer(ctx, { kind: 'renameBook', owner: ctx.owner, origin: ctx.entry.turn.id, before: result.before, title },
+        '确认修改书名', '《' + result.before.title + '》改为《' + title + '》，只改私有草稿书名，不消耗创作额度。')
+    }
+    if (result.kind === 'not_private') return failed('此作品不是私人草稿，未修改。请在作品设置中核对公开作品的书名修改。')
+    if (!('book' in result)) return expired()
+    return receipt(renameBookReceipt(ctx.entry, result), true, { renamed: result.kind === 'renamed', title: result.book.title })
+  }),
   inkTool('novel_initialize', '作品管理', '新建私有作品并让创作助手按用户原话初始化，可带本轮原件，使用创作额度，需本人确认。', z.strictObject({ title: label.max(80).optional(), instruction }), 'confirm',
     (ctx, { title, instruction = ctx.action.text }) => {
       if (!canForward(ctx) || !authorizedInstruction(ctx.action.text, instruction, ctx.entry) || title && (!suppliedTitle(ctx, title) || !instruction.includes(title))) return expired()

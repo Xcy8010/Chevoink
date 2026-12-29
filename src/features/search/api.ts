@@ -5,15 +5,15 @@ import type {
   SearchSuggestPayload,
 } from '../../../shared/contracts/index.js'
 import { buildApiUrl } from '@/app/api-base'
+import { readApiResponse } from '@/app/read-recovery'
 import { buildAuthHeader } from '@/lib/auth-token'
 
 async function requestData<T>(path: string): Promise<T> {
-  const response = await fetch(buildApiUrl(path), {
+  const { response, rawText } = await readApiResponse(buildApiUrl(path), {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...buildAuthHeader() },
   })
 
-  const rawText = await response.text()
   const result = rawText ? (JSON.parse(rawText) as ApiResponse<T>) : null
 
   if (!response.ok || !result || !result.success) {

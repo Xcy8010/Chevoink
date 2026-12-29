@@ -9,7 +9,7 @@ export type Submission = {
 }
 type Local = { turn: InkTurn; awaitingEcho?: true; retry?: Submission; sending?: Submission }
 type Arrival = { id: string; until: number }
-type Snapshot = { shown?: { through: number; at: number }; slots: ReadonlyMap<string, Local | undefined>; sending: boolean; arrival?: Arrival; restored?: true }
+type Snapshot = { shown?: { through: number; at: number }; slots: ReadonlyMap<string, Local | undefined>; checking: ReadonlySet<string>; sending: boolean; arrival?: Arrival; restored?: true }
 
 // Text, including instructions to draw a new picture, can be sent while
 // another request runs. Explicit actions and image revisions stay single-use.
@@ -48,6 +48,7 @@ function outgoing({ id, action }: InkCommand): InkTurn {
 export function createInkOutbox(owner: string | null, epoch?: number) {
   const observers = new Set<() => void>()
   const flights = new Set<string>()
+  const checks = new Set<string>()
   const offers = new Map<string, string>()
   const settings = new Set<string>()
   const acknowledged = new Set<string>()
@@ -56,7 +57,7 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
   let arrival: Arrival | undefined
   let generation = 0
   let restored: true | undefined
-  const snapshot = (): Snapshot => ({ slots: new Map(slots), sending: flights.size > 0, arrival, restored, shown })
+  const snapshot = (): Snapshot => ({ slots: new Map(slots), checking: new Set(checks), sending: flights.size > 0, arrival, restored, shown })
   let state = snapshot()
   function update() {
     state = snapshot()
@@ -128,11 +129,13 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
     check(id: string) {
       if (flights.has(id)) return false
       flights.add(id)
+      checks.add(id)
       update()
       return true
     },
     checked(id: string, receipt?: InkReply) {
       if (!flights.delete(id)) return
+      checks.delete(id)
       const local = slots.get(id)
       if (local && receipt && !local.retry && !receipt.absent && !receipt.deviceReady && !receipt.failure) {
         slots.set(id, receipt.delivery ? { turn: { ...local.turn, reply: receipt } }
@@ -154,7 +157,10 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
       if (local) {
         if (!result) slots.delete(id)
         else if (result === 'uncertain' || result.delivery === 'not-sent' && !result.retryAttempt &&
-          result.failure !== 'unknown' && result.failure !== 'stale' && result.component?.kind !== 'recheck') {
+          result.failure !== 'unknown' && result.failure !== 'stale' && result.component?.kind !== 'recheck' ||
+          action.kind === 'chat' && !submission.prepare && !submission.deviceApplied &&
+          (result.failure === 'unknown' || !result.failure &&
+            (result.delivery === 'unanswered' || result.component?.kind === 'recheck'))) {
           if (arrival?.id === id) arrival = undefined
           const reply: InkReply = result === 'uncertain' ? { text: '', delivery: 'unanswered' } : result
           slots.set(id, { turn: { ...local.turn, pending: false, reply }, retry: submission })
@@ -200,6 +206,7 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
       restored = undefined
       shown = undefined
       flights.clear()
+      checks.clear()
       offers.clear()
       settings.clear()
       acknowledged.clear()
@@ -227,6 +234,10 @@ export function projectOutbox(history: InkTurn[], persisted: ReadonlyMap<string,
       if (local.retry && !local.turn.pending) retries.push(local.retry)
     }
   }
-  const rows = before.size ? history.flatMap(turn => before.get(turn.id)?.concat(turn) ?? turn) : history
+  const checking = state.checking
+  const visible = checking.size ? history.map(turn =>
+    checking.has(turn.id) && !turn.pending && (turn.reply.delivery || turn.reply.component?.kind === 'recheck')
+      ? { ...turn, pending: true, reply: { text: '' }, modelReadAt: undefined } : turn) : history
+  const rows = before.size ? visible.flatMap(turn => before.get(turn.id)?.concat(turn) ?? turn) : visible
   return { rows: tail.length ? rows.concat(tail) : rows, ephemeral, retries }
 }

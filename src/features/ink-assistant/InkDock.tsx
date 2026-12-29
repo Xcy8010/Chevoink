@@ -1,4 +1,6 @@
-import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { lazyPage } from '@/app/lazy-page'
+import { isStudioPocketViewport, subscribeStudioViewport } from '@/lib/handheld'
+import { Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { EyeOff, Settings, Sparkles } from 'lucide-react'
 import { useInk } from './ink-context'
@@ -12,7 +14,7 @@ import './motion/studio-pet.css'
 import workspace from './motion/workspace.css?inline'
 import poses from './motion/player.css?inline'
 
-const Chat = lazy(() => import('./InkChat'))
+const Chat = lazyPage(() => import('./InkChat'))
 function Companion() {
   const state = useInk()!
   const { profile } = state.identity!
@@ -34,9 +36,9 @@ function Companion() {
     const journey = portraitJourney(portrait)
     const size = () => Math.round(Math.min(maxPetSize, innerWidth * .38, innerHeight * .34))
     const reduce = matchMedia('(prefers-reduced-motion: reduce)')
-    const handheld = matchMedia('(max-width:767px)')
+    const handheld = isStudioPocketViewport
     const frame = host.parentElement!
-    const docked = () => studio && handheld.matches
+    const docked = () => studio && handheld()
     let slot: ReturnType<typeof studioPetSlot>
     let dockX: number | undefined
     let point = latest.current.pet.point
@@ -104,14 +106,16 @@ function Companion() {
     perform.current = () => { pin(); art.perform() }
     function resize() { measure(); travel.resize(); setMenu(undefined) }
     let unwatch: (() => void) | undefined
+    let wasDocked: boolean | undefined
     function watchPhone() {
+      const next = docked()
+      if (next === wasDocked) return
+      wasDocked = next
       unwatch?.()
-      unwatch = docked() ? observeStudioPet(frame, resize) : undefined
+      unwatch = next ? observeStudioPet(frame, resize) : undefined
     }
-    if (studio) {
-      watchPhone()
-      handheld.addEventListener('change', watchPhone)
-    }
+    watchPhone()
+    const releaseViewport = studio ? subscribeStudioViewport(watchPhone) : undefined
     reposition.current = () => {
       if (moving.current) return
       point = latest.current.pet.point
@@ -120,7 +124,7 @@ function Companion() {
     window.addEventListener('resize', resize)
     return () => {
       header.clear()
-      if (studio) handheld.removeEventListener('change', watchPhone)
+      releaseViewport?.()
       unwatch?.()
       window.removeEventListener('resize', resize)
       depart()

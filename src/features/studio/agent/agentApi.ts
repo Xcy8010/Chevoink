@@ -1,5 +1,6 @@
 import { notifyAccountRequirement } from '@/app/api-client'
 import { buildApiUrl } from '@/app/api-base'
+import { readApiResponse } from '@/app/read-recovery'
 import { buildAuthHeader } from '@/lib/auth-token'
 import type { AgentHistoryHead, AgentQueueAction, AgentQueueSnapshot, EnqueueAgentRequest, EnqueueAgentResult } from '../../../../shared/contracts/agent-queue.js'
 import type {
@@ -60,8 +61,8 @@ export class AgentApiError extends Error {
   }
 }
 
-async function requestData<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(buildApiUrl(path), {
+async function requestData<T>(path: string, options?: RequestInit, retryRead = true): Promise<T> {
+  const { response, rawText } = await readApiResponse(buildApiUrl(path), {
     ...options,
     credentials: 'include',
     headers: {
@@ -69,9 +70,8 @@ async function requestData<T>(path: string, options?: RequestInit): Promise<T> {
       ...buildAuthHeader(),
       ...(options?.headers ?? {}),
     },
-  })
+  }, { retryRead })
 
-  const rawText = await response.text()
   let result: ApiResponse<T> | null = null
 
   if (rawText) {
@@ -140,7 +140,7 @@ export function supplementAgentNextPrompt(sessionId: string, runId: string): Pro
 }
 
 export function observeAgentNextPrompt(sessionId: string, runId: string, signal: AbortSignal): Promise<{ nextPrompt: string | null }> {
-  return requestData(`/api/agent/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/next-prompt`, { signal })
+  return requestData(`/api/agent/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/next-prompt`, { signal }, false)
 }
 
 /** 续跑时携带的模型选择：缺省沿用原任务档位 */
@@ -180,7 +180,7 @@ export async function resolveAgentQuestion(
 }
 
 export function fetchAgentSessionPendingQuestion(sessionId: string, signal?: AbortSignal): Promise<{ question: PendingAgentQuestion | null }> {
-  return requestData(`/api/agent/sessions/${encodeURIComponent(sessionId)}/questions/pending`, { signal })
+  return requestData(`/api/agent/sessions/${encodeURIComponent(sessionId)}/questions/pending`, { signal }, false)
 }
 
 /** 会话消息 + activeRunId（服务端仍在进行的 run，刷新后据此续接直播）；
@@ -200,7 +200,7 @@ export function fetchAgentSessionMessages(
   if (options?.runLimit != null) query.set('runLimit', String(options.runLimit))
   if (options?.beforeRunStartedAt) query.set('before', options.beforeRunStartedAt)
   const suffix = query.toString() ? `?${query.toString()}` : ''
-  return requestData(`/api/agent/sessions/${sessionId}/messages${suffix}`, { signal: options?.signal })
+  return requestData(`/api/agent/sessions/${sessionId}/messages${suffix}`, { signal: options?.signal }, false)
 }
 
 /** 历史任务对话列表（后端已过滤空且未命名的会话） */
@@ -227,7 +227,7 @@ export async function enqueueAgentRequest(input: EnqueueAgentRequest): Promise<E
   return result.targetRunId ? wakeDeviceExecution(result) : result
 }
 export function fetchAgentQueue(sessionId: string, signal?: AbortSignal): Promise<AgentQueueSnapshot> {
-  return requestData(`/api/agent/sessions/${sessionId}/queue`, { signal })
+  return requestData(`/api/agent/sessions/${sessionId}/queue`, { signal }, false)
 }
 export function actOnAgentQueue(sessionId: string, id: string, action: AgentQueueAction, revision: number, prompt?: string): Promise<{ session?: AgentSession }> {
   return requestData(`/api/agent/sessions/${sessionId}/queue/${id}`, { method: 'POST', body: JSON.stringify({ action, revision, prompt }) })
@@ -236,7 +236,7 @@ export function actOnAgentQueue(sessionId: string, id: string, action: AgentQueu
 /** 侧栏任务窗口状态轮询：批量查各会话最新 run 状态（运行中/挂起），驱动绿黄红点与转圈 */
 export function fetchSessionsRunStatus(sessionIds: string[]): Promise<AgentSessionRunStatusPayload> {
   if (sessionIds.length === 0) return Promise.resolve({ statuses: {} })
-  return requestData<AgentSessionRunStatusPayload>(`/api/agent/sessions/run-status?ids=${encodeURIComponent(sessionIds.join(','))}`)
+  return requestData<AgentSessionRunStatusPayload>(`/api/agent/sessions/run-status?ids=${encodeURIComponent(sessionIds.join(','))}`, undefined, false)
 }
 
 export function fetchAgentContextState(sessionId: string, signal?: AbortSignal): Promise<ContextState> {

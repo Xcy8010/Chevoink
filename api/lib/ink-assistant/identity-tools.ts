@@ -1,19 +1,21 @@
-import { matchesRequest, reviewedChanges } from './identity-review.js'
-import { eligibleReminderQuestion, questionBinding, subjectOnly } from './direct-review.js'
-import { ianaZone, pendingClock, scheduledWall } from './schedule-clock.js'
+import { companionValueBound, directCompanionDecision, matchesRequest, priorNameReference, reviewedChanges, validReview } from './identity-review.js'
+import { eligibleReminderQuestion, ordinalAllowed, questionBinding, subjectOnly, timeReference } from './direct-review.js'
+import { defaultReminderSubject, ianaZone, maxReminderDelaySeconds, oneOffReminderInput, pendingClock, relativeReminderDue, scheduledWall } from './schedule-clock.js'
 import { referredWork } from './lookup-tools.js'
 import { closedResult, pendingRemoval, removalHint, stillClosed } from './memory-state.js'
 import { recentObject } from './context-facts.js'
 import { readableSource } from './history.js'
 import { taskProjection } from './task-projection.js'
 import { maskAuthorQuotations } from '../../../shared/author-quotation.js'
-import { offer } from './action-tools.js'
 import { z } from 'zod'
 import { inkCommand, type InkAction } from '../../../shared/contracts/ink-assistant.js'
 import { advanceMemory, contextRevision } from './archive.js'
 import { noLongTermMemory, privateMemory } from './decisions.js'
+import { customInstructionsStamp, editedInstructions, hasCustomRule, setCustomInstructions } from './custom-instructions.js'
+import { INK_CUSTOM_INSTRUCTIONS_MAX } from '../../../shared/contracts/ink-assistant.js'
 import { containsCredential } from './disclosure.js'
 import { noteFor, settings } from './memory.js'
+import { communicationCapacityMessage, communicationChangeFits, isCommunicationPreference } from './memory-context.js'
 import { includeNoteSources, previousPersonalNote, recordOrigin, relevantNotes } from './memory-notebook.js'
 import { disclosureScope, metadataOnly, withoutWorkspace } from './reading.js'
 import { minimumChat } from './model.js'
@@ -24,6 +26,7 @@ import { inkTool, type InkTool, type ToolContext, type ToolResult } from './tool
 
 const empty = z.strictObject({})
 const name = z.string().trim().min(1).max(24).regex(/^[^\p{Cc}\p{Cf}]+$/u)
+const decisionSource = z.string().trim().min(1).max(6000).describe('当前本人完整原话，确认这是给助理本人现在生效的明确要求，不能复制历史、引文、假设或其他对象。普通直接要求应提供，无须另行确认。').optional()
 const text = z.string().trim().min(1).max(160)
 const book = text.optional()
 const zoneId = z.string().max(64).transform((value, ctx) => {
@@ -34,7 +37,35 @@ const zoneId = z.string().max(64).transform((value, ctx) => {
 })
 const repeatRule = z.enum(['daily', 'weekdays', 'weekly']).optional()
 const due = { due: z.iso.datetime({ offset: true }), zone: zoneId, repeat: repeatRule }
+const reminderInput = z.strictObject({
+  text: text.optional().describe('提醒时告诉本人的原文事项。仅要求到点叫醒、通知或提醒本人而无独立事项时省略。'),
+  book, due: due.due.optional(), zone: zoneId.optional(), repeat: repeatRule, source: z.literal('previous').optional(),
+  afterSeconds: z.int().min(1).max(maxReminderDelaySeconds).optional().describe('从这条用户请求发出时起计算的秒数。由后端可信时钟计算，不能同时提供 due、zone、repeat 或 source。'),
+  oneOff: z.literal(true).optional().describe('独立、本人一次性普通提醒；明确的绝对日期使用 due 和 zone。无须提供用户原文事项或额外授权。'),
+}).superRefine((args, ctx) => {
+  const direct = oneOffReminderInput(args)
+  if (args.afterSeconds !== undefined) {
+    if (!direct || args.due !== undefined || args.zone !== undefined) ctx.addIssue({
+      code: 'custom', message: '相对时长仅用于独立本人一次提醒，不与绝对时间、重复、作品或历史来源混用',
+    })
+    return
+  }
+  if (!args.due || !args.zone || !direct && (!args.text || args.oneOff)) ctx.addIssue({
+    code: 'custom', message: '绝对提醒需要时间和时区；历史、重复或作品提醒需要具体事项',
+  })
+})
 const agreementId = z.uuid()
+const agreementSelection = {
+  agreementId,
+  index: z.int().positive().optional().describe('用户按先前已展示列表序号选择时提供；核对实际顺序与版本。已明确唯一对象不用。'),
+  selectedText: text.optional().describe('若按事项名称选择，可填写查询到的实际提醒事项名称；校验与 ID 对应，不要求用户逐字说过。'),
+}
+async function selectedAgreement(ctx: ToolContext, selection: { agreementId: string; index?: number; selectedText?: string }) {
+  const agreements = ctx.tx.account.agreements
+  const actual = agreements.find(a => a.id === selection.agreementId)
+  if (!actual || selection.selectedText !== undefined && actual.text !== selection.selectedText) return false
+  return selection.index === undefined || agreements[selection.index - 1]?.id === actual.id && await ordinalAllowed(ctx)
+}
 const unavailable = () => failed('找不到唯一的授权对象，请重新查询')
 const profile = (ctx: ToolContext) => ({ ...ctx.tx.account.profile, defaultName: '小墨', alias: '小墨' })
 
@@ -92,7 +123,7 @@ export async function bindRemoval(ctx: ToolContext) {
   memory.previous = { id, updated, scope, kind: 'named', owner, turn: entry.turn.id, epoch: entry.epoch, version: account.version }
 }
 
-function noteChange(ctx: ToolContext, change: Extract<InkAction, { kind: 'remember' | 'forget' }>): ToolResult {
+function noteChange(ctx: ToolContext, change: Extract<InkAction, { kind: 'remember' | 'forget' }>, communication = false): ToolResult {
   const { tx: { account }, entry, now } = ctx
   const prior = noteFor(change, account)
   const before = contextRevision(account)
@@ -100,10 +131,15 @@ function noteChange(ctx: ToolContext, change: Extract<InkAction, { kind: 'rememb
       privateMemory(ctx.action.text) || privateValue(ctx, change.value) || privateMemory(change.label) ||
       containsCredential(change.label))) return failed('只可保存用户明确提供且允许长期保留的内容')
   if (change.kind === 'forget' && !prior) return unavailable()
+  if (change.kind === 'remember' && !communicationChangeFits(account.notes, prior, change.scope, change.label, change.value, communication))
+    return failed(communicationCapacityMessage)
   settings(account, change, now)
   const saved = noteFor(change, account)
   if (change.kind === 'remember' ? !saved || saved.value !== change.value : saved) return failed('未保存')
-  if (saved) recordOrigin(saved, entry, ctx.action.replyTo ? ctx.prior : undefined)
+  if (saved) {
+    if (communication && saved.scope.kind === 'personal') saved.preference = 'communication'
+    recordOrigin(saved, entry, ctx.action.replyTo ? ctx.prior : undefined)
+  }
   if (ctx.runtime?.memory) ctx.runtime.memory.pendingId = saved?.id ?? prior?.id
   advanceMemory(account, before, prior && prior.value !== saved?.value ? prior.scope : undefined)
   if (!saved || prior && prior.value !== saved.value) entry.noArchive = true
@@ -112,14 +148,16 @@ function noteChange(ctx: ToolContext, change: Extract<InkAction, { kind: 'rememb
 }
 
 async function agreement(ctx: ToolContext, action: Extract<InkAction, { kind: 'remind' | 'watch' | 'cancel' | 'reschedule' | 'silence' }>,
-  suppliedBy = ctx.action.text, silenceTarget?: 'daily' | 'once' | 'all'): Promise<ToolResult> {
+  suppliedBy = ctx.action.text, silenceTarget?: 'daily' | 'once' | 'all', defaultSubject = false, directSilence = false): Promise<ToolResult> {
   const { tx, entry, now, studio, owner } = ctx
   const { account } = tx
   const parsed = inkCommand.safeParse({ id: entry.turn.id, epoch: account.epoch, action })
   if (!parsed.success) return failed('请核对时间、时区或提醒内容')
   const prior = 'agreementId' in action ? account.agreements.find(a => a.id === action.agreementId) : undefined
   if ('agreementId' in action && (!prior || prior.novelId && !await studio.hasBook(owner, prior.novelId))) return unavailable()
-  if ('text' in action && privateValue({ ...ctx, action: { ...ctx.action, text: suppliedBy } }, action.text)) {
+  if ('text' in action && !(defaultSubject && action.kind === 'remind' && action.text === defaultReminderSubject) &&
+      (action.kind === 'watch' ? privateMemory(action.text) || containsCredential(action.text) :
+        privateValue({ ...ctx, action: { ...ctx.action, text: suppliedBy } }, action.text))) {
     // A complete answer to a pending reminder is inert data even if it
     // contains a quoted session name. Never extract an embedded command.
     const pending = action.kind === 'remind' && ctx.runtime?.pendingQuestion && ctx.prior
@@ -129,7 +167,7 @@ async function agreement(ctx: ToolContext, action: Extract<InkAction, { kind: 'r
         !await readableSource(studio, owner, pending) ||
         action.text !== ctx.action.text || privateMemory(action.text) || containsCredential(action.text)) return failed('请使用本人提供的原文')
   }
-  if (action.kind === 'silence') return (await import('./quiet-offer.js')).proposeQuiet(ctx, action, silenceTarget ?? 'daily')
+  if (action.kind === 'silence' && !directSilence) return (await import('./quiet-offer.js')).proposeQuiet(ctx, action, silenceTarget ?? 'daily')
   const before = contextRevision(account)
   const version = account.version
   const result = settings(account, action, now, silenceTarget)
@@ -164,7 +202,7 @@ export function setAssistantMemory(account: ToolContext['tx']['account'], enable
 
 const ambiguous = () => failed('本轮没有核实该对象的明确变更指令，未写入。区分公开账号、角色、会话和助理。只讨论时请自然回答，对象不明时请询问。')
 
-function changeProfile(ctx: ToolContext, field: 'name' | 'look', value: string) : ToolResult {
+function changeProfile(ctx: ToolContext, field: 'name' | 'look', value: string, source?: string) : ToolResult {
   const { account } = ctx.tx
   if (!account.profile) return unavailable()
   const before = account.profile[field]
@@ -172,7 +210,9 @@ function changeProfile(ctx: ToolContext, field: 'name' | 'look', value: string) 
   const target = nameChange ? '我（助理）的显示名' : '我（助理）的形象'
   const data = { target, before, after: value, changed: before !== value }
   if (before === value) return { unchanged: true, data: { ...data, [field]: value } }
-  if (!matchesRequest(ctx, nameChange ? 'assistant_name' : 'assistant_look', value)) return ambiguous()
+  const values = nameChange ? [value] : value === 'fish' ? ['fish', '小鱼'] : ['ink', '墨滴']
+  if (source !== undefined ? !directCompanionDecision(ctx, source) || !companionValueBound(ctx, source, values) :
+      !matchesRequest(ctx, nameChange ? 'assistant_name' : 'assistant_look', value)) return ambiguous()
   const revision = contextRevision(account)
   settings(account, { kind: 'profile', version: account.version, ...account.profile, [field]: value }, ctx.now)
   account.memoryRevision = revision
@@ -180,29 +220,38 @@ function changeProfile(ctx: ToolContext, field: 'name' | 'look', value: string) 
   return { data: { ...data, [field]: value }, profileFields: [field] }
 }
 
+// The calling model decides ordinary explicit long-term communication intent.
+// This only binds its chosen value to the current direct author statement.
+export function directCommunicationPreference(ctx: ToolContext, args: object) {
+  if (!('preference' in args) || args.preference !== 'communication' ||
+      !('source' in args) || typeof args.source !== 'string' ||
+      !('label' in args) || typeof args.label !== 'string' || args.label === '称呼' ||
+      !('value' in args) || typeof args.value !== 'string' ||
+      'book' in args && args.book !== undefined || stillClosed(ctx) ||
+      ctx.entry.accountContext || ctx.entry.noArchive || disclosureScope(ctx.action.text) !== 'normal' ||
+      noLongTermMemory(ctx.action.text) || privateMemory(ctx.action.text) || privateValue(ctx, args.value) ||
+      !directCompanionDecision(ctx, args.source) || !maskAuthorQuotations(args.source).masked.includes(args.value)) return false
+  const prior = ctx.tx.account.notes.find(note => note.scope.kind === 'personal' && note.label === args.label)
+  return !prior || isCommunicationPreference(prior)
+}
+
 export const identityTools: InkTool[] = [
   inkTool('assistant_profile_get', '伙伴', '查询你自己的名字、默认名、形象。', empty, 'read', ctx => ({ data: profile(ctx) })),
-  inkTool('assistant_profile_update', '伙伴', '用户明确要求时直接改助理显示名，默认名小墨。讨论不调用。仅沿用上轮候选名时可能返回预览，按结果说明。', z.strictObject({
-    name,
+  inkTool('assistant_profile_update', '伙伴', '本人明确要求时直接改助理显示名，默认名小墨。包含清楚选定刚才本人候选名，无须再确认；source 传当前本人完整原话。所指不清自然询问，只讨论时不调用。以实际结果回复。', z.strictObject({
+    name, source: decisionSource,
   }), 'write', async (ctx, patch) => {
-    const { account } = ctx.tx
     if (patch.name && patch.name !== '小墨' && privateValue(ctx, patch.name)) {
-      const prior = await previous(ctx)
-      if (prior?.turn.message && !ctx.action.replyTo && !prior.noArchive &&
-          !prior.accountContext && !prior.communityPrivate && prior.scope === ctx.entry.scope &&
-          !account.assistantMemoryDisabled && !privateMemory(patch.name) && !containsCredential(patch.name) &&
-          ctx.now - Date.parse(prior.turn.at) >= 0 && ctx.now - Date.parse(prior.turn.at) <= 600000 &&
-          maskAuthorQuotations(prior.turn.message).masked.includes(patch.name)) {
-        return offer(ctx, { kind: 'profile', name: patch.name, prior: prior.turn.id }, '修改伙伴名字',
-          '将助理显示名改为「' + patch.name + '」，不改你的公开昵称或私人称呼。')
-      }
-      return failed('需要用户给你的名字或可用形象')
+      const prior = await priorNameReference(ctx, patch.name, directCompanionDecision(ctx, patch.source))
+      const proof = validReview(ctx)?.nameReference
+      if (!prior || (patch.source !== undefined ? !directCompanionDecision(ctx, patch.source) :
+          proof?.id !== prior.id || proof.value !== patch.name || !matchesRequest(ctx, 'assistant_name', patch.name)))
+        return failed('没能确定你想选哪个名字，请自然询问。')
     }
-    return changeProfile(ctx, 'name', patch.name)
+    return changeProfile(ctx, 'name', patch.name, patch.source)
   }),
-  inkTool('assistant_look_update', '伙伴', '仅明确要求切换助理形象时使用。墨滴 ink，小鱼 fish，不改名字。', z.strictObject({
-    look: z.enum(['ink', 'fish']),
-  }), 'write', (ctx, { look }) => changeProfile(ctx, 'look', look)),
+  inkTool('assistant_look_update', '伙伴', '本人明确要求时直接切换助理形象，无须再确认。墨滴 ink，小鱼 fish，不改名字或人格。source 为当前本人完整原话。', z.strictObject({
+    look: z.enum(['ink', 'fish']), source: decisionSource,
+  }), 'write', (ctx, { look, source }) => changeProfile(ctx, 'look', look, source)),
   inkTool('user_address_preference_update', '伙伴', '助理今后私下如何称呼用户。只改用户的私人称呼，不改助理名字或账号昵称。', z.strictObject({ name }), 'write',
     (ctx, { name }) => {
       const { account } = ctx.tx
@@ -215,6 +264,25 @@ export const identityTools: InkTool[] = [
       const result = noteChange(ctx, { kind: 'remember', scope: { kind: 'personal' }, label: '称呼', value: name, version: account.version })
       return result.status ? result : { ...result, data }
     }),
+  inkTool('assistant_custom_instructions_update', '伙伴', '本人当前明确建立或修改长期交流说明时直接维护，不改平台权限、身份或普通事实。expected 为参考资料的说明版本，source 为本轮本人完整原话。append 追加原话中的独立规则；replace 指定旧唯一 before 和新的原话，明确取消可传空 value；接近容量可 consolidate，edits 逐个指定唯一旧片段 before 与保留全部含义的更简短 after，未列文字不变，再追加当前原话 value。不得删无关约定或擅改全文，不把同一规则再存记忆。仅明确持久意图才调用，普通聊天不写。', z.strictObject({
+    mode: z.enum(['append', 'replace', 'consolidate']), expected: z.string().regex(/^[a-f0-9]{16}$/u),
+    source: z.string().trim().min(1).max(4000), value: z.string().trim().max(INK_CUSTOM_INSTRUCTIONS_MAX),
+    before: z.string().min(1).max(INK_CUSTOM_INSTRUCTIONS_MAX).optional(),
+    edits: z.array(z.strictObject({ before: z.string().min(1).max(INK_CUSTOM_INSTRUCTIONS_MAX), after: z.string().min(1).max(INK_CUSTOM_INSTRUCTIONS_MAX) })).min(1).max(8).optional(),
+  }), 'write', (ctx, input) => {
+    const { account } = ctx.tx
+    if (ctx.entry.accountContext || disclosureScope(ctx.action.text) !== 'normal' || noLongTermMemory(ctx.action.text) ||
+        privateMemory(ctx.action.text) || !directCompanionDecision(ctx, input.source) ||
+        input.value && !maskAuthorQuotations(input.source).masked.includes(input.value) ||
+        !input.value && (input.mode !== 'replace' || maskAuthorQuotations(input.source).quoted.length)) return ambiguous()
+    if (input.expected !== customInstructionsStamp(account)) return failed('说明已在其他窗口更新，请先读取本轮最新版本，不覆盖旧内容。')
+    const edited = editedInstructions(account.customInstructions ?? '', input.mode, input.value, input.before, input.edits)
+    if (edited === undefined) return failed('无法唯一确定要修改的旧说明片段；未覆盖任何内容。')
+    const result = setCustomInstructions(account, edited, 'automatic', ctx.entry.turn.id)
+    if (!result.ok) return failed(result.message)
+    return result.changed ? { data: { changed: true, version: result.stamp }, reply: { text: '', memoryChanged: true } } :
+      { unchanged: true, data: { changed: false, version: result.stamp } }
+  }),
   inkTool('assistant_usage_get', '伙伴', '小墨当前聊天额度和恢复时间，与创作区分开。', empty, 'read', ctx => {
     ctx.entry.accountContext = ctx.entry.noArchive = ctx.entry.privateBalance = true
     return { data: { 小墨额度: privateUsage(ctx.tx.account.budget, ctx.plan, ctx.policy, ctx.now, minimumChat) } }
@@ -244,27 +312,35 @@ export const identityTools: InkTool[] = [
     return { data: { enabled: !tx.account.assistantMemoryDisabled, changed: true, ...(deletion && { deletion }) },
       reply: { text: '', memoryChanged: true } }
   }),
-  inkTool('assistant_memory_find', '伙伴记忆', '查小墨长期记忆。提供作品全名只查该作品，否则查私人偏好。', z.strictObject({
-    book, query: text.optional(),
-  }), 'read', async (ctx, { book, query }) => {
+  inkTool('assistant_memory_find', '伙伴记忆', '查小墨长期记忆。提供作品全名只查该作品，否则查私人偏好。preference=communication 专查长期交流设定，供查看、按事项更正或删除。', z.strictObject({
+    book, query: text.optional(), preference: z.literal('communication').optional(),
+  }), 'read', async (ctx, { book, query, preference }) => {
     if (stillClosed(ctx)) return closedResult(ctx)
     const id = book && await resolveBook(ctx, book)
     if (book && !id) return unavailable()
-    const notes = await relevantNotes(ctx.studio, ctx.owner, ctx.tx.account.notes, query ?? '', id, 12, !!id, !query)
+    const candidates = preference ? ctx.tx.account.notes.filter(isCommunicationPreference) : ctx.tx.account.notes
+    const notes = await relevantNotes(ctx.studio, ctx.owner, candidates, query ?? '', id, 12, !!id, !query || !!preference)
     includeNoteSources(ctx.entry, notes)
-    return { data: notes.map(({ id, label, value, updated, scope }) => ({ id, label, value, updated, scope: scope.kind })) }
+    return { data: notes.map(note => ({ id: note.id, label: note.label, value: note.value, updated: note.updated, scope: note.scope.kind,
+      ...(isCommunicationPreference(note) && { preference: 'communication' }) })) }
   }),
-  inkTool('assistant_memory_save', '伙伴记忆', '只记本人明确要求的事实或偏好。更正沿用原标签，同范围同标签会替换。交流方式用交流偏好。不要把角色经历、引文或推测当作用户事实。作品设定须填作品全名。', z.strictObject({
+  inkTool('assistant_memory_save', '伙伴记忆', '只记本人明确要求的事实或偏好。明确长期交流规则（包含情景语气）填写 preference=communication 和当前完整原话 source，各独立事项使用准确标签；更正沿用原标签，新值替换旧值。普通临时聊天、角色经历、引文和推测不能保存。作品设定须填作品全名。', z.strictObject({
     book, label: text.max(48).describe('主体和事项明确的单一标签'),
     value: z.string().trim().min(1).max(640).describe('本轮用户原话中的连续片段，只取该标签对应的新值，不拼接、不改写、不补说明'),
-  }), 'write', async (ctx, { book, label, value }) => {
+    preference: z.literal('communication').optional(), source: decisionSource,
+  }), 'write', async (ctx, args) => {
+    const { book, label, value, preference } = args
     if (stillClosed(ctx)) return closedResult(ctx)
     if (!supplied(ctx, value)) return failed('value 必须是本轮用户提供的连续原文，不拼接或概述。无法核实主体时先询问。')
+    const direct = directCommunicationPreference(ctx, args)
+    if (preference === 'communication' && hasCustomRule(ctx.tx.account.customInstructions, value))
+      return { unchanged: true, data: { changed: false, storedIn: 'customInstructions' } }
     if (label === '称呼') return unavailable()
     const grants = reviewedChanges(ctx).filter(c => c.label === label && c.value === value &&
       (c.target === 'memory_save' || c.target === 'memory_correct') &&
+      (!preference || c.preference === preference) &&
       (book ? c.subject === 'fiction' && (!c.book || c.book === book) : c.subject === 'author_private'))
-    const scope = grants.length === 1 && await reviewedScope(ctx, grants[0])
+    const scope = direct ? { kind: 'personal' as const } : grants.length === 1 && await reviewedScope(ctx, grants[0])
     if (!scope || scope.kind === 'work' && (!book || !grants[0].book && await resolveBook(ctx, book) !== scope.novelId)) {
       return failed('未核实本人明确决定的记忆范围、事项和新值，未写入。更正需要核实原事项。')
     }
@@ -274,9 +350,9 @@ export const identityTools: InkTool[] = [
     if (account.notes.some(n => n !== prior && !n.basis?.source && n.label === label &&
         (scope.kind === 'personal' ? n.scope.kind === 'personal' :
           n.scope.kind === 'work' && n.scope.novelId === scope.novelId))) return unavailable()
-    if (prior?.value === value) return { unchanged: true, data: { changed: false } }
-    if (prior && grants[0].target !== 'memory_correct') return failed('未核实本人明确要求更正该事项，未覆盖。')
-    return noteChange(ctx, change)
+    if (prior?.value === value && (!preference || isCommunicationPreference(prior))) return { unchanged: true, data: { changed: false } }
+    if (prior && !direct && grants[0].target !== 'memory_correct') return failed('未核实本人明确要求更正该事项，未覆盖。')
+    return noteChange(ctx, change, preference === 'communication')
   }),
   inkTool('assistant_memory_forget', '伙伴记忆', '仅本人本轮明确要求删除一条记忆时使用。指定事项传 selected=true，刚保存的唯一私人偏好传 previous=true，也可传对应 id。三选一，编号不代表授权。记忆已关闭时仅能删除本轮关闭前已核实并绑定的那一项，否则由本人到「自定义」的「管理记忆」选择。',
     z.strictObject({ id: z.uuid().optional(), previous: z.literal(true).optional(), selected: z.literal(true).optional() }), 'write', async (ctx, args) => {
@@ -395,7 +471,7 @@ export const identityTools: InkTool[] = [
     }
     return { data: { items, silence, quietOnce, mutedBooks } }
   }),
-  inkTool('reminder_question', '提醒关注', '明确要提醒且知道时间，缺少提醒事项时，暂存时间并询问用户。未创建提醒，下一轮收到事项再调用 reminder_create。', z.strictObject(due), 'write',
+  inkTool('reminder_question', '提醒关注', '仅在本人确实要约定某个尚不明确的具体事项才暂存时间并询问。若只要求到点叫我、通知我、提醒我，不缺事项，直接用 reminder_create 的 afterSeconds 或 oneOff。', z.strictObject(due), 'write',
     async ({ entry, tx, now }, args) => {
       if (entry.privateQuestion || await tx.latestVisibleId() !== entry.turn.id) return unavailable()
       if (Date.parse(args.due) <= now) return failed('需要未来时间')
@@ -419,9 +495,30 @@ export const identityTools: InkTool[] = [
     tx.account.reminderQuestionId = entry.turn.id
     return { status: 'pending', data: pendingClock(entry.privateQuestion, action.zone) }
   }),
-  inkTool('reminder_create', '提醒关注', '创建提醒。本人原文、未来ISO时间带偏移、IANA时区。补上轮时间或时区传source=previous，沿用原事项、当地日期、钟点和重复，除非本人改口。needsZone且只补时间时按首区提交候选，收到missing=zone只询问时区。独立新提醒不传source。', z.strictObject({
-    text, book, ...due, source: z.literal('previous').optional(),
-  }), 'write', async (ctx, { book, source, ...args }) => {
+  inkTool('reminder_create', '提醒关注', '直接创建本人一次普通提醒：相对时长用 afterSeconds（由真实请求时间计算），绝对时间用 oneOff=true、due 和 zone。不要求独立事项，只有明确事项才填 text；否则到点通知“时间到啦”。不需要额外确认。事项是提醒文本，不授权实际执行事项。历史补充、重复或作品提醒保留原流程：补上轮用 source=previous，沿用原事项、当地日期、钟点、重复，除非本人改口。needsZone 时如实询问时区。独立请求不传 source。', reminderInput, 'write', async (ctx, input) => {
+    if (oneOffReminderInput(input)) {
+      const timing = input.afterSeconds !== undefined
+        ? relativeReminderDue(ctx.entry.turn.at, input.afterSeconds, ctx.action.zone)
+        : input.due && input.zone && { due: input.due, zone: input.zone }
+      if (!timing || !scheduledWall(timing.due, timing.zone) ||
+          Date.parse(timing.due) <= ctx.now || Date.parse(timing.due) - ctx.now > maxReminderDelaySeconds * 1000) {
+        return failed('请核对有效的未来提醒时间')
+      }
+      if (!maskAuthorQuotations(ctx.action.text).masked.trim()) return unavailable()
+      const subject = input.text ?? defaultReminderSubject
+      if (input.text && privateValue(ctx, input.text)) return failed('请仅使用本人允许保存的提醒事项原文')
+      // A retransmission under the same owner/turn must not add a new reminder.
+      const existing = ctx.tx.account.agreements.find(a => a.anchor === ctx.entry.turn.id &&
+        a.kind === 'remind' && !a.novelId && !a.repeat && a.due === Date.parse(timing.due) &&
+        a.zone === timing.zone && a.text === subject)
+      if (existing) return { unchanged: true, data: {
+        kind: 'reminder', agreementId: existing.id, due: timing.due, zone: timing.zone, text: subject,
+      } }
+      return agreement(ctx, { kind: 'remind', text: subject, ...timing }, undefined, undefined, !input.text)
+    }
+    const { book, source, text: subject, due: instant, zone, repeat } = input
+    if (!subject || !instant || !zone) return failed('请核对时间、时区或提醒内容')
+    const args = { text: subject, due: instant, zone, repeat }
     // The same literal cannot be the entire subject and independent evidence
     // of a time. A complete new request needs no historical authority.
     if (source || subjectOnly(ctx.action.text, args.text)) {
@@ -467,24 +564,32 @@ export const identityTools: InkTool[] = [
     if (book && !novelId) return unavailable()
     return agreement(ctx, { kind: 'remind', ...args, novelId })
   }),
-  inkTool('book_watch', '提醒关注', '关注指定作品的变化。', z.strictObject({ book: text, text }), 'write', async (ctx, { book, text }) => {
+  inkTool('book_watch', '提醒关注', '关注本人指定作品的变化；text 用简短非敏感描述，可按用户语义概括，不要求逐字原话。', z.strictObject({ book: text, text }), 'write', async (ctx, { book, text }) => {
     const novelId = await resolveBook(ctx, book)
     return novelId ? agreement(ctx, { kind: 'watch', text, novelId }) : unavailable()
   }),
-  inkTool('reminder_reschedule', '提醒关注', '按约定查询所得 ID 改提醒时间。', z.strictObject({ agreementId, ...due }), 'write',
-    (ctx, args) => agreement(ctx, { kind: 'reschedule', version: ctx.tx.account.version, ...args })),
-  inkTool('agreement_cancel', '提醒关注', '按约定查询所得 ID 取消提醒或关注。', z.strictObject({ agreementId }), 'write',
-    (ctx, args) => agreement(ctx, { kind: 'cancel', version: ctx.tx.account.version, ...args })),
-  inkTool('assistant_silence', '提醒关注', '本人明确决定调整免打扰才用。仅生成确认卡，点击前未生效。daily只改每日silence（零点起分钟、IANA时区），once只改临时once（毫秒时间戳），各传对应字段，null仅取消该项。两项分开调用。明确全部取消恢复跟随设备才用target=all和silence=null。', z.strictObject({
+  inkTool('reminder_reschedule', '提醒关注', '按真实查询所得 ID 改自己的提醒时间。用户明确按已显示列表序号选择时填 index；按事项名可填 selectedText。补前轮未完成的时间要求时 source=previous，保留先前真实时钟与范围，不把不相关历史当要求。', z.strictObject({
+    ...agreementSelection, ...due, source: z.literal('previous').optional(),
+  }), 'write', async (ctx, { index, selectedText, source, ...args }) => {
+    if (!await selectedAgreement(ctx, { agreementId: args.agreementId, index, selectedText }) ||
+        source && !await timeReference(ctx)) return unavailable()
+    return agreement(ctx, { kind: 'reschedule', version: ctx.tx.account.version, ...args })
+  }),
+  inkTool('agreement_cancel', '提醒关注', '按约定查询所得真实 ID 取消本人的提醒或关注；按前一列表序号选择时传 index，按事项名选择可传 selectedText。', z.strictObject(agreementSelection), 'write',
+    async (ctx, { agreementId, index, selectedText }) => await selectedAgreement(ctx, { agreementId, index, selectedText })
+      ? agreement(ctx, { kind: 'cancel', version: ctx.tx.account.version, agreementId }) : unavailable()),
+  inkTool('assistant_silence', '提醒关注', '按本人明确决定调整免打扰；单项 daily 或 once 可传 apply=true 直接执行，无须确认。仅设置这一个通知时段，不改提醒内容或任务。全部恢复或旧流程生成确认卡。daily只改每日silence（零点起分钟、IANA时区），once只改临时once（毫秒时间戳），各传对应字段，null仅取消该项。两项分开调用。明确全部取消恢复跟随设备才用target=all和silence=null。', z.strictObject({
     target: z.enum(['daily', 'once', 'all']).optional(),
+    apply: z.literal(true).optional().describe('本人单项通知设置，直接生效；不能与全部恢复混用。'),
     silence: z.strictObject({ start: z.int(), end: z.int(), zone: zoneId }).nullable().optional(),
     once: z.strictObject({ start: z.int(), end: z.int() }).nullable().optional(),
-  }).refine(({ target, silence, once }) => {
+  }).refine(({ target, silence, once, apply }) => {
+    if (apply && target !== 'daily' && target !== 'once') return false
     if (target === 'all') return silence === null && once === undefined
     if (target === 'daily' || once === undefined) return target !== 'once' && silence !== undefined && once === undefined
     // Legacy temporary proposals used a null daily placeholder.
     return silence === undefined || !target && silence === null && !!once
-  }), 'write', (ctx, { target, silence, once }) => agreement(ctx, {
+  }), 'write', (ctx, { target, silence, once, apply }) => agreement(ctx, {
     kind: 'silence', version: ctx.tx.account.version, silence: silence ?? null, once: once ?? undefined,
-  }, ctx.action.text, target ?? (once !== undefined ? 'once' : 'daily'))),
+  }, ctx.action.text, target ?? (once !== undefined ? 'once' : 'daily'), false, apply === true)),
 ]

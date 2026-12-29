@@ -1,3 +1,4 @@
+import { TabletStudioStatus } from './TabletStudioStatus'
 import StudioNovelSubmenu from './StudioNovelSubmenu'
 import { ImportDestinationChoices, type ImportDestination } from './ImportDestinationMenu'
 import { openSitePage } from '@/lib/site-tab'
@@ -290,6 +291,7 @@ export default function StudioCommandBar(props: Props) {
       {!props.surfaceOpen && props.workspaceControls !== false ? <div className="w-fit min-w-0 max-w-[220px] shrink-0">
         <WorkspaceNovelSwitcher compactTrigger currentNovelId={props.currentNovelId} currentNovelTitle={props.novelTitle} novels={props.novelOptions} busy={props.switchingNovel} loading={props.novelsLoading} onSelectNovel={props.onSelectNovel} onCreateNovel={props.onCreateNovel} />
       </div> : null}
+      {!captionHost && <TabletStudioStatus />}
     </div>
   )
   return <>{captionHost ? createPortal(bar, captionHost) : <header data-surface-open={props.surfaceOpen || undefined} className="studio-web-caption" aria-label="创作区菜单栏"><div className="desktop-commands">{bar}</div></header>}

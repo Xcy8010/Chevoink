@@ -1,3 +1,4 @@
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 .gs {display:flex;flex:1;min-height:0;height:100%;width:100%;color:var(--text-primary);background:var(--studio-canvas,var(--surface-default));font-family:var(--studio-body-font);overflow:hidden}
 .gs button,.gs a {cursor:pointer}
 .gs svg {width:19px;height:19px;flex:none;stroke-width:1.7}
@@ -50,15 +51,13 @@ html:not(.dark) .gs-account a {background:#171717;color:white}
 .gs-drawer {margin:0;width:min(80vw,280px);height:100%;max-height:100%;border:0;padding:0}.gs-drawer[open]{display:flex;flex-direction:column}.gs-drawer::backdrop{background:#0006}
 @keyframes gs-arrive {from{opacity:0;transform:translateY(6px)}}
 @keyframes gs-pulse {to{opacity:.3;transform:translateY(-2px)}}
-@media(max-width:767px){
-  .gs-aside{display:none}
-  .gs .gs-menu{display:grid}
-  .gs-top{justify-content:space-between;padding:8px 12px}
-  .gs-compose-wrap{width:calc(100% - 24px);margin:auto auto max(12px,env(safe-area-inset-bottom));transform:none}
-  .gs-main[data-chat=false] .gs-compose-wrap{flex:1;grid-template-rows:minmax(0,1fr) auto}
-  .gs-intro{align-self:center;display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}
-  .gs-intro h1{margin:0}
-  .gs-thread{padding:16px}
-  .gs-main[data-chat=true] .gs-compose-wrap{margin-bottom:max(12px,env(safe-area-inset-bottom))}
-}
+:where(html[data-studio-pocket]) .gs-aside{display:none}
+:where(html[data-studio-pocket]) .gs .gs-menu{display:grid}
+:where(html[data-studio-pocket]) .gs-top{justify-content:space-between;padding:8px 12px}
+:where(html[data-studio-pocket]) .gs-compose-wrap{width:calc(100% - 24px);margin:auto auto max(12px,env(safe-area-inset-bottom));transform:none}
+:where(html[data-studio-pocket]) .gs-main[data-chat=false] .gs-compose-wrap{flex:1;grid-template-rows:minmax(0,1fr) auto}
+:where(html[data-studio-pocket]) .gs-intro{align-self:center;display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}
+:where(html[data-studio-pocket]) .gs-intro h1{margin:0}
+:where(html[data-studio-pocket]) .gs-thread{padding:16px}
+:where(html[data-studio-pocket]) .gs-main[data-chat=true] .gs-compose-wrap{margin-bottom:max(12px,env(safe-area-inset-bottom))}
 @media(prefers-reduced-motion:reduce){.gs *, .gs *::after {animation:none!important;transition:none!important}}

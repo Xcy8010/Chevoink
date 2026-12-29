@@ -817,3 +817,43 @@ it('keeps category search outside the draft and inserts a creation marker at the
   expect(input.onSend).toHaveBeenCalledWith('甲😊乙',[],'balanced','premium',[],undefined,undefined,undefined,
     [expect.objectContaining({kind:'create_style',id:'create_style',offset:3})])
 })
+
+it.each(['button', 'enter'] as const)('dismisses the Android keyboard immediately and does not restore focus after %s sends', async (method) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 15; Tablet) ChevoinkApp/1.0.20')
+  let finish!: () => void
+  const onSend = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+  render(<AgentComposer {...props()} onSend={onSend} />)
+  typeDraft('继续写作')
+  const field = editor()
+  expect(document.activeElement).toBe(field)
+  if (method === 'button') fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  else fireEvent.keyDown(field, { key: 'Enter' })
+  expect(onSend).toHaveBeenCalledTimes(1)
+  expect(document.activeElement).not.toBe(field)
+  await act(async () => { finish() })
+  expect(document.activeElement).not.toBe(field)
+  expect(useAgentStore.getState().composerDraft).toBe('')
+})
+
+it('preserves a failed Android send draft and lets the author refocus manually', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 15; Tablet)')
+  const onSend = vi.fn().mockRejectedValue(new Error('fixture failed'))
+  render(<AgentComposer {...props()} onSend={onSend} />)
+  typeDraft('保留草稿')
+  await act(async () => { fireEvent.keyDown(editor(), { key: 'Enter' }) })
+  expect(onSend).toHaveBeenCalledTimes(1)
+  expect(useAgentStore.getState().composerDraft).toBe('保留草稿')
+  expect(document.activeElement).not.toBe(editor())
+  editor().focus()
+  expect(document.activeElement).toBe(editor())
+})
+
+it('retains existing desktop keyboard focus after sending', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)')
+  const onSend = vi.fn().mockResolvedValue(undefined)
+  render(<AgentComposer {...props()} onSend={onSend} />)
+  typeDraft('桌面继续写')
+  await act(async () => { fireEvent.keyDown(editor(), { key: 'Enter' }) })
+  expect(onSend).toHaveBeenCalledTimes(1)
+  expect(document.activeElement).toBe(editor())
+})

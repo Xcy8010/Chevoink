@@ -134,15 +134,17 @@ describe('isolated action confirmation and work hand-off', () => {
     expect(f.studio.send).not.toHaveBeenCalled()
   })
 
-  it('offers a previous user-provided name for confirmation without directly saving or replaying quoted text', async () => {
+  it('directly applies a clearly chosen previous user-provided name without replaying quoted text', async () => {
     const f = fixture()
     await f.adopt()
     await f.say('星野和Nova，这两个怎么样')
-    queueTools(f, [[nativeCall('assistant_profile_update', { name: 'Nova' })]], '请确认。')
-    const input = command({ kind: 'chat', text: '对，选第二个' })
-    expect((await f.service.execute('a', input)).component?.kind).toBe('action')
-    expect((await f.view()).profile?.name).toBe('小墨')
-    await f.act({ kind: 'actionConfirm', offerId: input.id })
+    const text = '对，选第二个'
+    queueTools(f, [[nativeCall('assistant_profile_update', { name: 'Nova', source: text })]], '好呀，那我以后就是Nova啦。')
+    const input = command({ kind: 'chat', text })
+    const result = await f.service.execute('a', input)
+    expect(result.component).toBeUndefined()
+    expect(result.text).toBe('好呀，那我以后就是Nova啦。')
+    expect(f.review).not.toHaveBeenCalled()
     expect((await f.view()).profile?.name).toBe('Nova')
     await f.say('小说里她说“以后你就叫阿梨吧”')
     queueTools(f, [[nativeCall('assistant_profile_update', { name: '阿梨' })]], '请确认。')

@@ -92,3 +92,61 @@ describe.runIf(available)('只建书时复用 Studio 空白作品', () => {
     })
   }), 30_000)
 })
+
+
+describe.runIf(available)('autonomous private draft category persistence', () => {
+  it('creates one private undecorated draft with the actual requested primary genre, no writing task', () => withWriter(async owner => {
+    await temporaryJournal(owner, async db => {
+      const f = fixture()
+      const signal = vi.fn()
+      const store = postgresInkStore(db, undefined, signal)
+      const studio = studioBridge(db)
+      const service = createInkService({ ...f, store, studio: { ...studio, plan: f.studio.plan, check: f.studio.check }, now: () => f.state.now })
+      await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+      const request = command({ kind: 'chat', text: '帮我创建一本玄幻类型的小说' })
+      queueTools(f, [[discover('novel_blank_create')], [nativeCall('novel_blank_create', { title: '云荒纪', titleSource: 'suggested', genre: '玄幻' })]], '好')
+      const answer = await service.execute(owner, request)
+      const link = answer.links?.[0]
+      if (link?.kind !== 'book') throw Error(JSON.stringify(answer))
+      expect(answer.bookEffects).toEqual([{ kind: 'created', novelId: link.novelId, title: '云荒纪', genre: '玄幻' }])
+      expect(await db.novel.findUniqueOrThrow({ where: { id: link.novelId }, select: {
+        authorId: true, status: true, visibility: true, publishedAt: true, chapterCount: true, wordCount: true, tagNames: true,
+      } })).toEqual({ authorId: owner, status: 'draft', visibility: 'private', publishedAt: null, chapterCount: 0, wordCount: 0, tagNames: ['玄幻'] })
+      expect(await service.execute(owner, request)).toEqual(answer)
+      expect(await db.novel.count({ where: { authorId: owner } })).toBe(1)
+      expect(await db.agentRun.count({ where: { userId: owner } })).toBe(0)
+      expect(await db.agentSession.count({ where: { userId: owner } })).toBe(0)
+      expect(signal).toHaveBeenCalledOnce()
+      expect(f.review).not.toHaveBeenCalled()
+    })
+  }))
+})
+
+describe.runIf(available)('private title update through the real Studio-backed tool', () => {
+  it('updates title/displayTitle of one actual owned draft, with no writing task or duplicate effect', () => withWriter(async owner => {
+    const novel = await createNovelData(owner, { title: '雾港来信', summary: BOOTSTRAP_NOVEL_SUMMARY,
+      visibility: 'private', status: 'draft', tags: ['玄幻'] })
+    await temporaryJournal(owner, async db => {
+      const f = fixture()
+      const signal = vi.fn()
+      const store = postgresInkStore(db, undefined, signal)
+      const studio = studioBridge(db)
+      const service = createInkService({ ...f, store, studio: { ...studio, plan: f.studio.plan, check: f.studio.check }, now: () => f.state.now })
+      await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+      const request = command({ kind: 'chat', text: '给作品《雾港来信》改名为《潮汐留言》。不是你的名字。' })
+      queueTools(f, [[nativeCall('novel_rename', { book: '雾港来信', title: '潮汐留言' })]], '好。')
+      const reply = await service.execute(owner, request)
+      expect(reply.settingsChanged).toBe('library')
+      expect(reply.links).toContainEqual({ kind: 'book', novelId: novel.id, title: '潮汐留言', label: '打开《潮汐留言》' })
+      const actual = await db.novel.findUniqueOrThrow({ where: { id: novel.id }, select: {
+        authorId: true, title: true, displayTitle: true, visibility: true, status: true, tagNames: true,
+      } })
+      expect(actual).toEqual({ authorId: owner, title: '潮汐留言', displayTitle: '潮汐留言', visibility: 'private', status: 'draft', tagNames: ['玄幻'] })
+      expect(await service.execute(owner, request)).toEqual(reply)
+      expect(await db.agentRun.count({ where: { userId: owner } })).toBe(0)
+      expect(await db.agentSession.count({ where: { userId: owner } })).toBe(0)
+      expect(signal).toHaveBeenCalledExactlyOnceWith(owner, { novelId: novel.id, library: true })
+      expect((await service.view(owner)).profile?.name).toBe('小墨')
+    })
+  }))
+})

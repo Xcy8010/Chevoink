@@ -1,3 +1,4 @@
+import { isStudioPocketViewport, subscribeStudioViewport } from '@/lib/handheld'
 import { useEffect, type RefObject } from 'react'
 
 const interactive = 'a,button,input,textarea,select,summary,[contenteditable],[role=button],[role=link]'
@@ -10,7 +11,7 @@ export function useTouchMessage(view: RefObject<HTMLElement | null>, scope: stri
   useEffect(() => {
     const list = view.current
     if (!list || typeof window.matchMedia !== 'function') return
-    const phone = window.matchMedia('(max-width:767px)')
+    const phone = isStudioPocketViewport
     const controller = new AbortController()
     const capture = { capture: true, signal: controller.signal }
     let current: HTMLElement | undefined
@@ -50,7 +51,7 @@ export function useTouchMessage(view: RefObject<HTMLElement | null>, scope: stri
       }
     }
     function down(e: PointerEvent) {
-      if (!phone.matches) return
+      if (!phone()) return
       cancel()
       if (!e.isPrimary || e.button !== 0 || !(e.target instanceof Element)) return hide()
       if (current?.contains(e.target)) return
@@ -83,12 +84,16 @@ export function useTouchMessage(view: RefObject<HTMLElement | null>, scope: stri
     document.addEventListener('pointercancel', reset, capture)
     document.addEventListener('keydown', e => { if (e.key === 'Escape') reset() }, capture)
     list.addEventListener('contextmenu', e => {
-      if (phone.matches && e.target instanceof Element && !e.target.closest(interactive) &&
+      if (phone() && e.target instanceof Element && !e.target.closest(interactive) &&
           e.target.closest(messageText) && (press || current && e instanceof PointerEvent && e.pointerType === 'touch')) e.preventDefault()
     }, capture)
     list.addEventListener('scroll', reset, capture)
     window.addEventListener('blur', reset, { signal: controller.signal })
-    phone.addEventListener('change', reset, capture)
-    return () => { controller.abort(); reset() }
+    let pocket = phone()
+    const releaseViewport = subscribeStudioViewport(() => {
+      const next = phone()
+      if (next !== pocket) { pocket = next; reset() }
+    })
+    return () => { releaseViewport(); controller.abort(); reset() }
   }, [view, scope])
 }

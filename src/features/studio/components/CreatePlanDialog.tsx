@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import StudioMobileSheet from './StudioMobileSheet'
 import {Check, ListTree, ListOrdered} from 'lucide-react'
 import { useState } from 'react'
@@ -8,7 +9,7 @@ export default function CreatePlanDialog({ onCreate, onClose }: { onCreate: (kin
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [trigger]=useState(()=>document.activeElement as HTMLElement || document.body)
-  if (window.innerWidth<768) return <StudioMobileSheet mode="plan" title="新建计划" closeLabel="取消新建计划" busy={busy} trigger={trigger} onClose={onClose}
+  if (isStudioPocketViewport()) return <StudioMobileSheet mode="plan" title="新建计划" closeLabel="取消新建计划" busy={busy} trigger={trigger} onClose={onClose}
     primary={<button type="button" className="ink-sheet-save" disabled={busy} onClick={async () => { setBusy(true); setError(''); try { await onCreate(kind); onClose() } catch (failure) { setError(failure instanceof Error ? failure.message : '新建失败，请重试。') } finally { setBusy(false) } }}>{busy?'新建中…':'新建'}</button>}>
     {()=><>
       <div className="ink-action-list ink-plan-choices" role="group" aria-label="计划类型">

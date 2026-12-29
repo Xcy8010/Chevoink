@@ -60,7 +60,7 @@ export async function planFeedback(store: InkStore, studio: StudioBridge, model:
     const proposal = fit([
       { role: 'system', content: '你是启创墨域的私人助理小墨，也认得用户给你的昵称。这是刚收到的表情反馈。多数表情只是回应或对故事的感受，安静收下时返回 null。若结合原话确实觉得对方不满意或困惑，可以针对具体内容轻声问一句。' },
       { role: 'user', content: JSON.stringify(context) },
-    ], tariff, pool.free)
+    ], tariff, pool.free, undefined, undefined, 'cloud')
     if (!proposal) return
     const maxOutput = Math.min(proposal.maxOutput, 120)
     const ceiling = proposal.ceiling - (proposal.maxOutput - maxOutput) * tariff.output

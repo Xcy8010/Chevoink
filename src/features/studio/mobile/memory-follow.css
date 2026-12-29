@@ -1,14 +1,14 @@
-@media (max-width:767px) {
-  /* The catalog owns this strip. A category change never scrolls the modal,
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
+/* The catalog owns this strip. A category change never scrolls the modal,
      the reader or the document just to bring the selection into view. */
-  dialog.memory-catalog .memory-categories[data-follow] {
+:where(html[data-studio-pocket]) dialog.memory-catalog .memory-categories[data-follow] {
     position:relative;
     isolation:isolate;
     overscroll-behavior-inline:contain;
     overflow-y:hidden;
     min-width:0;
   }
-  dialog.memory-catalog .memory-categories[data-follow]::before {
+:where(html[data-studio-pocket]) dialog.memory-catalog .memory-categories[data-follow]::before {
     content:"";
     position:absolute;
     z-index:-1;
@@ -22,22 +22,21 @@
     transform:translate3d(var(--tx,0),0,0);
     transition:transform 230ms var(--ink-speed),width 230ms var(--ink-speed);
   }
-  dialog.memory-catalog .memory-categories[data-follow] button {
+:where(html[data-studio-pocket]) dialog.memory-catalog .memory-categories[data-follow] button {
     background:transparent;
     white-space:nowrap;
     transition:color .16s,transform .16s var(--ink-speed);
   }
-  dialog.memory-catalog .memory-categories[data-follow] button[aria-pressed=true] {
+:where(html[data-studio-pocket]) dialog.memory-catalog .memory-categories[data-follow] button[aria-pressed=true] {
     color:var(--ink-primary);
     font-weight:510;
   }
-  dialog.memory-catalog .memory-categories[data-follow] button:active { transform:scale(.944) }
-
-  .ink-knowledge { container:memory-space / size }
-  [data-mobile-page]:has(.ink-knowledge .ink-search:focus-within) {
+:where(html[data-studio-pocket]) dialog.memory-catalog .memory-categories[data-follow] button:active { transform:scale(.944) }
+:where(html[data-studio-pocket]) .ink-knowledge { container:memory-space / size }
+:where(html[data-studio-pocket]) [data-mobile-page]:has(.ink-knowledge .ink-search:focus-within) {
     margin-bottom:var(--ink-bottom);
   }
-  dialog.studio-workspace.memory-catalog[open] {
+:where(html[data-studio-pocket]) dialog.studio-workspace.memory-catalog[open] {
     container:memory-window / size;
     --memory-available:calc(100dvh - var(--keyboard-inset,0px) - max(var(--safe-top,0px),8px));
     height:min(91dvh,var(--memory-available));
@@ -45,31 +44,31 @@
     bottom:var(--keyboard-inset,0px);
     padding-bottom:0;
   }
-  :is(.ink-shelf,.ink-relations,.memory-index):has(>.ink-search) {
+:where(html[data-studio-pocket]) :is(.ink-shelf,.ink-relations,.memory-index):has(>.ink-search) {
     position:relative;
     --search-floor:0px;
     --search-cover:calc(var(--float-height,50px) + var(--search-floor));
     --search-space:calc(var(--search-cover) + max(20px,var(--gap-x)));
   }
-  dialog.memory-catalog .memory-index:has(>.ink-search) {
+:where(html[data-studio-pocket]) dialog.memory-catalog .memory-index:has(>.ink-search) {
     --search-floor:max(9px,calc(8px + var(--ink-bottom) - var(--keyboard-inset,0px)));
   }
-  .ink-knowledge :is(.ink-shelf,.ink-relations):has(>.ink-search)>.ink-index-scroll,
-  dialog.memory-catalog .memory-index:has(>.ink-search)>.memory-index-scroll {
+:where(html[data-studio-pocket]) .ink-knowledge :is(.ink-shelf,.ink-relations):has(>.ink-search)>.ink-index-scroll,
+ :where(html[data-studio-pocket]) dialog.memory-catalog .memory-index:has(>.ink-search)>.memory-index-scroll {
     padding-bottom:var(--search-space);
     scroll-padding-bottom:var(--search-space);
     --memory-fade:linear-gradient(to bottom,#000 0%,#000 calc(100% - var(--search-cover) - 6px),rgb(0 0 0 / .83) calc(100% - var(--search-cover) * .58),transparent 100%);
     mask-image:var(--memory-fade);
     -webkit-mask-image:var(--memory-fade);
   }
-  .ink-knowledge :is(.ink-shelf,.ink-relations)>.ink-index-scroll { container:memory-results / size }
-  .ink-knowledge .ink-index-scroll .ink-library>button {
+:where(html[data-studio-pocket]) .ink-knowledge :is(.ink-shelf,.ink-relations)>.ink-index-scroll { container:memory-results / size }
+:where(html[data-studio-pocket]) .ink-knowledge .ink-index-scroll .ink-library>button {
     min-height:0;
     width:100%;
     max-height:max(60px,100cqh);
   }
-  .ink-knowledge :is(.ink-shelf,.ink-relations)>.ink-search,
-  dialog.memory-catalog .memory-index>.ink-search {
+:where(html[data-studio-pocket]) .ink-knowledge :is(.ink-shelf,.ink-relations)>.ink-search,
+ :where(html[data-studio-pocket]) dialog.memory-catalog .memory-index>.ink-search {
     position:absolute;
     inset:auto 0 var(--search-floor);
     z-index:4;
@@ -81,60 +80,58 @@
     --field-x:56px;
     -webkit-tap-highlight-color:transparent;
   }
-  dialog.memory-catalog .memory-index>.ink-search input {
+:where(html[data-studio-pocket]) dialog.memory-catalog .memory-index>.ink-search input {
     padding:0;
     font-size:var(--field-size,17px);
     line-height:24px;
   }
-  dialog.memory-catalog .memory-index>.ink-search .memory-search-go {
+:where(html[data-studio-pocket]) dialog.memory-catalog .memory-index>.ink-search .memory-search-go {
     margin-inline:-9.5px;
     flex:0 0 44px;
     width:44px;
     height:44px;
   }
-  dialog.memory-catalog .memory-index>.ink-search .memory-search-go svg { animation:none }
-  .ink-knowledge :is(.ink-shelf,.ink-relations)>.ink-search>svg { flex:none; margin-inline:.5px }
-  .ink-knowledge .ink-empty { min-height:0; padding-block:12px }
-  @media (max-width:510px) {
-    .ink-knowledge .ink-library { grid-template-columns:repeat(2,minmax(0,1fr)) }
+:where(html[data-studio-pocket]) dialog.memory-catalog .memory-index>.ink-search .memory-search-go svg { animation:none }
+:where(html[data-studio-pocket]) .ink-knowledge :is(.ink-shelf,.ink-relations)>.ink-search>svg { flex:none; margin-inline:.5px }
+:where(html[data-studio-pocket]) .ink-knowledge .ink-empty { min-height:0; padding-block:12px }
+@media (max-width:510px) {
+    :where(html[data-studio-pocket]) .ink-knowledge .ink-library { grid-template-columns:repeat(2,minmax(0,1fr)) }
   }
-
-  /* The available editor space shrinks independently of the layout viewport
+/* The available editor space shrinks independently of the layout viewport
      in keyboards that overlay rather than resize the page. */
-  @container memory-space (max-height:280px) {
-    .ink-knowledge>.ink-glide { padding-bottom:6px }
-    .ink-relations .ink-relation-pick { margin-bottom:6px }
-    .ink-knowledge :is(.ink-shelf,.ink-relations):has(>.ink-search) {
+@container memory-space (max-height:280px) {
+    :where(html[data-studio-pocket]) .ink-knowledge>.ink-glide { padding-bottom:6px }
+    :where(html[data-studio-pocket]) .ink-relations .ink-relation-pick { margin-bottom:6px }
+    :where(html[data-studio-pocket]) .ink-knowledge :is(.ink-shelf,.ink-relations):has(>.ink-search) {
       --search-space:calc(var(--search-cover) + 12px);
     }
   }
-  @container memory-results (max-height:130px) {
-    .ink-knowledge-pane .ink-library>button { aspect-ratio:auto;min-height:0;height:92px }
-    .ink-knowledge-pane .ink-library-preview { padding:8px 12px }
-    .ink-knowledge-pane .ink-library-preview>span { -webkit-line-clamp:1 }
-    .ink-knowledge-pane .ink-library-foot { padding:7px 12px;min-height:52px }
-    .ink-knowledge-pane .ink-network-grid>button { height:66px }
-    .ink-knowledge-pane .ink-network-glyph { display:none }
+@container memory-results (max-height:130px) {
+    :where(html[data-studio-pocket]) .ink-knowledge-pane .ink-library>button { aspect-ratio:auto;min-height:0;height:92px }
+    :where(html[data-studio-pocket]) .ink-knowledge-pane .ink-library-preview { padding:8px 12px }
+    :where(html[data-studio-pocket]) .ink-knowledge-pane .ink-library-preview>span { -webkit-line-clamp:1 }
+    :where(html[data-studio-pocket]) .ink-knowledge-pane .ink-library-foot { padding:7px 12px;min-height:52px }
+    :where(html[data-studio-pocket]) .ink-knowledge-pane .ink-network-grid>button { height:66px }
+    :where(html[data-studio-pocket]) .ink-knowledge-pane .ink-network-glyph { display:none }
   }
-  @container memory-window (max-height:390px) {
-    dialog.memory-catalog .memory-index:has(>.ink-search) {
+@container memory-window (max-height:390px) {
+    :where(html[data-studio-pocket]) dialog.memory-catalog .memory-index:has(>.ink-search) {
       --search-space:calc(var(--search-cover) + 12px);
     }
-    dialog.memory-catalog .memory-catalog-header { min-height:50px; padding-block:3px }
-    dialog.memory-catalog .memory-categories[data-follow] { min-height:48px; padding-block:2px }
-    dialog.memory-catalog .memory-index-heading { padding-block:2px }
-    dialog.memory-catalog .memory-card-list li button { padding-block:9px;gap:4px }
+    :where(html[data-studio-pocket]) dialog.memory-catalog .memory-catalog-header { min-height:50px; padding-block:3px }
+    :where(html[data-studio-pocket]) dialog.memory-catalog .memory-categories[data-follow] { min-height:48px; padding-block:2px }
+    :where(html[data-studio-pocket]) dialog.memory-catalog .memory-index-heading { padding-block:2px }
+    :where(html[data-studio-pocket]) dialog.memory-catalog .memory-card-list li button { padding-block:9px;gap:4px }
   }
-  @container memory-window (max-height:280px) {
-    dialog.memory-catalog .memory-index-heading {
+@container memory-window (max-height:280px) {
+    :where(html[data-studio-pocket]) dialog.memory-catalog .memory-index-heading {
       position:absolute; width:1px; height:1px; padding:0;
       clip-path:inset(50%); overflow:hidden;
     }
   }
-  @media (prefers-reduced-motion:reduce) {
-    dialog.memory-catalog .memory-categories[data-follow]::before,
-    dialog.memory-catalog .memory-categories[data-follow] button { transition:none }
+@media (prefers-reduced-motion:reduce) {
+    :where(html[data-studio-pocket]) dialog.memory-catalog .memory-categories[data-follow]::before,
+ :where(html[data-studio-pocket]) dialog.memory-catalog .memory-categories[data-follow] button { transition:none }
   }
-  html[data-studio-reduced-motion=true] dialog.memory-catalog .memory-categories[data-follow]::before,
-  html[data-studio-reduced-motion=true] dialog.memory-catalog .memory-categories[data-follow] button { transition:none }
-}
+html:where([data-studio-pocket])[data-studio-reduced-motion=true] dialog.memory-catalog .memory-categories[data-follow]::before,
+ html:where([data-studio-pocket])[data-studio-reduced-motion=true] dialog.memory-catalog .memory-categories[data-follow] button { transition:none }

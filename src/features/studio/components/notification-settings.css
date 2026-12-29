@@ -1,3 +1,4 @@
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 /* Original panels keep the release typography, controls and cards. */
 .studio-settings-page main:is(
   [data-section="general"], [data-section="personalization"], [data-section="companion"],
@@ -39,15 +40,14 @@
 .sound-choice>span:first-child{width:14px}
 .sound-list small{display:block;font-size:11px;color:var(--text-secondary)}
 @keyframes studio-settings-enter{from{opacity:.4;transform:translateY(4px)}to{opacity:1;transform:none}}
-@media(max-width:767px){
-.studio-settings-page .studio-settings-mobile-nav{animation:studio-settings-enter .17s ease-out;overscroll-behavior:contain}
-.studio-settings-page .studio-settings-mobile-nav .studio-settings-nav-item{min-height:44px}
-.sound-select select{width:121px;padding-left:10px;font-size:12px}
-.sound-controls input{width:82px}
-.sound-play,.sound-pick{height:38px}
-.sound-body section{margin-top:32px}
-.sound-body .studio-settings-row{gap:9px}
-}
+:where(html[data-studio-pocket]) .studio-settings-page .studio-settings-mobile-nav{animation:studio-settings-enter .17s ease-out;overscroll-behavior:contain}
+:where(html[data-studio-pocket]) .studio-settings-page .studio-settings-mobile-nav .studio-settings-nav-item{min-height:44px}
+:where(html[data-studio-pocket]) .sound-select select{width:121px;padding-left:10px;font-size:12px}
+:where(html[data-studio-pocket]) .sound-controls input{width:82px}
+:where(html[data-studio-pocket]) .sound-play,
+ :where(html[data-studio-pocket]) .sound-pick{height:38px}
+:where(html[data-studio-pocket]) .sound-body section{margin-top:32px}
+:where(html[data-studio-pocket]) .sound-body .studio-settings-row{gap:9px}
 @media(prefers-reduced-motion:reduce){.studio-settings-page *,.sound-list{animation:none!important;transition:none!important}}
 
 .studio-settings-page .sound-select select{background-image:none!important;background-color:var(--studio-settings-inset);padding-right:33px}

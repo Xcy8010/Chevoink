@@ -1,7 +1,8 @@
+import { lazyPage } from '@/app/lazy-page'
 import { isHandheldUI } from '@/lib/handheld'
 import { useInkNotifications } from './use-ink-notifications'
 import { useAppliedReceipt } from './use-ink-receipts'
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { InkView } from '../../../shared/contracts/ink-assistant'
@@ -16,8 +17,8 @@ import { keepFailedChats } from './thread/ink-retry-cache'
 import { keepComposition } from './thread/draft-storage'
 import { useInspectorSession } from './thread/use-activity-panel'
 
-const InkDock = lazy(() => import('./InkDock'))
-const InkPetDialog = lazy(() => import('./InkPetDialog'))
+const InkDock = lazyPage(() => import('./InkDock'))
+const InkPetDialog = lazyPage(() => import('./InkPetDialog'))
 
 // The provider is tied to the authenticated query scope. Clock, SSE and
 // broadcast events invalidate data only. A receipt comes from a visible
@@ -42,7 +43,7 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
       return latestIdentity(client.getQueryData<InkIdentity>(['ink', owner, 'identity']), snapshot)
     },
     enabled: !!owner,
-    retry: 1, staleTime: 30_000, refetchOnWindowFocus: true,
+    retry: false, staleTime: 30_000, refetchOnWindowFocus: true,
     refetchInterval: query => query.state.data?.profile ? 120_000 : false,
     refetchIntervalInBackground: false,
   })

@@ -10,6 +10,7 @@ import { publicWebQuestionSchema } from './public-web-research.js'
 // capabilities, model selection and system content never come from a client.
 const ref = z.string().min(1).max(64).regex(/^[\w-]+$/u)
 const copy = (max: number) => z.string().trim().min(1).max(max).refine(text => !text.includes('\0'))
+export const INK_CUSTOM_INSTRUCTIONS_MAX = 4000
 const version = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 const direction = z.strictObject({ root: z.uuid(), rank: version })
 export type InkDirection = z.infer<typeof direction>
@@ -75,6 +76,8 @@ const action = z.discriminatedUnion('kind', [
     sessionId: ref.optional(), zone: copy(64).optional() }),
   z.strictObject({ kind: z.literal('remember'), noteId: z.uuid().optional(), scope, label: copy(48), value: copy(640), version }),
   z.strictObject({ kind: z.literal('assistantMemory'), enabled: z.boolean(), version }),
+  z.strictObject({ kind: z.literal('customInstructions'), text: z.string().trim().max(INK_CUSTOM_INSTRUCTIONS_MAX).refine(text => !text.includes('\0')), version }),
+  z.strictObject({ kind: z.literal('customInstructionsRestore'), version }),
   z.strictObject({ kind: z.literal('forget'), noteId: z.uuid(), manage: z.literal(true).optional(), version }),
   // A direct author instruction or an explicit selection, never an LLM tool.
   z.strictObject({ kind: z.literal('delegate'), novelId: ref, sessionId: ref, text: copy(4000) }),
@@ -128,9 +131,9 @@ export type InkAction = InkCommand['action']
 export type InkScope = z.infer<typeof scope>
 export type InkMemory = {
   id: string; scope: InkScope; label: string; value: string; updated: number
-  workTitle?: string; origin?: string; stale?: true
+  workTitle?: string; origin?: string; stale?: true; preference?: 'communication'; preferenceActive?: boolean
 }
-export type InkMemories = { epoch: number; version: number; items: InkMemory[]; before?: string; memoryTicket?: string }
+export type InkMemories = { epoch: number; version: number; items: InkMemory[]; before?: string; memoryTicket?: string; customInstructions?: string; customInstructionsUndo?: { text: string; available: boolean } }
 export type InkProfile = Pick<Extract<InkAction, { kind: 'profile' }>, 'name' | 'look'>
 export type InkTarget = { sessionId: string; title: string; novelId: string; novelTitle: string }
 export type InkResult = { summary?: string; sources?: { title: string; url: string }[]; covers?: string[] }
@@ -170,7 +173,8 @@ export type InkLink = { label?: string } & (
   | { kind: 'chapter'; novelId: string; chapterId: string; title: string }
   | { kind: 'settings'; novelId?: string; page: 'personalization' | 'security' | 'usage' | 'cards' | 'subscription' | 'styles' | 'skills' | 'memory' | 'model' | 'model-assignments' | 'appearance' | 'permissions' | 'archive' | 'profile' | 'companion' | 'packs' }
 )
-export type InkReply = { text: string; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; devicePlan?: DeviceGrant; deviceOffer?: DeviceOffer; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
+export type InkBookEffect = { kind: 'created' | 'renamed'; novelId: string; title: string; genre?: string }
+export type InkReply = { text: string; bookEffects?: InkBookEffect[]; quickReplies?: string[]; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; devicePlan?: DeviceGrant; deviceOffer?: DeviceOffer; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
 export type InkTurn = {
   contextLabels?: { kind: import('./context-refs.js').ContextRef['kind']; offset: number; name: string }[]
   drawing?: InkDirection

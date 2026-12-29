@@ -41,6 +41,64 @@ function sendError(error: unknown) {
   return '暂时无法确认发送结果，原消息已保留。'
 }
 
+function transientChat(record: Submission, error: unknown) {
+  const { action, formId } = record.command
+  if (record.prepare || record.deviceApplied || formId || action.kind !== 'chat' ||
+      action.image || action.drawing || action.coverQuestionId || action.attachments || action.document ||
+      action.device || action.deviceCheck || action.deviceReceipt) return false
+  return transientTransport(error)
+}
+
+function transientTransport(error: unknown) {
+  if (error instanceof TypeError || error instanceof Error && error.name === 'TimeoutError') return true
+  // A business response with a specific code remains the recorded failure.
+  return !!error && typeof error === 'object' && 'status' in error &&
+    [408, 502, 504].includes(Number(error.status)) && !('code' in error && error.code)
+}
+
+// A disconnected POST remains in its own outbox. Wait once for connectivity,
+// or give an online transport a short settling interval. No background polling.
+function networkReady(signal: AbortSignal) {
+  return new Promise<boolean>(resolve => {
+    let timer: number | undefined
+    const finish = (ready: boolean) => {
+      window.clearTimeout(timer)
+      window.removeEventListener('online', online)
+      signal.removeEventListener('abort', abort)
+      resolve(ready)
+    }
+    const online = () => { if (navigator.onLine) finish(true) }
+    const abort = () => finish(false)
+    if (signal.aborted) { abort(); return }
+    signal.addEventListener('abort', abort, { once: true })
+    window.addEventListener('online', online)
+    const expired = () => finish(false)
+    timer = navigator.onLine ? window.setTimeout(() => {
+      if (navigator.onLine) finish(true)
+      else timer = window.setTimeout(expired, 12_000)
+    }, 350) : window.setTimeout(expired, 12_000)
+  })
+}
+
+function awaitingResult(reply: InkReply) {
+  return reply.failure === 'unknown' || !reply.failure &&
+    (reply.delivery === 'unanswered' || reply.component?.kind === 'recheck')
+}
+
+function waitForCheck(delay: number, signal: AbortSignal) {
+  return new Promise<boolean>(resolve => {
+    if (signal.aborted) { resolve(false); return }
+    const finish = (active: boolean) => {
+      window.clearTimeout(timer)
+      signal.removeEventListener('abort', stop)
+      resolve(active)
+    }
+    const stop = () => finish(false)
+    signal.addEventListener('abort', stop, { once: true })
+    const timer = window.setTimeout(() => finish(true), delay)
+  })
+}
+
 function retryAttempt(reply: InkReply) {
   if (reply.delivery === 'not-sent' && reply.component?.kind !== 'recheck' &&
     reply.failure !== 'unknown' && reply.failure !== 'stale') return reply.retryAttempt
@@ -74,11 +132,14 @@ export function useInkThread() {
   const awaitingEcho = [...local.slots.values()].some(item => item?.awaitingEcho)
   const unseen = local.sending && [...local.slots.values()].some(item => item?.turn.pending)
   const active = useRef<typeof outbox>()
+  const recovery = useRef<AbortController>()
   const historyRefresh = useRef(new Map<string, number>())
   useLayoutEffect(() => {
     active.current = outbox
+    const connection = new AbortController()
+    recovery.current = connection
     const queued = historyRefresh.current
-    return () => { active.current = undefined; queued.clear() }
+    return () => { connection.abort(); active.current = undefined; queued.clear() }
   }, [outbox])
   const query = useQuery({
     queryKey,
@@ -90,7 +151,7 @@ export function useInkThread() {
         (prior.version > page.version || prior.inbox.received > page.inbox.received))) return prior
       return page
     },
-    retry: 1,
+    retry: false,
     refetchOnWindowFocus: true,
     refetchInterval: q => awaitingEcho && q.state.status === 'error' || unseen || q.state.data?.turns.some(t => t.pending) ? 6000 : false,
     gcTime: 120_000,
@@ -199,6 +260,65 @@ export function useInkThread() {
     const message = deliveryError(reply)
     if (message && active.current === outbox) toast?.error(message)
   }
+  const serverPending = (id: string) => client.getQueryData<InkView>(queryKey)?.turns.some(row => row.id === id && row.pending)
+  function liveRecovery(id: string, signal?: AbortSignal) {
+    return active.current === outbox && outbox.active(id) && !!signal && !signal.aborted
+  }
+
+  // A manual retry owns one finite status check sequence; it never starts
+  // a new command while the original has a running or unknown receipt.
+  async function originalStatus(id: string, first?: InkReply) {
+    const signal = recovery.current?.signal
+    if (!signal) return
+    let status = first
+    let error: unknown
+    for (const delay of [0, 350, 1000, 2500]) {
+      if (!liveRecovery(id, signal) || delay && !await waitForCheck(delay, signal)) return
+      if (!liveRecovery(id, signal)) return
+      if (!status || delay) {
+        try { status = await inkApi.status(id, epoch); error = undefined }
+        catch (failure) {
+          if (!transientTransport(failure)) throw failure
+          error = failure
+          continue
+        }
+      }
+      if (!awaitingResult(status)) return status
+      if (serverPending(id)) return status
+      // If the original is already running, ordinary transcript refresh
+      // handles its progress without repeated status checks or a new send.
+      if (!delay) {
+        await client.refetchQueries({ queryKey, exact: true, type: 'active' })
+        if (!liveRecovery(id, signal)) return
+        if (serverPending(id)) return status
+      }
+    }
+    if (status) return status
+    if (error) throw error
+  }
+
+  async function retryRequest(id: string, post: () => Promise<InkReply>) {
+    let reply: InkReply
+    try {
+      reply = await post()
+    } catch (error) {
+      if (!transientTransport(error)) throw error
+      // An HTTP response can be lost again. Recheck, never repeat the POST.
+      const status = await originalStatus(id)
+      if (!status || status.absent || status.deviceReady) throw error
+      return status
+    }
+    return awaitingResult(reply) ? await originalStatus(id, reply) : reply
+  }
+
+  function reportRetry(id: string, reply: InkReply) {
+    if (active.current !== outbox) return
+    if (awaitingResult(reply)) {
+      if (!serverPending(id)) toast?.error('这次还没能核实原消息，没有重复发送。你可以再次重试。')
+    } else if (reply.absent) toast?.error('未找到原消息，无法安全恢复。')
+    else report(reply)
+  }
+
   async function dispatch(record: Submission, retry: boolean) {
     const { id } = record.command
     let result: InkReply | 'uncertain' | undefined = 'uncertain'
@@ -212,8 +332,8 @@ export function useInkThread() {
       }
       let known: InkReply | undefined
       if (retry) {
-        const status = await inkApi.status(id, epoch)
-        if (!outbox.active(id) || active.current !== outbox || !outbox.read().slots.get(id)) return
+        const status = await originalStatus(id)
+        if (!status || !outbox.active(id) || active.current !== outbox || !outbox.read().slots.get(id)) return
         if (status.absent || status.deviceReady) {
           if (status.absent && status.deviceReady || status.failure || status.delivery || status.component || (record.deviceApplied ? !status.deviceReady : !status.absent)) {
             result = { text: '', delivery: 'unanswered', failure: 'stale' }
@@ -225,9 +345,43 @@ export function useInkThread() {
             const { input, prepare } = prepareInkSettings(ink, record.command.action, view?.profile?.name, id)
             if (prepare) record = { command: { ...record.command, action: input }, prepare }
           }
-        } else known = status
+        } else {
+          const attempt = retryAttempt(status)
+          if (attempt && record.command.action.kind === 'chat' && !record.prepare && !record.deviceApplied)
+            known = await retryRequest(id, () => inkApi.retryOne(epoch, id, attempt))
+          else known = status
+          if (!known) return
+        }
       }
-      let reply = known ?? await inkApi.execute(record.command)
+      let reply = known
+      let reconciled = false
+      if (!reply) {
+        try {
+          reply = retry && !record.prepare && !record.deviceApplied
+            ? await retryRequest(id, () => inkApi.execute(record.command))
+            : await inkApi.execute(record.command)
+          if (!reply) return
+        } catch (error) {
+          const scope = recovery.current
+          const live = () => active.current === outbox && outbox.active(id) && !!scope && !scope.signal.aborted
+          if (retry || !scope || !transientChat(record, error) || !live() ||
+              !await networkReady(scope.signal) || !live()) throw error
+          // The reconnect refresh can already have recovered the original row.
+          if (!outbox.read().slots.get(id)) { result = undefined; return }
+          const status = await inkApi.status(id, epoch)
+          if (!live()) throw error
+          if (!outbox.read().slots.get(id)) { result = undefined; return }
+          if (!status.absent && !status.deviceReady) {
+            reply = status
+            reconciled = true
+          } else if (status.absent && !status.deviceReady && !status.failure && !status.delivery && !status.component &&
+              !status.text && outbox.read().arrival?.id === id) {
+            // Only a proven absent, still-current original command may be sent
+            // once more. A new user message supersedes an unstarted old send.
+            reply = await inkApi.execute(record.command)
+          } else throw error
+        }
+      }
       if (!outbox.active(id)) return
       if (record.prepare && (reply.deviceOffer || reply.deviceReady === true) && !known) {
         const applied = await record.prepare(reply)
@@ -241,7 +395,8 @@ export function useInkThread() {
         if (!outbox.active(id)) return
       }
       result = reply
-      report(reply)
+      if (retry) reportRetry(id, reply)
+      else if (!reconciled || reply.failure || reply.component?.kind !== 'recheck') report(reply)
       if (record.command.action.kind === 'redeem') credits.receive(record.command.id, reply)
       receive(id, reply)
       // A late answer can already be stored under a separate follow-up id.
@@ -252,7 +407,8 @@ export function useInkThread() {
       if (outbox.active(id) && action.kind === 'withdraw') await recheck(action.deliveryId, client.getQueryData(queryKey))
     } catch (error) {
       if (outbox.active(id)) {
-        if (result === 'uncertain' && active.current === outbox) toast?.error(sendError(error))
+        if (result === 'uncertain' && active.current === outbox)
+          toast?.error(retry && transientTransport(error) ? '暂时没能核实原消息，点重试可以继续。' : sendError(error))
         refresh()
       }
     } finally {
@@ -274,14 +430,15 @@ export function useInkThread() {
     let receipt: InkReply | undefined
     setNotice('')
     try {
-      const status = await inkApi.status(id, epoch)
-      if (active.current !== outbox || !outbox.active(id)) return
-      if (attempt && retryAttempt(status) === attempt) {
-        receipt = await inkApi.retryOne(epoch, id, attempt)
-        if (active.current === outbox && outbox.active(id)) receive(id, receipt)
+      const status = await originalStatus(id)
+      if (!status || active.current !== outbox || !outbox.active(id)) return
+      const verifiedAttempt = retryAttempt(status)
+      if (verifiedAttempt && (attempt ? verifiedAttempt === attempt : awaitingResult(row.reply))) {
+        receipt = await retryRequest(id, () => inkApi.retryOne(epoch, id, verifiedAttempt))
+        if (receipt && active.current === outbox && outbox.active(id)) receive(id, receipt)
       } else receipt = status
-      if (active.current !== outbox || !outbox.active(id)) return
-      report(receipt)
+      if (!receipt || active.current !== outbox || !outbox.active(id)) return
+      reportRetry(id, receipt)
       refresh(true)
       await client.refetchQueries({ queryKey, exact: true, type: 'active' })
       const latest = client.getQueryData<InkView>(queryKey)
@@ -289,7 +446,10 @@ export function useInkThread() {
         historyRefresh.current.set(id, latest.version)
       }
     } catch (error) {
-      if (active.current === outbox) { toast?.error(sendError(error)); refresh() }
+      if (active.current === outbox) {
+        toast?.error(transientTransport(error) ? '暂时没能核实原消息，点重试可以继续。' : sendError(error))
+        refresh()
+      }
     } finally { outbox.checked(id, receipt) }
   }
   function submit(record: Submission, retry = false) {

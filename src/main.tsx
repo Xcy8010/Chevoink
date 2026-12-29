@@ -1,3 +1,4 @@
+import { loadWithNetworkRetry } from './app/resource-load'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { bootstrapAppRelease } from './features/app-releases/bootstrap'
@@ -13,7 +14,7 @@ setupDesktopLifecycle()
 async function start(){
   if(!await bootstrapAppRelease())return
   setupSafeAreaFallback()
-  const {default:App}=await import('./App')
+  const {default:App}=await loadWithNetworkRetry(() => import('./App'))
   createRoot(document.getElementById('root')!).render(<StrictMode><App/></StrictMode>)
 }
 void start().catch(()=>{

@@ -1,3 +1,4 @@
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 .composer-palette{
   --palette:var(--surface-default,var(--bg,#fff));
   --hover:var(--surface-muted,var(--reply,#f1f1f1));
@@ -58,11 +59,9 @@ html[data-studio-reduced-motion=true] .composer-palette,:host-context([data-stud
 .sheet .composeLine .context-chip{color:color-mix(in srgb,#378fff 65%,var(--text))}
 :host-context(.dark) .sheet .composeLine .context-chip{color:#97c1ff}
 .sheet .composeLine .context-chip button{min-height:0;min-width:0;width:auto;height:auto;border:none}
-@media(max-width:767px){
- .sheet.wide .composeLine .ink-rich{font-size:17px;line-height:26px;min-height:40px;padding:5px 2px 9px}
- .sheet.wide .composeLine[data-multiline] .ink-rich{padding:2px 42px 2px 6px}
- .sheet.wide .thread footer:has(.ink-rich:focus,.context-search input:focus){padding-inline:max(10px,calc(var(--gap-x,22px) - 7px))}
-}
+:where(html[data-studio-pocket]) .sheet.wide .composeLine .ink-rich{font-size:17px;line-height:26px;min-height:40px;padding:5px 2px 9px}
+:where(html[data-studio-pocket]) .sheet.wide .composeLine[data-multiline] .ink-rich{padding:2px 42px 2px 6px}
+:where(html[data-studio-pocket]) .sheet.wide .thread footer:has(.ink-rich:focus,.context-search input:focus){padding-inline:max(10px,calc(var(--gap-x,22px) - 7px))}
 
 .composer-palette .context-search{position:sticky;top:-6px;display:flex;align-items:center;gap:4px;background:var(--palette);padding:6px 0;z-index:1}
 .composer-palette .context-search button{flex:none;width:36px;min-height:36px;justify-content:center;color:var(--note)}

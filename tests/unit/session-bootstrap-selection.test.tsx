@@ -8,6 +8,7 @@ import AppProviders from '../../src/app/AppProviders'
 import { inkApi } from '../../src/features/ink-assistant/ink-client'
 import { requestJson } from '../../src/app/api-client'
 import { DEVICE_SELECTION_KEY, selectDevice, selectedDevice } from '../../src/lib/auth-token'
+import { ReadNetworkError } from '../../src/app/read-recovery'
 import { useShellStore } from '../../src/store/useShellStore'
 
 vi.mock('../../src/app/api-client', async original => ({ ...await original<typeof import('../../src/app/api-client')>(), requestJson: vi.fn() }))
@@ -99,4 +100,16 @@ it('keeps a guest Studio session when a welcome-page login check returns after n
   expect(useShellStore.getState().authStatus).toBe('guest')
   expect(selectedDevice()).toBe('other-tab')
   expect(identity).not.toHaveBeenCalled()
+})
+
+it('silently re-verifies the same session when a startup network failure recovers online', async () => {
+  vi.mocked(requestJson).mockRejectedValueOnce(new ReadNetworkError(new TypeError('offline')))
+    .mockResolvedValueOnce(me('device-recovered'))
+  selectDevice('device-recovered', 'user-device-recovered')
+  boot()
+  await waitFor(() => expect(useShellStore.getState().authStatus).toBe('unavailable'))
+  act(() => window.dispatchEvent(new Event('online')))
+  await waitFor(() => expect(useShellStore.getState().sessionUser?.id).toBe('user-device-recovered'))
+  expect(useShellStore.getState().authStatus).toBe('authenticated')
+  expect(requestJson).toHaveBeenCalledTimes(2)
 })

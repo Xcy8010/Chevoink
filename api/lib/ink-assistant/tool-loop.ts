@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { confirmedIdentity, usageLines } from './visible-receipt.js'
-import { addressValue, liveChanges, taskRead, type AddressProof, type ReplyFacts, type ReplyProjection } from './reply-facts.js'
+import { addressValue, finalFacts, liveChanges, taskRead, type AddressProof, type ReplyFacts, type ReplyProjection } from './reply-facts.js'
 import { assignment, conflictsWithName, exceedsTaskHistory, liveResume, matchesReschedule, matchesSave, memoryStatus, resumeNotice } from './reply-claims.js'
-import { reviewDraft, evidenceFor, matchesRequest, validReview, type Review, type Evidence } from './identity-review.js'
+import { reviewDraft, evidenceFor, matchesRequest, priorNameReference, validReview, type Review, type Evidence } from './identity-review.js'
 import { checkMemoryEffects, closedResult, currentMemoryState, recordMemoryEffect, stillClosed, withdrawMemory, type MemoryTurn } from './memory-state.js'
 import { suppliedText } from './personal-common.js'
 import { agreementOrder, authorizedOperation, changesData, directContext, directTools, eligibleReminderQuestion } from './direct-review.js'
@@ -12,17 +12,24 @@ import { disclosureScope } from './reading.js'
 import { deviceTools, type DeviceCall } from './device-tools.js'
 import { actionTools } from './action-tools.js'
 import { z } from 'zod'
-import type { InkReply } from '../../../shared/contracts/ink-assistant.js'
+import type { InkReply, InkBookEffect } from '../../../shared/contracts/ink-assistant.js'
 import type { OpenAIToolDefinition } from '../ai-service.js'
 import { containsCredential } from './disclosure.js'
-import { bindRemoval, identityTools } from './identity-tools.js'
+import { bindRemoval, directCommunicationPreference, identityTools } from './identity-tools.js'
 import { needsDocumentReview, read, search } from './lookup-tools.js'
-import { compactDirectory, fit, type Draft, type Message, type ToolCall } from './model.js'
+import { fit, fitCompactChat, type Draft, type Message, type ToolCall } from './model.js'
 import { personalTools } from './personal-tools.js'
 import { studioDiscovery, studioLookup } from './studio-tools.js'
 import { inkTool, permitsProjection, type ChatInput, type InkTool, type ToolContext, type ToolResult } from './tool-contract.js'
 import type { RecordEntry } from './store.js'
 import { bindSync, memoryRead, stepError, toolSubject } from './run-trace.js'
+import { assistantMessage } from './message-tool.js'
+import { communicationContext } from './memory-context.js'
+import { customInstructionsStamp, hasCustomRule } from './custom-instructions.js'
+import { visibleNotes } from './memory.js'
+import { sendConversationalMessage } from './inbox.js'
+import { dialogueCopy, publicModelAnswer } from './conversation-copy.js'
+import { inkPresentation } from '../../../shared/ink-markup.js'
 
 export type ToolRuntime = {
   active?: string[]
@@ -52,7 +59,7 @@ export type ToolRuntime = {
   repeats?: number
 }
 
-export const toolRegistry: InkTool[] = [...identityTools, ...personalTools, ...actionTools, ...deviceTools]
+export const toolRegistry: InkTool[] = [...identityTools, ...personalTools, ...actionTools, ...deviceTools, assistantMessage]
 const byName = new Map(toolRegistry.map(tool => [tool.definition.function.name, tool]))
 const groups = [...new Set(toolRegistry.map(t => t.group))]
 const core = ['assistant_profile_get', 'assistant_profile_update', 'assistant_look_update', 'user_address_preference_update']
@@ -81,7 +88,8 @@ const catalog = inkTool('ink_tools', '目录',
     const names = [...new Set([...(input.names ?? []).filter(n => byName.has(n)), ...selected.map(t => t.definition.function.name)])]
     for (const name of ['ink_find', 'ink_studio']) if (input.names?.includes(name) || input.groups?.includes('创作')) names.push(name)
     const missing = input.names?.filter(name => !names.includes(name)) ?? []
-    if (missing.length && !names.length) return { status: 'failed', data: { error: 'unknown_tool', missing, groups: [...groups, '创作'] } }
+    if (missing.length && !names.length) return { status: 'failed', data: { error: 'unknown_tool', missing,
+      groups: [...groups, '创作'], notice: '这些名称没有注册，不能执行，不要重复猜同一名称。已有目录可直接使用。写作工具可通过 ink_studio 查看，并由 studio_delegate 交办；没有对应能力时如实说明或询问。' } }
     if (runtime && names.length) runtime.loaded = [...new Set([...names, ...(runtime.loaded ?? [])])].slice(0, 16)
     return { data: names.length ? { executed: false, ...(missing.length && { missing }), loaded: names.slice(0, 16).map(n => capability(n, ctx)),
       ...(names.length > 16 && { loadByName: names.slice(16) }) } :
@@ -101,7 +109,7 @@ export function knownDiscovery(call: ToolCall) {
 
 export function nativeTools(loaded: string[] = [], privateOnly = false): OpenAIToolDefinition[] {
   if (privateOnly) return identityTools.filter(t => core.includes(t.definition.function.name)).map(t => t.definition)
-  return [catalog.definition, search, studioDiscovery, ...[...new Set([...core, 'account_profile_update', 'account_books_count', ...loaded])].flatMap(name => {
+  return [assistantMessage.definition, catalog.definition, search, studioDiscovery, ...[...new Set([...core, 'assistant_custom_instructions_update', 'account_profile_update', 'account_books_count', 'novel_rename', 'studio_delegate', ...loaded])].flatMap(name => {
     const tool = byName.get(name)
     return tool ? [tool.definition] : []
   })]
@@ -136,18 +144,20 @@ const receiptSubjects: [RegExp, string[]][] = [
   [/我的(?:名字|显示名)|我自己(?:的名字)?|伙伴名|助理昵称|小墨(?:的名字|改名)/u, ['assistant_profile_update']],
   [/形象|墨滴|小鱼/u, ['assistant_look_update']],
   [/对你的称呼|私人称呼/u, ['user_address_preference_update']],
-  [/记住|记下/u, ['assistant_memory_save', 'user_address_preference_update']],
+  [/记住|记下/u, ['assistant_memory_save', 'user_address_preference_update', 'assistant_custom_instructions_update']],
+  [/自定义说明|长期设定|(?:你的|您的)说明/u, ['assistant_custom_instructions_update', 'assistant_memory_save']],
   [/提醒|闹钟/u, ['reminder_create', 'reminder_reschedule', 'agreement_cancel']],
   [/字号|行距|字体|主题|全屏|撤销设置/u, ['device_settings_apply']],
   [/封面|插图|图片|图像|画图/u, ['image_prepare', 'cover_preview']],
   [/私信|评论|帖子|回复给/u, ['community_send_preview']],
-  [/小说|作品|章节|正文|会话|角色名|交办|创作任务/u, ['ink_studio', 'studio_delegate', 'novel_blank_create', 'novel_initialize']],
+  [/小说|作品|书名|章节|正文|会话|角色名|交办|创作任务/u, ['ink_studio', 'studio_delegate', 'novel_blank_create', 'novel_rename', 'novel_initialize']],
   [/长期记忆|记忆开关/u, ['assistant_memory_toggle', 'assistant_memory_save', 'assistant_memory_forget']],
 ]
 const subjects: Record<string, string> = {
   device_settings_apply: '设备设置',
   assistant_profile_update: '伙伴名字和形象', assistant_look_update: '伙伴形象', user_address_preference_update: '私人称呼',
   assistant_memory_toggle: '小墨记忆开关', assistant_memory_save: '小墨记忆', assistant_memory_forget: '删除记忆',
+  assistant_custom_instructions_update: '自定义说明',
   account_profile_update: '公开资料', account_avatar_preview: '头像预览', community_send_preview: '发送预览',
   ink_studio: '创作会话', ink_find: '作品与历史查询', account_usage_get: '创作额度查询',
   reset_card_preview: '重置卡使用预览', assistant_usage_get: '小墨额度查询', account_profile_get: '公开资料查询',
@@ -197,6 +207,7 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
   const rescheduled = steps.some(s => s.name === 'reminder_reschedule')
   const attemptedWrite = steps.some(s => !s.readOnly)
   for (const [index, step] of steps.entries()) {
+    if (step.name === assistantMessage.definition.function.name) continue
     const tool = byName.get(step.name)
     // A correction to one scalar field supersedes a prior failed value.
     // Multi-object commands retain distinct outcomes for every target.
@@ -393,7 +404,10 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
         entry.tools?.private && entry.tools.presentation?.text)) return []
     if (state === 'pending') return [label + ' · 暂无有效确认']
     if (name === 'user_address_preference_update' && state === 'ok' && !address) return ['现在无法核实私人称呼。']
-    if (name === 'assistant_profile_update' && fields?.has('name') && identity && results.size === 1) return ['我的名字现在是「' + identity.name + '」。']
+    if (name === 'assistant_profile_update' && fields?.has('name') && identity && results.size === 1) return ['好，那我以后就叫「' + identity.name + '」了。']
+    if (name === 'assistant_look_update' && state === 'ok' && identity && results.size === 1) return [identity.look === 'fish' ? '换成小鱼了。' : '换成墨滴了。']
+    if ((name === 'assistant_profile_update' || name === 'assistant_look_update') && results.size === 1 && state !== 'ok')
+      return [state === 'unknown' ? '我还不能确定这次修改是否成功。' : '这次没改成。']
     const scoped = [...results.keys()].filter(id => id.startsWith(name + ':')).length > 1
     const detail = fields?.size === 1 && fields.has('name') ? '（仅名字）' + (identity?.name ?? '') : ''
     return [label + (scoped && !fields ? ' ' + target : '') + ' · ' + states[state] + detail]
@@ -421,6 +435,18 @@ export function presentTools(entry: RecordEntry, generated: InkReply, transportF
     ...(!entry.tools?.private && effects.component?.kind === 'action' && entry.actionOffer && { component: effects.component }),
   }
   if (generated.delivery && (effects.text || effects.component)) return effects
+  const narration = entry.tools?.bookNarration
+  // Only committed direct book metadata receipts are supplemental. Preserve
+  // actual effects and every other notice, not an inferred match between words
+  // in the assistant response and the canonical receipt.
+  if (generated.text.trim() && narration && narration.complete === effects.text && effects.bookEffects?.length &&
+      !entry.tools?.steps.some(step => step.state !== 'ok')) {
+    const links = effects.links?.map(link => {
+      const book = link.kind === 'book' && effects.bookEffects?.find(effect => effect.novelId === link.novelId && effect.title === link.title)
+      return book && book.genre ? { ...link, label: (link.label ?? '打开《' + book.title + '》') + ' · ' + book.genre } : link
+    })
+    return combine(generated, { ...effects, text: narration.required, links })
+  }
   return combine(generated, effects)
 }
 
@@ -438,6 +464,36 @@ async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permi
   if (!permitted) return invalid('private_scope')
   let raw: unknown
   try { raw = JSON.parse(args) } catch { return invalid('invalid_json') }
+  if (name === assistantMessage.definition.function.name) {
+    if (!ctx.receiptRequest || !runtime || runtime.privateOnly || !entry.chatBubbles || entry.hidden ||
+        entry.phase !== 'pending' || entry.epoch !== tx.account.epoch || entry.version !== tx.account.version ||
+        disclosureScope(runtime.action.text) !== 'normal') return invalid('receipt_required')
+    const input = assistantMessage.normalize(raw) as { text: string; quickReplies?: string[] } | undefined
+    if (!input || containsCredential(input.text) || input.quickReplies?.some(containsCredential)) return invalid('invalid_arguments')
+    const candidate = inkPresentation(dialogueCopy(input.text)).text
+    if (!candidate.trim()) return invalid('invalid_arguments')
+    const projection = runtime.projection?.owner === owner && runtime.projection.turn === entry.turn.id &&
+      runtime.projection.epoch === entry.epoch && runtime.projection.version === tx.account.version ? runtime.projection : undefined
+    const facts = finalFacts(entry, tx.account, now, projection)
+    const address = runtime.addressProof
+    const verifiedAddress = facts.memory?.enabled && address?.owner === owner && address.turn === entry.turn.id &&
+      address.epoch === entry.epoch && address.version === tx.account.version &&
+      address.ticket === tx.account.syncReceipt?.memory && facts.live?.notes.includes(address.index) ? address.value : undefined
+    const verified = verifiedResponse(entry, candidate, tx.account.profile ?? undefined, verifiedAddress, now, projection?.books, facts)
+    if (verified !== candidate) return invalid('unverified_message')
+    const text = publicModelAnswer(runtime.action.text, candidate, tx.account.profile?.name, ctx.prior?.turn.message?.slice(-200))
+    if (text !== candidate) return invalid('unverified_message')
+    // Each visible choice is just future user-authored chat text, not an
+    // operation grant. Apply the same private-content boundary as the message.
+    const choices = input.quickReplies
+    if (choices?.some(label => publicModelAnswer(runtime.action.text, label, tx.account.profile?.name,
+        ctx.prior?.turn.message?.slice(-200)) !== label ||
+        verifiedResponse(entry, label, tx.account.profile ?? undefined, verifiedAddress, now, projection?.books, facts) !== label)) {
+      return invalid('unverified_message')
+    }
+    const id = await sendConversationalMessage(tx, entry, ctx.receiptRequest, call.id, { text, ...(choices && { quickReplies: choices }) }, now)
+    return { data: { delivered: true, messageId: id } }
+  }
   if (name === 'ink_find') {
     if (raw && typeof raw === 'object' && 'area' in raw && raw.area === 'history' &&
         (stillClosed(ctx) || entry.tools?.steps.some(step => step.state === 'unknown'))) {
@@ -634,12 +690,21 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     const current = messages.at(-1)!.tool_calls!
     for (const [index, call] of calls.entries()) if (!permitted.includes(call)) current[index].function.arguments = '{}'
   }
+  const documentRules = new Set<string>()
+  for (const call of permitted) if (call.function.name === 'assistant_custom_instructions_update' && allowed.has(call.function.name)) {
+    try {
+      const value = JSON.parse(call.function.arguments)
+      if (typeof value.value === 'string' && value.value && value.source === runtime.action.text) documentRules.add(value.value)
+    } catch { /* Invalid proposed input will receive its own tool receipt. */ }
+  }
+  const duplicatePreference = (name: string, input: unknown) => name === 'assistant_memory_save' && !!input && typeof input === 'object' &&
+    'preference' in input && input.preference === 'communication' && 'value' in input && typeof input.value === 'string' && documentRules.has(input.value)
   const memoryBatch = permitted.flatMap(({ function: { name, arguments: raw } }) => {
     if (!allowed.has(name) || containsCredential(raw) ||
         byName.get(name)?.group !== '伙伴记忆' && name !== 'user_address_preference_update') return []
     try {
       const args = byName.get(name)!.normalize(JSON.parse(raw))
-      return args && typeof args === 'object' ? [{ name, args }] : []
+      return args && typeof args === 'object' && !duplicatePreference(name, args) ? [{ name, args }] : []
     } catch { return [] }
   })
   let checkMemory = false
@@ -655,7 +720,7 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
       if (name === 'assistant_memory_forget') return Object.keys(args).length === 1 &&
         (!('id' in args) || tx.account.notes.some(n => n.id === args.id))
       return name === 'assistant_memory_save' && 'label' in args && args.label !== '称呼' &&
-        'value' in args && typeof args.value === 'string' && suppliedText(runtime.action.text, args.value)
+        'value' in args && typeof args.value === 'string' && suppliedText(runtime.action.text, args.value) && !directCommunicationPreference(ctx, args)
     })
     if (runtime.evidence && memoryBatch.some(({ name, args }) => name === 'assistant_memory_forget' ||
         'enabled' in args && args.enabled === false)) {
@@ -668,11 +733,24 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     const direct = directTools(ctx, permitted, allowed, byName)
     const document = scope === 'normal' && allowed.has('ink_find') &&
       !runtime.evidence?.direct?.checked.includes('ink_find') && permitted.some(needsDocumentReview)
-    const identity = !runtime.evidence && (checkMemory || permitted.some(({ function: { name, arguments: raw } }) => {
+    let nameReference: Awaited<ReturnType<typeof priorNameReference>>
+    if (!runtime.evidence && scope === 'normal') for (const { function: { name, arguments: raw } } of permitted) {
+      if (name !== 'assistant_profile_update' || !allowed.has(name) || containsCredential(raw)) continue
+      let args: unknown
+      try { args = byName.get(name)?.normalize(JSON.parse(raw)) } catch { continue }
+      if (!args || typeof args !== 'object' || !('name' in args) || typeof args.name !== 'string' ||
+          args.name === tx.account.profile?.name || args.name === '小墨' || 'source' in args && args.source !== undefined || suppliedText(runtime.action.text, args.name)) continue
+      nameReference = await priorNameReference(ctx, args.name)
+      if (nameReference) break
+    }
+    const identity = !runtime.evidence && (checkMemory || !!nameReference || permitted.some(({ function: { name, arguments: raw } }) => {
         if (!allowed.has(name) || !core.includes(name) || containsCredential(raw)) return false
         let args: unknown
         try { args = byName.get(name)?.normalize(JSON.parse(raw)) } catch { return false }
         if (!args || typeof args !== 'object') return false
+        // Source-bearing companion-only writes are judged by the calling model.
+        // Old clients/mocks without that source retain the independent review.
+        if ((name === 'assistant_profile_update' || name === 'assistant_look_update') && 'source' in args && args.source !== undefined) return false
         if ('look' in args) return args.look !== tx.account.profile?.look
         if (!('name' in args) || typeof args.name !== 'string') return false
         if (name === 'assistant_profile_update') return args.name !== tx.account.profile?.name &&
@@ -681,7 +759,7 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
           suppliedText(runtime.action.text, args.name) && !tx.account.notes.some(n => n.scope.kind === 'personal' && n.label === '称呼' && n.value === args.name)
       }))
     if (identity || (direct.length || document) && (!runtime.evidence || validReview(ctx))) {
-      const check = reviewDraft(ctx, draft, calls, available, direct.length || document ? await directContext(ctx, direct, document) : undefined)
+      const check = reviewDraft(ctx, draft, calls, available, direct.length || document ? await directContext(ctx, direct, document) : undefined, nameReference)
       if (check) return check
     }
   }
@@ -709,7 +787,12 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     const beforeHistory = entry.historyQuery
     const cached = name === 'ink_find' && reads.has(key)
     const started = performance.now()
-    const result = cached ? { ...reads.get(key)!, reused: true } : await run(ctx, call, allowed, eligible)
+    let redundant = false
+    if (eligible && allowed.has(name) && name === 'assistant_memory_save') {
+      try { redundant = duplicatePreference(name, byName.get(name)?.normalize(JSON.parse(key))) } catch { /* Executor reports invalid input. */ }
+    }
+    const result = redundant ? { unchanged: true as const, data: { changed: false, reason: '本轮同一长期设定由说明工具维护，以该工具回执为准。' } } :
+      cached ? { ...reads.get(key)!, reused: true } : await run(ctx, call, allowed, eligible)
     const durationMs = Math.round(performance.now() - started)
     // A previously successful view or ordinal may no longer be eligible.
     if (beforeHistory !== entry.historyQuery) reads.clear()
@@ -719,7 +802,7 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
         eligible && name === 'assistant_memory_forget' && result.status === 'failed') changedAt = call.id
     if (result.device && !runtime.device) runtime.device = { plan: result.device, call: call.id }
     const status = result.status ?? 'ok'
-    entry.work = workFor(name, call.function.arguments, status) ?? entry.work
+    if (name !== assistantMessage.definition.function.name) entry.work = workFor(name, call.function.arguments, status) ?? entry.work
     const targets = runtime.targets ??= new Map()
     let targetKey = name
     let input: unknown
@@ -748,7 +831,7 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
         else if ('text' in data && typeof data.text === 'string' && data.text.length) step.reading = 'excerpt'
         else if ('chapterTitle' in data && typeof data.chapterTitle === 'string') step.reading = 'title'
       }
-      if (safeName === 'studio_task_manage' && status === 'ok' && changesData(safeName, input) &&
+      if (safeName === 'studio_task_manage' && status === 'ok' &&
           result.data && typeof result.data === 'object' && 'tracking' in result.data && result.data.tracking === true) {
         if (tx.account.version > priorVersion) step.commit = 'ok'
         else step.readOnly = true
@@ -760,6 +843,7 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
       }
       if (name === 'assistant_memory_find' && status === 'ok') memoryRead(entry, durationMs)
       const changed = tx.account.version > priorVersion && status === 'ok'
+      if (changed && name === 'assistant_custom_instructions_update') step.commit = 'ok'
       if (changed && (previousNotes || result.profileFields || result.reply?.memoryChanged || runtime.projection)) {
         // Never carry an earlier account read into a later revision. A
         // following read in this batch must use its own post-write version.
@@ -796,7 +880,34 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
       const group = byName.get(name)?.group
       if (group) (runtime.protectedFamilies ??= new Set()).add(group)
     }
-    if (result.reply) ledger.presentation = combine(ledger.presentation, result.reply)
+    if (result.reply) {
+      const reply = result.reply
+      const saved = entry.bookReference
+      const kind = name === 'novel_blank_create' && entry.createdBook ? 'created'
+        : name === 'novel_rename' ? 'renamed' : undefined
+      const book = status === 'ok' && kind && saved && reply.settingsChanged === 'library' &&
+        !changesData(name, input) && reply.links?.some(link => link.kind === 'book' && link.novelId === saved.novelId && link.title === saved.title)
+        ? { kind, ...saved } satisfies InkBookEffect : undefined
+      // An unrecognized requested genre is a partial result, not redundant success.
+      const supplemental = book && !(name === 'novel_blank_create' && input && typeof input === 'object' &&
+        'genre' in input && typeof input.genre === 'string' && !book.genre)
+      const previousText = ledger.presentation?.text ?? ''
+      let narration = ledger.bookNarration
+      if (narration && narration.complete !== previousText) {
+        // Some independent projection rewrote the aggregate. Preserve it
+        // completely rather than attempting to recover its textual parts.
+        delete ledger.bookNarration
+        narration = undefined
+      }
+      if (supplemental && !narration) narration = { complete: previousText, required: previousText }
+      const projected = book ? { ...reply, bookEffects: [...ledger.presentation?.bookEffects ?? [], book] } : reply
+      ledger.presentation = combine(ledger.presentation, projected)
+      if (narration) {
+        if (!supplemental) narration.required = [narration.required, reply.text].filter(Boolean).join('\n\n')
+        narration.complete = ledger.presentation.text
+        ledger.bookNarration = narration
+      }
+    }
     if (status === 'ok' && result.data && typeof result.data === 'object' && !result.private &&
         (name === 'account_usage_get' || name === 'account_books_count')) {
       const projection = runtime.projection ??= { turn: entry.turn.id, owner: base.owner, epoch: entry.epoch, version: tx.account.version }
@@ -853,7 +964,8 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     // without adding time to the original receipt.
     if (tx.account.version > sourceVersion && runtime.version === entry.version && runtime.projection) {
       if (fields.length) bindSync(tx.account, entry, 'profile', now, until)
-      if (notes.length) bindSync(tx.account, entry, 'memory', now, until)
+      if (notes.length || ledger.steps.some(step => step.name === 'assistant_custom_instructions_update' && step.commit === 'ok'))
+        bindSync(tx.account, entry, 'memory', now, until)
       const ticket = tx.account.syncReceipt
       delete runtime.addressProof
       if (ticket?.request === entry.turn.id && ticket.epoch === entry.epoch && ticket.version === entry.version) {
@@ -878,7 +990,12 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
   if (profile && messages[1]?.content.startsWith('参考资料\n')) {
     const facts = JSON.parse(messages[1].content.slice('参考资料\n'.length))
     facts.助理昵称 = profile.name
-    facts.形象 = profile.look === 'fish' ? '小鱼' : '墨滴'
+    if (facts.说明版本 !== undefined && scope === 'normal') {
+      facts.自定义说明 = tx.account.customInstructions || undefined
+      facts.说明版本 = customInstructionsStamp(tx.account)
+    }
+    // Appearance is UI-only; explicit appearance tools read its current value.
+    delete facts.形象
     // A successful independent setting may advance the account revision.
     // Retire the hint, not the committed operation or its acknowledgement.
     if (runtime.discussionWithdrawn || runtime.discussion &&
@@ -891,10 +1008,12 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
       delete runtime.discussion
     }
     if (changedAt || tx.account.assistantMemoryDisabled) {
-      const containsCopy = withdrawMemory(messages, ledger, runtime.memory, !!tx.account.assistantMemoryDisabled, changedAt, facts.memory)
+      const memoryCopies = [...(facts.memory ?? []), ...(facts.长期设定 ?? []).map(([label, value]: string[]) => ['长期设定', label, value])]
+      const containsCopy = withdrawMemory(messages, ledger, runtime.memory, !!tx.account.assistantMemoryDisabled, changedAt, memoryCopies)
       if (containsCopy(entry.library)) delete entry.library
       if (entry.historyQuery && containsCopy(entry.historyQuery)) entry.historyQuery = null
       delete facts.memory
+      delete facts.长期设定
       delete facts.作者称呼
       delete facts.还在处理的消息
       delete facts.quote
@@ -913,6 +1032,8 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
       }
       if (scope === 'normal' && !tx.account.assistantMemoryDisabled && !ledger.steps.some(s => s.name === 'assistant_memory_toggle' && s.commit === 'ok')) {
         facts.作者称呼 = tx.account.notes.find(n => n.scope.kind === 'personal' && n.label === '称呼')?.value
+        const communication = communicationContext(visibleNotes(tx.account.notes)).filter(([, value]) => !hasCustomRule(tx.account.customInstructions, value))
+        if (!entry.accountContext && communication.length) facts.长期设定 = communication
       }
     }
     const context = facts.墨域资料
@@ -957,7 +1078,6 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
   }
   const tools = round < 8 && runtime.repeats < 2 ? nativeTools(runtime.loaded, runtime.privateOnly) : undefined
   const next = fit(messages, draft.tariff, available, draft.image, tools) ??
-    (tools && !runtime.privateOnly ? fit(messages, draft.tariff, available, draft.image, [compactDirectory,
-      ...tools.filter(t => runtime.loaded?.includes(t.function.name))]) : null)
+    (tools && !runtime.privateOnly ? fitCompactChat(messages, draft.tariff, available, draft.image, tools.filter(t => runtime.loaded?.includes(t.function.name))) : null)
   return next && { ...next, runtime, studioFigures: figures }
 }

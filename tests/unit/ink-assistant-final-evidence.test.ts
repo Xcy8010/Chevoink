@@ -87,7 +87,7 @@ it('preserves unambiguous natural content and binds an ambiguous name to the com
   queueTools(f, [[nativeCall('assistant_profile_update', { name: 'Nova' })]], '好，已经帮你把名字改成 Nova 了。以后听你叫 Nova，我就应。')
   const result = await f.say('你以后叫Nova吧')
   expect(result.text).toContain('以后听你叫 Nova，我就应。')
-  expect(result.text).toContain('我的名字现在是「Nova」')
+  expect(result.text).toContain('那我以后就叫「Nova」了')
   expect(result.text).not.toContain('帮你把名字')
   expect(f.studio.account).not.toHaveBeenCalled()
 })

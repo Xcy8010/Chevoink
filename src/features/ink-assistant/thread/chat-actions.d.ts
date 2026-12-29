@@ -6,7 +6,8 @@ export function messageActions(opts: {
   onReaction(target: InkSource, emoji: string | null): void
 }): {
   record(b: HTMLElement, by: 'ink' | 'user', text: string, topic: string | undefined, source: InkSource, at: string): void
-  activity(): Pick<ReturnType<typeof messageActions>, 'record' | 'forget' | 'paint' | 'replyTarget'>
+  reference(by: 'ink' | 'user', topic: string): { node: HTMLElement; dispose(): void }
+  activity(): Pick<ReturnType<typeof messageActions>, 'record' | 'reference' | 'forget' | 'paint' | 'replyTarget'>
   arrive(id: string): void
   focusedMessages(): Set<string> | undefined
   replyTarget(): InkSource | undefined

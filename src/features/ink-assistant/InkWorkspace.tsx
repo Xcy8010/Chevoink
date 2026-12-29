@@ -1,10 +1,11 @@
+import { lazyPage } from '@/app/lazy-page'
 import type { InkSituation } from '../../../shared/contracts/ink-assistant'
-import { lazy, Suspense, useLayoutEffect } from 'react'
+import { Suspense, useLayoutEffect } from 'react'
 import { useInk, type InkSessionState } from './ink-context'
 import { InkWindowControls, type InkWorkspaceModes } from './ink-window-settings'
 
-const Chat = lazy(() => import('./InkChat'))
-const Guide = lazy(() => import('./InkGuide'))
+const Chat = lazyPage(() => import('./InkChat'))
+const Guide = lazyPage(() => import('./InkGuide'))
 
 type Props = { chapter?: InkSituation['chapter']; setting?: string; phone?:boolean; onOpen: () => void; onSettings: () => void; sessionId?: string; workspace?: InkWorkspaceModes
   onFollow?: NonNullable<InkSessionState['binding']['current']>['follow'] }

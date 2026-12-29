@@ -216,3 +216,42 @@ it.each([['bug', '问题反馈'], ['suggestion', '提交建议']] as const)(
     expect(mocks.request.mock.calls.some(([url]) => url === '/api/feedback')).toBe(false)
   },
 )
+
+it('uses pocket presentation for native tablet portrait and small windows without reacting to keyboard height', () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Android 15 Tablet ChevoinkApp/1.0.0')
+  const orientation = Object.assign(new EventTarget(), { type: 'portrait-primary' })
+  vi.stubGlobal('screen', {orientation, width: 1024, height: 1366})
+  vi.stubGlobal('innerWidth', 1024)
+  vi.stubGlobal('innerHeight', 1366)
+  vi.stubGlobal('matchMedia', (query: string) => ({matches: query.includes('max-width:767px') && window.innerWidth < 768, addEventListener: vi.fn(), removeEventListener: vi.fn()}))
+  mount(<><StudioSkeleton/><Link to="/">leave tablet Studio</Link></>, ['/studio'])
+  const root = document.documentElement
+  const mobile = document.querySelector('[data-studio-skeleton=mobile]')!
+  const desktop = document.querySelector('[data-studio-skeleton=desktop]')!
+  expect(root.hasAttribute('data-studio-pocket')).toBe(true)
+  expect(mobile.classList.contains('flex')).toBe(true)
+  expect(desktop.classList.contains('hidden')).toBe(true)
+  act(() => { vi.stubGlobal('innerHeight', 480); window.dispatchEvent(new Event('resize')) })
+  expect(root.hasAttribute('data-studio-pocket')).toBe(true)
+  act(() => {
+    orientation.type = 'landscape-primary'
+    vi.stubGlobal('innerWidth', 1366)
+    vi.stubGlobal('innerHeight', 1024)
+    orientation.dispatchEvent(new Event('change'))
+  })
+  expect(root.hasAttribute('data-studio-pocket')).toBe(false)
+  expect(desktop.classList.contains('flex')).toBe(true)
+  act(() => { vi.stubGlobal('innerWidth', 800); window.dispatchEvent(new Event('resize')) })
+  expect(root.hasAttribute('data-studio-pocket')).toBe(true)
+  fireEvent.click(screen.getByText('leave tablet Studio'))
+  expect(root.hasAttribute('data-studio-pocket')).toBe(false)
+})
+
+it('does not apply native tablet pocket styling to a desktop or web tablet at the same width', () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Android 15 Tablet')
+  vi.stubGlobal('innerWidth', 1024)
+  vi.stubGlobal('innerHeight', 1366)
+  mount(<StudioSkeleton />, ['/studio'])
+  expect(document.documentElement.hasAttribute('data-studio-pocket')).toBe(false)
+  expect(document.querySelector('[data-studio-skeleton=desktop]')?.classList.contains('flex')).toBe(true)
+})

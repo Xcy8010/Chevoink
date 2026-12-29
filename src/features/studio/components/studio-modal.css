@@ -1,3 +1,4 @@
+/* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 /* Use the shared Studio modal surface for both top-layer and portal dialogs.
    Keep anchored menus, the editor, side navigation and full-screen images intact. */
 body:has([data-studio-route]) :is(
@@ -106,7 +107,7 @@ body:has([data-studio-route]) dialog:modal > :is(section, form):only-child {
 .studio-library-tabs > button {
   display: grid; place-items: center; min-width: 0; height: 28px; line-height: 20px; white-space: nowrap;
 }
-@media (max-width: 767px) { .studio-library-tabs > button { height: 38px; } }
+:where(html[data-studio-pocket]) .studio-library-tabs > button { height: 38px; }
 .studio-library-tabs::before {
   content: ""; position: absolute; z-index: -1; inset: 3px auto 3px 3px;
   width: calc(50% - 3px); border-radius: 7px; background: var(--surface-default);

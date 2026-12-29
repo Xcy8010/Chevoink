@@ -3,17 +3,12 @@ import { EDITOR_CENTER_RESERVE, WORK_CONVERSATION_WIDTH_LIMITS, useStudioPanelWi
 import type { WorkInspectorTab } from './WorkInspector'
 import { readWorkspaceSidebarOpen, readWorkspaceSidebarWidth } from '../workspace-sidebar-size'
 
-// Match the studio's Tailwind lg layout. React only rerenders when crossing
-// the breakpoint, including when rotating a tablet or resizing a desktop.
-function subscribeWidth(notify: () => void) {
-  window.addEventListener('resize', notify)
-  return () => window.removeEventListener('resize', notify)
-}
+import { isStudioPocketViewport, subscribeStudioViewport } from '@/lib/handheld'
 
+// Keep React's desktop branch mutually exclusive with the pocket presentation.
 export function useDesktopStudioLayout() {
-  return useSyncExternalStore(subscribeWidth, () => window.innerWidth >= 1024, () => true)
+  return useSyncExternalStore(subscribeStudioViewport, () => window.innerWidth >= 1024 && !isStudioPocketViewport(), () => true)
 }
-
 /** Layout ownership only: preserves storage keys, size limits and collapse semantics. */
 export function useWorkspaceLayout(activeNovelId: string) {
   const [workspacePerspective, setWorkspacePerspective] = useState<'work' | 'ide'>(() => {

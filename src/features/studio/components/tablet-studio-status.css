@@ -1,0 +1,32 @@
+/* Native Android tablet only; the component renders nothing without actual
+   confirmation that the system status bar is hidden. */
+.studio-tablet-status {
+  margin-inline-start: auto;
+  margin-inline-end: max(6px, var(--safe-right,0px));
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.studio-tablet-status svg { width: 16px; height: 16px; stroke-width: 1.7; }
+.studio-tablet-battery { display: inline-flex; align-items: center; gap: 5px; }
+.studio-tablet-battery svg { width: 19px; height: 17px; }
+
+/* Native geometry reports only the part of the top inset still overlapping
+   the WebView. A fitted old shell reports zero, and a hidden bar may leave
+   a real display cutout. Preserve that space above the entire command row. */
+html[data-studio-android] .studio-desktop-shell .studio-web-caption {
+  --tablet-caption-top: max(0px, var(--safe-top, 0px));
+  padding-block-start: var(--tablet-caption-top);
+  height: calc(36px + var(--tablet-caption-top));
+}
+html[data-studio-android] body:has(.studio-desktop-shell .studio-web-caption) .studio-settings-page {
+  top: calc(36px + max(0px, var(--safe-top, 0px)));
+  height: calc(100dvh - 36px - max(0px, var(--safe-top, 0px)));
+}

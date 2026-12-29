@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import { studioInert } from '@/features/studio/components/use-studio-presence'
 import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary, ModelSelectionIndicator } from '../../components/ModelPriceDetails'
 import { useEffect, useRef, type ReactNode } from 'react'
@@ -40,9 +41,9 @@ export function AgentMobileModelSheet(props: Props) {
     dialog.showModal()
     const resize = () => {
       const viewport = window.visualViewport
-      dialog.style.maxHeight = `${Math.max(140, (viewport?.height ?? window.innerHeight) - Math.max(window.innerWidth<768?4:16,parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--safe-top"))||0))}px`
+      dialog.style.maxHeight = `${Math.max(140, (viewport?.height ?? window.innerHeight) - Math.max(isStudioPocketViewport()?4:16,parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--safe-top"))||0))}px`
       dialog.style.bottom = `${Math.max(0, window.innerHeight - (viewport?.height ?? window.innerHeight) - (viewport?.offsetTop ?? 0))}px`
-      if (window.innerWidth >= 768) close.current()
+      if (!isStudioPocketViewport()) close.current()
     }
     resize()
     window.addEventListener('resize', resize)

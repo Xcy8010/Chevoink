@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import {readComposerContent,writeComposerContent,insertPlainText} from '../../composer-dom'
 import { ContextPalette } from '../../ContextPalette'
 import { useContextComposer } from '../../use-context-composer'
@@ -482,7 +483,7 @@ export function AgentComposer({
     const previous = previousAction.current
     previousAction.current = { scope, actionIcon, persistentAction }
     if (!persistentAction || !previous.persistentAction || previous.scope !== scope || previous.actionIcon === actionIcon ||
-      submitting || voiceActive || window.innerWidth >= 768 || document.documentElement.dataset.studioReducedMotion === 'true' ||
+      submitting || voiceActive || !isStudioPocketViewport() || document.documentElement.dataset.studioReducedMotion === 'true' ||
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
     const icon = toolbarRef.current?.querySelector('[data-phone-action] > svg')
     const animation = icon?.animate?.([{ transform:'scale(.8)', opacity:.7 }, { transform:'scale(1)', opacity:1 }],
@@ -503,7 +504,7 @@ export function AgentComposer({
     if (sending || focusAfterSend.current === null) return
     const owner = focusAfterSend.current
     focusAfterSend.current = null
-    if (sameComposerDraftScope(scope, owner)) editorRef.current?.focus({ preventScroll: true })
+    if (sameComposerDraftScope(scope, owner) && !isHandheldUI()) editorRef.current?.focus({ preventScroll: true })
   }, [scope, sending])
   async function handleContinue() {
     if (!canContinue || !onContinue || continueLock.current) return
@@ -755,7 +756,7 @@ export function AgentComposer({
     .filter((skill): skill is AgentSkillListItem => Boolean(skill))
 
   const handleSend = async (approved=false) => {
-    if (disabled || sending || modelLoading) return
+    if (disabled || sending || modelLoading || composingRef.current) return
     const current = syncComposerFromDom()
     if ((isComposerBlank(current.draft) && !current.references.some(r=>!r.context)) || [...sendLock.current].some(owner => sameComposerDraftScope(owner, scope)) || voiceActive || pendingVoice || uploading > 0) {
       return
@@ -811,6 +812,8 @@ export function AgentComposer({
     const pinned = Array.from(new Set([...pinnedSkills.map(skill=>skill.id),...refs.filter(r=>r.kind==='skill').map(r=>r.id)]))
     if(pinned.length>MAX_PINNED_SKILLS){setAttachError('最多指定 3 个技能。');return}
     const sendingScope = scope
+    const handheld = isHandheldUI()
+    if (handheld) editorRef.current?.blur()
     sendLock.current.add(sendingScope)
     setSending(true)
     const clearSubmittedDraft = captureComposerSubmission(sendingScope)
@@ -838,7 +841,7 @@ export function AgentComposer({
     } finally {
       sendLock.current.delete(sendingScope)
       if (sameComposerDraftScope(currentScope.current, sendingScope)) {
-        focusAfterSend.current = sendingScope
+        focusAfterSend.current = handheld ? null : sendingScope
         setSending(false)
       }
     }
@@ -1438,14 +1441,14 @@ export function AgentComposer({
               onClick={(event) => {
                 openToolbarMenu(event, disabled || modelLoading)
                 if (event.defaultPrevented) return
-                if (window.innerWidth < 768) {
+                if (isStudioPocketViewport()) {
                   event.preventDefault()
                   editorRef.current?.blur()
                   modelMenuRef.current?.removeAttribute('open')
                   phone.start()
                 }
               }}
-              onPointerDown={()=>phone.remember()} onMouseDown={event=>{if(innerWidth<768)event.preventDefault()}}
+              onPointerDown={()=>phone.remember()} onMouseDown={event=>{if(isStudioPocketViewport())event.preventDefault()}}
                 aria-label="模型档位"
               aria-disabled={disabled || modelLoading}
               title={modelLoading ? '正在加载当前模型' : `${activeModelLabel} · ${activeReasoningEffort}`}
@@ -1457,7 +1460,7 @@ export function AgentComposer({
               </span> : <>
                 <span className="min-w-0 max-w-24 truncate text-[var(--text-primary)]">{activeModelLabel}</span>
                 <span data-composer-effort={maximumReasoningSelected ? 'maximum' : 'standard'} className={cn('shrink-0 text-xs',
-                  maximumReasoningSelected ? 'text-violet-700 dark:text-violet-400' : 'text-[var(--text-tertiary)]')}>{typeof window!=='undefined'&&window.innerWidth<768?effortNames[activeReasoningEffort]:activeReasoningEffort}</span>
+                  maximumReasoningSelected ? 'text-violet-700 dark:text-violet-400' : 'text-[var(--text-tertiary)]')}>{typeof window!=='undefined'&&isStudioPocketViewport()?effortNames[activeReasoningEffort]:activeReasoningEffort}</span>
               </>}
               <ChevronDown className="h-3 w-3 shrink-0 transition-transform group-open/model:rotate-180" />
             </summary>

@@ -1,20 +1,22 @@
-import { clock, groupLabel, lastTime, lastUser, receiptFor, startsGroup, timeOf } from './timeline'
+import { clock, groupLabel, lastTime, lastUser, receiptFor, startsGroup, userTurn, timeOf } from './timeline'
 import {labeledMessage} from '../../studio/context-display'
 import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
+import { readApiBlobResponse, readOwnerGuard } from '@/app/read-recovery'
 import { inkMessage } from '@/features/studio/agent/ink-message'
+import { renderInlineEmoji } from './emoji-panel.js'
 import type { InkAction, InkReply, InkSource, InkTurn } from '../../../../shared/contracts/ink-assistant'
-import { cancelChoice, messageOptions, optionRow, type ProfileChoice } from './message-options'
+import { cancelChoice, messageOptions, optionRow, quickReplyOptions, type ProfileChoice } from './message-options'
 import { historyWindow, type Ephemeral } from './history-window'
 import { inkNavigation } from './ink-navigation'
 import { avatarPreview } from './avatar-preview'
 import type { messageActions } from './chat-actions.js'
 
-type Actions = Pick<ReturnType<typeof messageActions>, 'record' | 'forget' | 'paint' | 'replyTarget'>
+type Actions = Pick<ReturnType<typeof messageActions>, 'record' | 'reference' | 'forget' | 'paint' | 'replyTarget'>
 type Events = {
   activity?: boolean
   retryOne?(id: string): Promise<void>
-  act(value: InkAction): void
+  act(value: InkAction): boolean | void
   navigate(to: string, sessionId?: string): void
   photo(img: HTMLImageElement, button: HTMLElement): void
   preview?(id: string): string | undefined
@@ -56,31 +58,67 @@ function imageButton(path: string, node: HTMLElement, events: Events, disposers:
   img.alt = '插图'
   img.onload = events.end
   const controller = new AbortController()
+  const currentOwner = readOwnerGuard()
   let url = ''
-  const load = async () => {
+  let loading = false
+  let terminal = false
+  let retryHint: HTMLSpanElement | undefined
+  const revoke = () => { if (url) URL.revokeObjectURL(url); url = '' }
+  const unavailable = () => {
+    terminal = true
+    revoke()
     show.disabled = true
+    show.onclick = null
+    show.style.removeProperty('flex-direction')
+    show.textContent = '图片暂时不可用'
+    show.ariaLabel = show.textContent
+    events.end()
+  }
+  const live = () => {
+    if (controller.signal.aborted) return false
+    if (currentOwner()) return true
+    unavailable()
+    return false
+  }
+  const load = async () => {
+    if (loading || terminal || !live()) return
+    loading = true
+    show.disabled = true
+    show.ariaLabel = '正在加载图片'
+    retryHint?.remove()
+    retryHint = undefined
+    show.style.removeProperty('flex-direction')
     if (!show.firstElementChild) show.textContent = '正在加载图片…'
     try {
-      const response = await fetch(buildApiUrl(path), {
+      const { response, blob } = await readApiBlobResponse(buildApiUrl(path), {
         signal: controller.signal, headers: buildAuthHeader(), credentials: 'include', redirect: 'error',
       })
-      if (!response.ok) throw Error()
-      const blob = await response.blob()
-      if (controller.signal.aborted) return
-      if (!/^image\/(?:jpeg|webp|png)$/i.test(blob.type.split(';', 1)[0].trim())) throw Error()
+      if (!live()) return
+      if (!response.ok && [401, 403, 404, 410].includes(response.status)) return unavailable()
+      if (!response.ok || !blob || !/^image\/(?:jpeg|webp|png)$/i.test(blob.type.split(';', 1)[0].trim())) throw Error()
       url = URL.createObjectURL(blob)
       img.src = url
       if (placeholder && img.decode) await img.decode()
-      if (controller.signal.aborted) return
+      if (!live()) return
       show.replaceChildren(img)
-      show.onclick = () => events.photo(img, show)
+      show.ariaLabel = '查看大图'
+      show.onclick = () => { if (live()) events.photo(img, show) }
     } catch {
-      if (controller.signal.aborted) return
-      if (url) { URL.revokeObjectURL(url); url = '' }
-      show.textContent = '图片没加载出来，点此重试'
+      if (!live()) return
+      revoke()
+      const hint = '图片暂时没加载出来，点此重试'
+      if (placeholder && show.contains(placeholder)) {
+        retryHint = document.createElement('span')
+        retryHint.textContent = hint
+        show.style.flexDirection = 'column'
+        show.append(retryHint)
+      } else show.textContent = hint
+      show.ariaLabel = hint
       show.onclick = load
+      events.end()
     } finally {
-      show.disabled = false
+      loading = false
+      if (!terminal && !controller.signal.aborted) show.disabled = false
     }
   }
   node.append(show)
@@ -206,9 +244,14 @@ export function transcript(paper: HTMLElement, actions: Actions, events: Events)
       const latest = profile?.latestUserTurnId === undefined ? lastUser(turns) : profile.latestUserTurnId
       timeline.receipt = events.activity ? undefined : receiptFor(turns, latest, timeline.phone, profile?.deliveredAt)
       pages.render(turns, ephemeral, profile, paged)
-      if (considering || turns.some(turn => turn.pending && turn.id !== composing)) {
+      const provisional = typeof ephemeral === 'string' ? ephemeral === latest : !!latest && ephemeral?.has(latest)
+      const read = !provisional && receiptFor(turns, latest, false, profile?.deliveredAt)?.label === '已读'
+      const waiting = considering || turns.some(turn => turn.pending && turn.id !== composing &&
+        (events.activity || turn.activity && turn.activity.kind !== 'thinking' || turn.drawing || !userTurn(turn) || (turn.id === latest && read)))
+      if (waiting) {
         if (paper.lastElementChild !== dots) paper.append(dots)
       } else dots.remove()
+      return waiting
     },
     dispose() { dots.remove(); pages.dispose() },
   }
@@ -220,6 +263,7 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
   function remove(key: string, row: Record) {
     row.picture?.dispose()
     row.dispose?.()
+    if (row.node.classList.contains('message-options')) row.node.parentElement?.classList.remove('has-options')
     row.node.remove()
     rows.delete(key)
   }
@@ -289,9 +333,27 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
       cursor = current.node.nextElementSibling
       return current.node
     }
+    // Controls have their own stable identity, but belong to their message.
+    // Never move an inner row through the outer transcript cursor.
+    function placeOptions(key: string, owner: HTMLElement, signature: string, make: () => Record) {
+      let current = rows.get(key)
+      present.add(key)
+      if (current && (current.signature !== signature || current.node.parentElement !== owner)) {
+        remove(key, current)
+        current = undefined
+      }
+      if (!current) {
+        current = make()
+        current.node.dataset.line = key
+        rows.set(key, current)
+        owner.append(current.node)
+        owner.classList.add('has-options')
+      }
+    }
     for (const turn of turns) {
       const { id, reply, replyTo } = turn
       const status = deliveryState(turn)
+      let quoted = false
 
       const message = (side: InkSource['side'], body?: string) => {
         const final = side === 'ink'
@@ -315,12 +377,20 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
         if (!provisional(id) && Number.isFinite(at.getTime())) previous = at
         const who = side === 'user' ? 'user' : 'ink'
         const key = id + ':' + side
+        const topic = replyTo && replyTo.turnId + ':' + replyTo.side
+        // A quoted user request is one message, even if its turn later has
+        // an acknowledgement and final reply. Assistant-only deliveries
+        // likewise have one reference, before their first visible bubble.
+        if (topic && !quoted) {
+          quoted = true
+          place(key + ':quote', topic, () => ({ ...actions.reference(who, topic), signature: topic }))
+        }
         const files = side === 'user' ? turn.attachmentNames : undefined
         const labels = side === 'user' ? turn.contextLabels : undefined
         // A server echo can normalize omitted lists to []. Keep the same
         // DOM node and animation while the visible message is unchanged.
         const signature = JSON.stringify([body || '', labels?.length ? labels : null, final && reply.component,
-          final && reply.links, final && reply.plain, turn.resultOf, files?.length ? files : null, replyTo])
+          final && reply.links, final && reply.plain, final && reply.quickReplies, turn.resultOf, files?.length ? files : null, replyTo])
         const node = place(key, signature, () => {
           const node = document.createElement('div')
           const cleanups: Array<() => void> = []
@@ -339,7 +409,11 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
             text.className = 'content ink-verbatim'
             text.textContent = body
             node.append(text)
-          } else if (body) node.append(labels?.length ? labeledMessage(document, body, labels) : inkMessage(document, body))
+          } else if (body) {
+            const content = labels?.length ? labeledMessage(document, body, labels) : inkMessage(document, body)
+            if (who === 'ink' && !labels?.length) renderInlineEmoji(content)
+            node.append(content)
+          }
           if (final) result(node, reply, events, cleanups)
           return { node, signature, dispose() { actions.forget(key); for (const dispose of cleanups) dispose() } }
         })
@@ -348,7 +422,6 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
         if (clock(at) && !provisional(id)) node.title = clock(at)
         else node.removeAttribute('title')
         if (side === 'user') userPicture(rows.get(key)!, id, turn.image, !!provisional(id), events)
-        const topic = replyTo && replyTo.turnId + ':' + replyTo.side
         const failed = side === 'user' && !!status
         if (failed && !node.classList.contains('send-failed')) {
           // An early acknowledgement may already have mounted reaction tools.
@@ -357,7 +430,7 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
             delete node.dataset.msg
             node.removeAttribute('tabindex')
             node.classList.remove('rx-marked')
-            node.querySelectorAll(':scope > :is(.rx-tools,.rx-badges,.rx-quote,.rx-exit)').forEach(item => item.remove())
+            node.querySelectorAll(':scope > :is(.rx-tools,.rx-badges,.rx-exit)').forEach(item => item.remove())
           }
           node.classList.add('send-failed')
           if (events.retryOne) node.append(retryButton(id, events.retryOne))
@@ -382,12 +455,22 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
             item.kind === 'books' && !cover
           const choices = messageOptions(original ? turn.resultOf ?? id : id, item, events, profile)
           const optionKey = reply.component.kind === 'greeting' ? JSON.stringify(profile) ?? '' : cover ? signature + id : signature
-          if (choices.length) place(key + ':options', optionKey, () => {
+          if (choices.length) placeOptions(key + ':options', node, optionKey, () => {
             const buttons = optionRow(key, choices)
             const dispose = item.kind === 'profileAvatar'
               ? avatarPreview(node, buttons, item.url, id, at.getTime(), events.end) : undefined
             return { node: buttons, signature: optionKey, dispose }
           })
+        }
+        if (!events.activity && final && reply.quickReplies?.length && !reply.component) {
+          // Older questions stay visible as inactive choices. Once a real
+          // outgoing reply is accepted, the ordinary retry flow owns it.
+          const live = latest && turn === turns.at(-1) && !turn.pending && !provisional(id)
+          const optionKey = signature + ':' + live
+          placeOptions(key + ':quickReplies', node, optionKey, () => ({
+            node: optionRow(key, quickReplyOptions(id, reply.quickReplies!, events, live)),
+            signature: optionKey,
+          }))
         }
         node.classList.toggle('same', who === last)
         last = who
@@ -411,7 +494,8 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
         const waiting = profile?.pendingReplacement
         if (!events.activity && waiting?.turnId === id && !provisional(id) && (turn.acknowledgement || turn.message)) {
           const key = id + (turn.acknowledgement ? ':ack' : ':user')
-          place(key + ':options', waiting.offerId, () => ({
+          const owner = rows.get(key)?.node
+          if (owner) placeOptions(key + ':options', owner, waiting.offerId, () => ({
             node: optionRow(key, [cancelChoice(waiting.offerId, events, '取消改画')]), signature: waiting.offerId,
           }))
         }

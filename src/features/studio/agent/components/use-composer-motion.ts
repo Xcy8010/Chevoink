@@ -1,3 +1,4 @@
+import { isStudioPocketViewport } from '@/lib/handheld'
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import type { ModelReasoningEffort as Effort } from '../../../../../shared/contracts/index.js'
@@ -28,7 +29,7 @@ export function useComposerMotion({scope, invalid, sheet, editor, setSheet}:Opts
   useLayoutEffect(()=>{
     cancel()
     const reset=()=>{
-      if (innerWidth >= 768 || document.querySelector('.ink-tools, #ink-studio-outlet')) cancel()
+      if (!isStudioPocketViewport() || document.querySelector('.ink-tools, #ink-studio-outlet')) cancel()
     }
     const onResize=()=>{
       reset()
@@ -65,7 +66,7 @@ export function useComposerMotion({scope, invalid, sheet, editor, setSheet}:Opts
   }
   return {
     editing, place:pop.rendered, closing:pop.phase==='closing', sheet,
-    onFocus:()=>{if(innerWidth<768)setEditing(true)}, onBlur:()=>setEditing(false),
+    onFocus:()=>{if(isStudioPocketViewport())setEditing(true)}, onBlur:()=>setEditing(false),
     remember, close,
     start:()=>{remember();editor.current?.blur();move('center')},
     list:()=>{move('base');setSheet(true)},

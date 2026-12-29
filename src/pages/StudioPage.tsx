@@ -6,7 +6,7 @@ import '@/features/studio/mobile/touch-chat.css'
 import '@/features/studio/mobile/extra-touch.css'
 import '@/features/studio/mobile/memory-follow.css'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
+import { Suspense, useEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 
 import { StudioSkeleton } from '@/components/ui/Skeleton'
@@ -18,13 +18,14 @@ import { isBootstrapNovel, shouldDisplayListedAgentSession } from '@/features/st
 import { readStoredAgentWorkspace } from '@/features/studio/lib/agent-persistence'
 import { hasComposerDraft } from '@/features/studio/agent/composer-drafts'
 import { lazyPage } from '@/app/lazy-page'
+import { loadWithNetworkRetry } from '@/app/resource-load'
 import { useShellStore } from '@/store/useShellStore'
 import { studioDestination } from '@/features/ink-assistant/ink-destinations'
 import type { Novel, UserMePayload } from '../../shared/contracts/index.js'
 
 const loadWorkspace = () => import('@/features/studio/StudioWorkspace')
 const StudioWorkspace = lazyPage(loadWorkspace)
-const InkSettingsEntry = lazy(() => import('@/features/ink-assistant/InkSettingsEntry'))
+const InkSettingsEntry = lazyPage(() => import('@/features/ink-assistant/InkSettingsEntry'))
 
 const INITIAL_NOVEL_TITLE = '未命名作品'
 const INITIAL_NOVEL_SUMMARY = '先创建一部作品，再继续完善简介、章节和封面。'
@@ -58,7 +59,7 @@ export default function StudioPage() {
         queryFn: () => getStudioPayload(novelId),
       })
     } else {
-      void loadWorkspace().catch(() => undefined)
+      void loadWithNetworkRetry(loadWorkspace).catch(() => undefined)
     }
   }, [novelId, queryClient])
 

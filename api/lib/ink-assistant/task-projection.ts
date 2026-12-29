@@ -47,7 +47,7 @@ async function pendingCard(ctx: ToolContext, row: RecordEntry, byId: Map<string,
         row.actionSource && (!row.followUp || row.turn.replyTo?.turnId !== origin.turn.id)) return
     const action = offer.action
     if (offer.traceIndex !== undefined && origin.tools?.steps[offer.traceIndex]?.state !== 'pending' ||
-        (action.kind === 'quiet' || action.kind === 'historyDocument') && (action.owner !== owner || action.origin !== origin.turn.id) ||
+        (action.kind === 'quiet' || action.kind === 'historyDocument' || action.kind === 'renameBook') && (action.owner !== owner || action.origin !== origin.turn.id) ||
       action.kind === 'publicProfile' && (action.owner !== owner || action.origin !== origin.turn.id) ||
         action.kind === 'restore' && (action.owner !== owner || action.originId !== origin.turn.id)) return
     if (row !== origin) proofs.push(origin)

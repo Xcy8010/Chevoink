@@ -7,7 +7,7 @@ import { studioCommitted } from '../agent/studio-events.js'
  */
 import type { Prisma, Visibility as PrismaVisibility } from '@prisma/client'
 import type { CreateNovelRequest, Novel, NovelCard, NovelDetailPayload, UpdateNovelRequest, Visibility } from '../../../shared/contracts/index.js'
-import { NOVEL_TAG_GROUPS } from '../../../shared/contracts/novel-tags.js'
+import { NOVEL_TAG_GROUPS, PRIMARY_CATEGORIES } from '../../../shared/contracts/novel-tags.js'
 import { isNovelPublicationTransition } from '../../../shared/contracts/novel-publish.js'
 import { hotScore, RECOMMEND_ALGORITHM_VERSIONS } from '../../../shared/recommend/scoring.js'
 import { storeNovelCoverDataUrl, storeNovelCoverFromRemoteUrl } from '../novel-cover-storage.js'
@@ -80,13 +80,14 @@ export async function createNovelData(userId: string, input: CreateNovelRequest)
 
 // The same author, slug allocation, counter and first volume as the Studio
 // form, committed together with the originating assistant turn or queue row.
-export async function insertPrivateStudioDraft(tx: Prisma.TransactionClient, userId: string, title: string, id?: string) {
+export async function insertPrivateStudioDraft(tx: Prisma.TransactionClient, userId: string, title: string, id?: string, genre?: string) {
   const { BOOTSTRAP_NOVEL_SUMMARY } = await import('../../../shared/contracts/novel-publish.js')
   await ensureUserExists(userId, tx)
   const book = await insertNovel(tx, userId, {
-    title, summary: BOOTSTRAP_NOVEL_SUMMARY, tags: [], visibility: 'private', status: 'draft',
+    title, summary: BOOTSTRAP_NOVEL_SUMMARY, tags: genre && PRIMARY_CATEGORIES.includes(genre) ? [genre] : [], visibility: 'private', status: 'draft',
   }, id)
-  return { novelId: book.id, title: book.title }
+  const savedGenre = book.tagNames.find(tag => PRIMARY_CATEGORIES.includes(tag))
+  return { novelId: book.id, title: book.title, ...(savedGenre && { genre: savedGenre }) }
 }
 
 async function insertNovel(tx: Prisma.TransactionClient, userId: string, input: CreateNovelRequest, id?: string) {

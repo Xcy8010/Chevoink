@@ -6,9 +6,16 @@ import { conflictsWithName } from './reply-claims.js'
 const protocol = /<(?:think|tool_call|system|function_calls)\b|(?:^|\n)\s*(?:system|developer|tool_calls?)\s*[:：]|"(?:tool_calls|arguments|modelConfigId|runId)"\s*:|(?:\b(?:runId|requestId|taskRootId|callId|tool_call_id|modelConfigId|coverAssetId|web_search|cover_generate|image_generate|system_prompt)\b|工具(?:调用|状态)|内部编号)\s*["'”]?\s*(?:[:：=]|为|是|(?:running|pending|success|failed|completed|queued|done)\b|运行中|执行中|已完成)|(?:正在|已经|已)调用.{0,48}工具/iu
 import { validAccountCopy } from './disclosure.js'
 
+// A provider sometimes emits a broken native-protocol envelope as the whole
+// prose answer. Recognize that framing, not words in user messages. A fenced
+// code example, quotation or ordinary explanation is not an invocation.
+function malformedToolMarkup(answer: string) {
+  const text = answer.normalize('NFKC').trim()
+  return /^[<|]+\s*invoke\s+name\s*=\s*["'][a-z][a-z0-9_]*["']\s*>/iu.test(text)
+}
 export function copyRejection(raw: string, studioFigures?: Record<string, unknown>) {
   const text = raw.normalize('NFKC').replace(/[\u200b-\u200f\ufeff*_]/gu, '')
-  if (protocol.test(raw) || protocol.test(text)) return 'protocol_filtered' as const
+  if (protocol.test(raw) || protocol.test(text) || malformedToolMarkup(raw)) return 'protocol_filtered' as const
   if (!validAccountCopy(text, studioFigures)) return 'account_filtered' as const
 }
 

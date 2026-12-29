@@ -15,6 +15,7 @@ import { emptyBudget, reservations, type Funding, type Metering, type Tariff } f
 export type Note = {
   id: string; scope: InkScope; label: string; value: string; updated: number
   origin?: string
+  preference?: 'communication'
   basis?: { chapterId: string; savedAt: number; source?: string }
 }
 export type Agreement = { anchor?: string } & (
@@ -26,6 +27,9 @@ export type Observation = { chapterId: string; novelId: string; savedAt: number;
 export type ReactionOffer = { target: InkSource; revision: number; at: number; version: number; received: number; latest?: string }
 export type Account = Funding & {
   adoptedAt?: number
+  customInstructions?: string
+  customInstructionsRevision?: number
+  customInstructionsPrevious?: { text: string; revision: number; origin?: string }
   syncReceipt?: { request: string; epoch: number; version: number; until: number; profile?: string; memory?: string }
   platform: Funding
   observedAt?: number
@@ -94,6 +98,9 @@ export type RecordEntry = {
     additional?: import('./action-tools.js').ActionOffer[]
     cards?: InkReply[]
     presentation?: InkReply
+    /** A real private book receipt may supplement a missing model answer.
+     * Required narration remains independent of these two direct successes. */
+    bookNarration?: { complete: string; required: string }
     private?: true
     committed?: true
   }
@@ -116,6 +123,7 @@ export type RecordEntry = {
   createdBook?: true
   askingBookTitle?: true
   confirmBookTitle?: string
+  confirmBookGenre?: string
   offerCreatedAt?: number
   communitySources?: import('./community-read.js').CommunityRef[]
   communityRead?: import('./community-read.js').CommunityReadState
@@ -144,7 +152,7 @@ export type RecordEntry = {
   // Independent of the latest ordinary catalog page. Null retires the
   // binding on withdrawal without reopening a different history scope.
   historyQuery?: LibraryQuery | null
-  bookReference?: { novelId: string; title: string }
+  bookReference?: { novelId: string; title: string; genre?: string }
   // All-or-nothing lookup evidence. Empty means a list could not be verified.
   bookCandidates?: { lookups: number; books: { novelId: string; title: string; chapterDigest?: string }[] }
   sessionReference?: { novelId: string; sessionId: string }
@@ -153,6 +161,8 @@ export type RecordEntry = {
   work?: 'reading' | 'checking' | 'writing' | 'organizing' | 'comparing' | 'books' | 'tasks' | 'preferences' | 'recalling' | 'information' | 'confirming'
   offeredHelp?: boolean
   chatBubbles?: true
+  sentMessages?: true
+  modelMessageOf?: string
   asked?: boolean
   imageQuestion?: ImageQuestion
   // Server-issued, single-turn clarification. Never projected to the client
@@ -192,7 +202,7 @@ export type RecordEntry = {
 export type Charge = { request: string; receipt: string; price: number; card: Tariff; usage: Metering; at: number; gatewayId?: string; refundedQuota?: number
   turnId?: string; pool?: 'paid' | 'free' | 'proactive'
   disputed?: { receipt: string; usage: Metering; receivedAt: number } }
-export type Recall = { epoch: number; scope?: string; floor: number; terms: string[] }
+export type Recall = { epoch: number; scope?: string; floor: number; terms: string[]; exact?: string; minimumMatches?: number }
 export interface Journal {
   account: Account
   gallery: Gallery
@@ -433,7 +443,7 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
           `
           return rows.map(row => row.data)
         },
-        async recall({ epoch, scope, floor, terms }) {
+        async recall({ epoch, scope, floor, terms, exact, minimumMatches }) {
           if (!terms.length) return []
           // Search only at the author's request or on a deliberate history
           // lookup. Literal substrings (including % and _) and an owner-scoped
@@ -443,10 +453,14 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
           const list = await tx.$queryRaw<{ data: RecordEntry }[]>`
             SELECT data FROM ink_assistant_turns
             CROSS JOIN LATERAL (
-              SELECT sum(CASE
+              SELECT sum(hit.weight * CASE WHEN q.phrase = ${exact ?? null}::text THEN 8 ELSE 1 END) AS score,
+                count(*) FILTER (WHERE hit.weight > 0 AND q.phrase IS DISTINCT FROM ${exact ?? null}::text) AS matches,
+                bool_or(hit.weight > 0 AND q.phrase = ${exact ?? null}::text) AS exact_match
+              FROM unnest(${terms}::text[]) AS q(phrase)
+              CROSS JOIN LATERAL (SELECT CASE
                 WHEN strpos(lower(data#>>'{turn,message}'), q.phrase) > 0 THEN 3
                 WHEN strpos(lower(data#>>'{turn,reply,text}'), q.phrase) > 0 THEN 1
-                ELSE 0 END) AS score FROM unnest(${terms}::text[]) AS q(phrase)
+                ELSE 0 END AS weight) hit
             ) relevance
             WHERE owner = ${owner} AND data->>'phase' = 'done' AND data->>'context' = 'true'
               AND data->>'hidden' IS DISTINCT FROM 'true' AND data->>'accountContext' IS DISTINCT FROM 'true'
@@ -455,6 +469,7 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
               AND (data->>'epoch')::int = ${epoch}
               AND COALESCE(data->>'memoryRevision',data->>'version')::int >= ${floor}
               AND relevance.score > 0
+                AND (relevance.exact_match OR relevance.matches >= ${minimumMatches ?? 1})
             ORDER BY relevance.score DESC, seq DESC LIMIT 10
           `
           return list.reverse().map(row => row.data)

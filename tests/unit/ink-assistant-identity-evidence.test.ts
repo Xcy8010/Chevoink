@@ -103,10 +103,13 @@ it.each(['我的绑定手机是什么？', '查下我绑定的手机', '手机�
   '显示我的支付记录', '别改手机设置，帮我查身份证号。'])('protects account fields even in a compound request (%s)', async text => {
   const f = fixture()
   await f.adopt()
-  expect((await f.say(text)).links).toEqual([{ kind: 'settings', page: 'security' }])
-  expect(f.post).not.toHaveBeenCalled()
+  f.post.mockResolvedValueOnce(receipt('账号安全资料请在设置的安全页面查看，我不掌握这些字段。'))
+  const reply = await f.say(text)
+  expect(reply.text).not.toContain('13800000000')
+  expect(f.post).toHaveBeenCalledOnce()
+  expect(f.studio.account).not.toHaveBeenCalled()
   await f.say('我们聊点别的。')
-  expect(JSON.stringify(f.model.prepare.mock.calls)).not.toContain(text)
+  expect(JSON.stringify(f.model.prepare.mock.calls.at(-1))).not.toContain(text)
 })
 
 it.each(['教程里的“手机号 １３８ ００００ ００００”', '小说里写的是 138-0000-0000', '不要保存我的手机尾号 9876',

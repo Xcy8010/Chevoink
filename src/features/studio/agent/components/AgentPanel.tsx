@@ -1,3 +1,6 @@
+import { loadWithNetworkRetry } from '@/app/resource-load'
+import { lazyPage } from '@/app/lazy-page'
+import { isStudioPocketViewport } from '@/lib/handheld'
 import {localContextLabels} from '../../context-display'
 import { useTouchMessage } from './TouchMessage'
 import SelectionAction from '../../components/SelectionAction'
@@ -12,7 +15,7 @@ import type { AgentModelSelection } from '../../../../../shared/contracts/agent-
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { studioPhoneRequired } from '@/features/account/studio-phone-access'
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Check,
@@ -144,9 +147,9 @@ function historyRevisionKey(sessionId: string, head: Pick<import('../../../../..
 const loadAuthorActivity = () => import('./AuthorActivityParts')
 const CONVERSATION_SKELETON_DELAY_MS = 120
 const INITIAL_HISTORY_RUN_LIMIT = 10
-const AuthorActivityParts = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorActivityParts }))
-const AuthorActivitySummary = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorActivitySummary }))
-const AuthorProgressText = lazy(async () => ({ default: (await loadAuthorActivity()).AuthorProgressText }))
+const AuthorActivityParts = lazyPage(loadAuthorActivity, module => module.AuthorActivityParts)
+const AuthorActivitySummary = lazyPage(loadAuthorActivity, module => module.AuthorActivitySummary)
+const AuthorProgressText = lazyPage(loadAuthorActivity, module => module.AuthorProgressText)
 
 /**
  * Agent Loop 主面板（plan/13 §5）：
@@ -841,7 +844,7 @@ export function AgentPanel({
   // 历史任务对话列表
   const [historyOpen, setHistoryOpen] = useState(false)
   useEffect(()=>{
-    if(!historyOpen||!mobileIntegratedHeader||window.innerWidth>=768)return
+    if(!historyOpen||!mobileIntegratedHeader||!isStudioPocketViewport())return
     const closeIfOutside=(event:MouseEvent)=>{
       const el=event.target
       if(!(el instanceof Element)||el.closest('.agent-task-history, [aria-label="展开或收起历史任务对话"], [data-workspace-confirm-dialog]'))return
@@ -1344,7 +1347,7 @@ export function AgentPanel({
 
     useAgentStore.getState().beginSessionHydration(sessionId)
     // Fetch the formatted timeline alongside its history, without blocking the composer.
-    void loadAuthorActivity().catch(() => undefined)
+    void loadWithNetworkRetry(loadAuthorActivity).catch(() => undefined)
     const historyRunId = useAgentStore.getState().runId
     const historyGeneration = streamGeneration.current
     const control = new AbortController()
@@ -2238,7 +2241,7 @@ export function AgentPanel({
                   {previousModel && message.requestModel && <ModelChangeNotice from={previousModel} to={message.requestModel}
                     models={creditSummaryQuery.data?.models} customModels={customModelsQuery.data?.models} />}
                   <div className={cn('flex min-w-0 max-w-[82%] flex-col items-end gap-1.5 mobile:gap-0.5', !waitingForLiveReply && 'group/message')}
-                    onTouchStart={() => { if (window.innerWidth >= 768) startLongPress(message.id) }}
+                    onTouchStart={() => { if (!isStudioPocketViewport()) startLongPress(message.id) }}
                     onTouchEnd={cancelLongPress}
                     onTouchMove={cancelLongPress}
                     onTouchCancel={cancelLongPress}>
