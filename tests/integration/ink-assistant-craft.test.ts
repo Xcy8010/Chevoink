@@ -26,7 +26,7 @@ function expectPrivateCraft(f: ReturnType<typeof fixture>) {
   expect(receipts.length).toBeGreaterThan(0)
   for (const result of receipts) {
     expect(result.data).toEqual(result.status === 'pending'
-      ? { privateReceipt: true, awaitingUser: true } : { privateReceipt: true })
+      ? { privateReceipt: true, awaitingUser: true, executed: false } : { privateReceipt: true })
   }
 }
 

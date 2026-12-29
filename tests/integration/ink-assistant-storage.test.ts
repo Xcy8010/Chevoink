@@ -410,12 +410,29 @@ it('links native charges and owner/version-fenced client receipts to one origina
     const service = createInkService({ ...f, store, now: () => f.state.now })
     for (const owner of ['a', 'b']) await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
     const input = command({ kind: 'chat', text: '以后你叫Nova，叫我阿夏。' })
+    const charges = () => tx.$queryRaw<{ request: string; receipt: string; pool: string }[]>`
+      SELECT request_id::text AS request, receipt, data->>'pool' AS pool FROM ink_assistant_charges
+      WHERE owner='a' AND data->>'turnId'=${input.id} ORDER BY request_id`
     for (const owner of ['a', 'b']) {
       f.identity({ assistant_name: 'Nova', user_address: '阿夏' })
       queueTools(f, [[nativeCall('assistant_profile_update', { name: 'Nova' }),
         nativeCall('user_address_preference_update', { name: '阿夏' })]], '知道啦。')
       await service.execute(owner, input)
     }
+    // Each account gets two dialogue calls and one independent identity review.
+    // Match the first owner's exact receipts, not just the total number of rows.
+    expect(f.post).toHaveBeenCalledTimes(4)
+    expect(f.review).toHaveBeenCalledTimes(2)
+    const expected = [f.post.mock.settledResults[0], f.review.mock.settledResults[0], f.post.mock.settledResults[1]]
+      .map(result => {
+        if (result.type !== 'fulfilled') throw new Error('missing model receipt')
+        return result.value.receipt
+      })
+    const charged = await charges()
+    expect(charged.map(row => row.receipt).sort()).toEqual([...expected].sort())
+    expect(charged.every(row => row.pool === 'paid')).toBe(true)
+    expect(new Set(charged.map(row => row.request)).size).toBe(expected.length)
+    expect(charged.find(row => row.request === input.id)?.receipt).toBe(expected[0])
     await service.execute('a', input)
     const read = (owner = 'a') => store.history(owner, async journal => (await journal.entries([input.id]))[0])
     const original = await read()
@@ -460,9 +477,9 @@ it('links native charges and owner/version-fenced client receipts to one origina
     await recordClientTrace(local, 'a', received, origin + 60)
     await recordClientTrace(local, 'a', receipt, origin + 60)
     expect(await read()).toBeUndefined()
-    expect(await tx.$queryRaw`SELECT count(*)::int AS n FROM ink_assistant_charges
-      WHERE owner='a' AND data->>'turnId'=${input.id} AND data->>'pool'='paid'`).toEqual([{ n: 2 }])
+    expect(await charges()).toEqual(charged)
     expect(f.post).toHaveBeenCalledTimes(4)
+    expect(f.review).toHaveBeenCalledTimes(2)
   }))
 
 it('projects only the same author and work facts, including changes and loss of session access', () =>
@@ -481,7 +498,7 @@ it('projects only the same author and work facts, including changes and loss of 
     const remember = (value: string, version: number) => assistant.execute('a', command({ kind: 'remember',
       scope: { kind: 'work', novelId: 'book' }, label: '陈伯', value, version }))
     await remember('送信人', 2)
-    const read = (id: string, work = 'book', owner = 'a') => readWorkReference(tx, owner, id, work, '陈伯是谁')
+    const read = (id: string, work = 'book', owner = 'a') => readWorkReference(tx, owner, id, work, '陈伯是谁？伏笔是什么？')
     expect(await read('thread')).toContain('送信人')
     await remember('外公的同事', 3)
     const result = await read('second')
@@ -501,6 +518,14 @@ it('projects only the same author and work facts, including changes and loss of 
     queueTools(f, [[discover('assistant_memory_save')], [nativeCall('assistant_memory_save', { book: target.novelTitle, label: '伏笔', value: '周五停航是伏笔' })]])
     await assistant.execute('a', command({ kind: 'chat', novelId: 'book', text: '记住这本书里，周五停航是伏笔。',
       replyTo: { turnId: check.id, side: 'ink' } }))
+    const saved = await tx.$queryRaw`
+      SELECT item.note FROM ink_assistant_accounts a CROSS JOIN LATERAL jsonb_array_elements(a.data->'notes') AS item(note)
+      WHERE a.owner='a' AND item.note->>'label'='伏笔'`
+    expect(saved).toMatchObject([{ note: { value: '周五停航是伏笔', scope: { kind: 'work', novelId: 'book' },
+      basis: { chapterId: 'chapter-2', savedAt: origin } } }])
+    const focused = await readWorkReference(tx, 'a', 'second', 'book', '陈伯是谁')
+    expect(focused).toContain('外公的同事')
+    expect(focused).not.toContain('周五停航')
     expect(await read('second')).toContain('周五停航')
     await tx.$executeRaw`UPDATE volumes SET archived_at = now()`
     expect(await read('second')).not.toContain('周五停航')

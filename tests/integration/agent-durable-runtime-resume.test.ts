@@ -512,6 +512,8 @@ describe.runIf(available)('receipt context reduction', () => {
       } else await commitOperationEffect(token, write.id, write.inputHash, async () => ({ toolResult: { output } }))
       if (live) {
         const { userId, sessionId, novelId, chapterId, runId } = f
+        // The live reference picker requires a verified Studio account.
+        await prisma.user.update({ where: { id: userId }, data: { phoneVerifiedAt: new Date() } })
         const ref = (await listContextRefs(userId, { novelId, kind: 'chapter', page: 1, q: '' })).items.find(item => item.id === chapterId)!
         const bad = randomUUID(), good = randomUUID()
         const input = { novelId, sessionId, mode: 'build' as const, prompt: '只核对此引用', clientRequestId: bad,

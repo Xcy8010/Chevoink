@@ -66,7 +66,7 @@ export async function readInkRuns(db: Reader, q: AdminInkRunsQuery, now: Date, i
   const rows = await db.$queryRaw<RunRow[]>`WITH ${facts(q, window, id, now)},
     matches AS (SELECT owner,id,at ${stats ? sampleColumns : Prisma.empty} FROM facts),
     counts AS (SELECT count(*)::int AS total FROM matches),
-    page AS (SELECT * FROM matches ${ordered} LIMIT ${q.pageSize}
+    page AS (SELECT owner,id,at FROM matches ${ordered} LIMIT ${q.pageSize}
       OFFSET (SELECT least(${q.page-1}::bigint,greatest(total-1,0)/${q.pageSize}::bigint)*${q.pageSize} FROM counts)),
     details AS (
       SELECT f.owner,u.nickname,f.id,f.at,f.kind,f.status,f.traced,f.error,f.duration::float8,f.first_ms::float8,

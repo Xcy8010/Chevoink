@@ -53,9 +53,11 @@ function rows() {
   return prisma.agentRunEvent.findMany({ where: { runId: scope.runId }, orderBy: { seq: 'asc' } })
 }
 function observer() {
+  const pendingWrites: Array<() => void> = []
   const events: { seq: number; type: string }[] = []
-  const response = { events, writeHead: vi.fn(), end: vi.fn(), on: vi.fn(), write: (chunk: string) => {
+  const response = { events, pendingWrites, writeHead: vi.fn(), end: vi.fn(), on: vi.fn(), write: (chunk: string, onFlushed?: () => void) => {
     if (chunk.startsWith('data: ')) events.push(JSON.parse(chunk.slice(6)))
+    if (onFlushed) pendingWrites.push(onFlushed)
     return true
   } }
   return response
@@ -307,6 +309,9 @@ describe.skipIf(!available)('isolated PostgreSQL event retention', () => {
       const response = observer()
       await streamLoopRun(userId, runId, 0, response as unknown as Response)
       expect(response.events.map(event => event.seq)).toEqual([308])
+      expect(response.end).not.toHaveBeenCalled()
+      expect(response.pendingWrites).toHaveLength(1)
+      response.pendingWrites[0]()
       expect(response.end).toHaveBeenCalledOnce()
     } finally { await disposeRunEventBus(runId) }
   })

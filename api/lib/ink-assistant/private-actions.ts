@@ -131,8 +131,9 @@ export async function privateChoice(ctx: PrivateContext, action: Button): Promis
   }
   if (action.kind === 'communitySendConfirm' || action.kind === 'communitySendCancel') {
     const offer = source.communitySendOffer
-    if (!offer || !source.communityPrivate || offer.turnId !== action.offerId || offer.owner !== owner || offer.deadline <= ctx.now ||
+    if (!offer || !source.communityPrivate || offer.turnId !== action.offerId || offer.owner !== owner ||
         component?.kind !== 'communitySend' || source.turn.reply.plain !== true) return blocked(entry, 'conflict')
+    if (offer.deadline <= ctx.now) return blocked(entry, 'conflict', { text: '这次预览已过期。没有发送，请重新预览。', plain: true })
     return send(ctx, { kind: action.kind === 'communitySendConfirm' ? 'confirm' : 'cancel', offer }, source)
   }
   if (action.kind === 'draftBook') {

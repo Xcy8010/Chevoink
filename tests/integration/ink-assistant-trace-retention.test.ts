@@ -1,3 +1,4 @@
+import { inkAdminRelations } from '../support/ink-admin-relations.js'
 import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { expect, it } from 'vitest'
@@ -20,7 +21,8 @@ const trace = { v: 1, kind: 'chat', timingsRetirable: true, startedAt, finishedA
 const step = { name: 'ink_find', at: startedAt + 500, state: 'ok', source: 'model', readOnly: true, durationMs: 8 }
 
 async function journal(run: (tx: Tx) => Promise<void>) {
-  await prisma.$transaction(async tx => {
+  const discard = new Error('Discard isolated trace fixture')
+  await expect(prisma.$transaction(async tx => {
     await tx.$executeRaw`SET LOCAL search_path TO pg_temp, pg_catalog`
     await tx.$executeRaw`CREATE TEMP TABLE ink_assistant_accounts (owner text PRIMARY KEY,data jsonb) ON COMMIT DROP`
     await tx.$executeRaw`CREATE TEMP TABLE ink_assistant_turns (
@@ -34,7 +36,8 @@ async function journal(run: (tx: Tx) => Promise<void>) {
     await tx.$executeRaw`INSERT INTO ink_assistant_accounts SELECT id,${JSON.stringify(account)}::jsonb
       FROM unnest(ARRAY['a','b']) id`
     await run(tx)
-  }, { timeout: 20_000 })
+    throw discard
+  }, { timeout: 20_000 })).rejects.toBe(discard)
 }
 
 async function add(tx: Tx, extra: object = {}, owner = 'a', id: string = randomUUID()) {
@@ -59,6 +62,7 @@ function counts(tx: Tx) {
 
 it('trims only expired samples once, retaining delivery, tool, memory, ownership and cumulative evidence', async () => {
   await journal(async tx => {
+    await inkAdminRelations(tx)
     const tools = { steps: [step, { ...step, name: 'assistant_memory_save', readOnly: false, commit: 'ok', subject: 'memory' }],
       committed: true, memoryState: { version: 7, enabled: true, closed: false, removed: [], superseded: [] } }
     const id = await add(tx, { tools, trace: { ...trace, memoryWrite: 'ok', memorySync: 'ok' } })

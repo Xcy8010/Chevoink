@@ -598,7 +598,15 @@ test('cache-only manifest may exceed the legacy 2 MiB receipt limit but is separ
 for (const kind of ['digest', 'size']) test(`cache-only refuses changed manifest ${kind}`, t => {
   const f = cacheFixture(t), job = preparedCacheJob(f)
   if (kind === 'digest') fs.appendFileSync(job.manifest, ' ')
-  else fs.truncateSync(job.manifest, 32 * 1024 * 1024 + 1)
+  else {
+    // Extending with truncate creates a hole on Linux, exercising the sparse
+    // file guard before the manifest size limit. Allocate every byte instead.
+    const size = 32 * 1024 * 1024 + 1
+    fs.appendFileSync(job.manifest, Buffer.alloc(size - fs.statSync(job.manifest).size, 0x20))
+    const stat = fs.statSync(job.manifest, { bigint: true })
+    assert.equal(stat.size, BigInt(size))
+    if (process.platform === 'linux') assert(stat.blocks * 512n >= stat.size)
+  }
   const result = pruneApplicationCopies(f.options)
   assert.equal(result.operations[0].state, 'deferred');assert.equal(result.operations[0].reason, kind === 'digest' ? 'CACHE_MANIFEST_CHANGED' : 'CACHE_MANIFEST_LIMIT')
   assert(fs.existsSync(job.isolated))
