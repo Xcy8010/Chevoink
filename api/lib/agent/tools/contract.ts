@@ -111,7 +111,7 @@ const repeatableReads = new Set([
 ])
 const currentBodyRequired = new Set(['chapter_write', 'chapter_append', 'chapter_edit_range', 'chapter_rename',
   'continuity_validate', 'quality_analyze', 'chapter_bridge_commit'])
-const configuration = new Set(['agent_configure', 'model_assign', 'skill_enable', 'skill_install_shared', 'skill_rollback', ...PERSONALIZATION_WRITE_ACTIONS])
+const configuration = new Set(['style_apply', 'style_create', 'agent_configure', 'model_assign', 'skill_enable', 'skill_install_shared', 'skill_rollback', ...PERSONALIZATION_WRITE_ACTIONS])
 const account = new Set(['model_list', 'account_credits', 'account_credit_history', 'account_novels',
   'account_profile', 'account_preferences_get', 'account_memory_list', 'account_rule_operations', ...PERSONALIZATION_WRITE_ACTIONS,
   'novel_create', 'skill_catalog', 'skill_shared_invites', 'skill_install_shared'])

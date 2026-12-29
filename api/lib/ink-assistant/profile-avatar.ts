@@ -9,7 +9,6 @@ import { accountRestriction } from './account-context.js'
 import { readArt, readUpload, uploadPath, validPreview } from './private-art.js'
 import type { RecordEntry } from './store.js'
 
-export { profileAvatarRequest } from './profile-avatar-request.js'
 
 type Db = Prisma.TransactionClient
 const sourceSchema = z.discriminatedUnion('kind', [
@@ -26,9 +25,9 @@ export type ProfileAvatarOffer = z.infer<typeof offerSchema>
 export type AvatarFiles = { owner: string; next: string; previous: string | null }
 type Preview = { kind: 'preview'; turnId: string; upload?: Buffer; source?: RecordEntry; side?: InkSource['side'] }
 export type ProfileAvatarInput = Preview | { kind: 'confirm' | 'cancel'; offer: ProfileAvatarOffer }
-export type ProfileAvatarResult = { reply: InkReply; offer?: ProfileAvatarOffer; files?: AvatarFiles }
+export type ProfileAvatarResult = { reply: InkReply; offer?: ProfileAvatarOffer; files?: AvatarFiles; error?: 'conflict' | 'unavailable' }
 const rejected = (text: string): ProfileAvatarResult => ({ reply: { text } })
-const stale = () => rejected('预览已失效，或头像和原图有变化。请重新选择图片并预览。')
+const stale = (): ProfileAvatarResult => ({ ...rejected('预览已失效，或头像和原图有变化。请重新选择图片并预览。'), error: 'conflict' })
 const url = (id: string) => '/api/ink-assistant/avatar-previews/' + id
 const previousStamp = (value: string | null) => value === null ? null : createHash('sha256').update(value).digest('hex')
 const duration = 300_000
@@ -96,7 +95,7 @@ export async function profileAvatarAction(db: Db, owner: string, input: ProfileA
   if (input.kind !== 'preview' && input.offer.owner !== owner) return stale()
   if (input.kind === 'cancel') return rejected('已取消，头像没有改动。')
   const profile = await currentProfile(db, owner)
-  if (!profile) return rejected('当前无法修改公开头像，请在个人资料页查看。')
+  if (!profile) return { ...rejected('当前无法修改公开头像，请在个人资料页查看。'), error: 'unavailable' }
   const previous = previousStamp(profile.avatarUrl)
   if (input.kind === 'preview') {
     const source = chosen(input)

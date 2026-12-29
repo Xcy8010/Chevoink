@@ -637,6 +637,8 @@ export type AuthorRequestModel = {
 }
 
 export interface AgentUIMessage {
+  /** Display only. Never accepted as request data or used to repeat an action. */
+  contextLabels?: { kind: import('./context-refs.js').ContextRef['kind']; offset: number; name: string }[]
   /** Display name at an authenticated companion handoff. No execution authority. */
   inkSender?: string
   requestModel?: AuthorRequestModel
@@ -673,6 +675,7 @@ export interface StartAgentLoopRunRequest {
   /** Explicit paused-task target for a new author message, not a fresh task. */
   resumeRunId?: EntityId
   resumeModel?: { modelTier?: import('./credits.js').CreditModelTier; customModelId?: string | null; customModelRevision?: number; reasoningEffort?: import('./credits.js').ModelReasoningEffort; creditRecoveryOnly?: true }
+  contextRefs?: import('./context-refs.js').ContextRef[]
   publicWebQuestion?: string
   taskApprovalTools?: string[]
   sessionId: EntityId

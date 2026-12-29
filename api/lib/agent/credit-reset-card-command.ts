@@ -26,7 +26,7 @@ function advanceSchedule(tx: Prisma.TransactionClient, schedule: AgentSchedule, 
 /** Invoked only by the owner HTTP start route or the scheduler's verified due claim. */
 export async function tryRunCreditResetCardCommand(userId: string, input: StartAgentLoopRunRequest,
   origin: 'author' | ScheduleInvocation): Promise<StartAgentLoopRunResponse | null> {
-  if (input.selection || input.attachments?.length || input.publicWebQuestion || input.pinnedSubagentId) return null
+  if (input.contextRefs?.length || input.selection || input.attachments?.length || input.publicWebQuestion || input.pinnedSubagentId) return null
   const scheduled = origin !== 'author'
   const command = readCreditResetCardCommand(input.prompt, scheduled)
   if (!command) return null

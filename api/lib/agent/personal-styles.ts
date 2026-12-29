@@ -16,9 +16,9 @@ const fingerprint = (id: string, rules: PublishedStyle['rules']) =>
 
 // Consult one version at a time. The shelf only needs names and availability.
 // A book receives reusable rules, never the source text, evidence or reports.
-async function resolveRules(db: Db, userId: string, novelId: string, jobId: string, revision?: number) {
+async function resolveRules(db: Db, userId: string, novelId: string, jobId: string, revision?: number, includeLocal = false) {
   const job = await db.styleLearningJob.findFirst({
-    where: { id: jobId, revision, ...ready, profile: otherBooks(userId, novelId) },
+    where: { id: jobId, revision, ...ready, profile: includeLocal ? personalLibrary(userId) : otherBooks(userId, novelId) },
     select: { id: true, revision: true, status: true, chunks: true, rules: true, reports: true,
       profile: { select: { id: true, sourceId: true, name: true } } },
   })
@@ -36,6 +36,13 @@ async function resolveRules(db: Db, userId: string, novelId: string, jobId: stri
   }
   return { jobId, revision: job.revision, profileId: job.profile.id, sourceId: job.profile.sourceId,
     name: job.profile.name, rules, contentHash: fingerprint(jobId, rules) }
+}
+
+export async function readReferenceStyle(db: Db, userId: string, novelId: string, jobId: string, revision: number) {
+  await assertAccess(userId, novelId, true, db)
+  const result = await resolveRules(db, userId, novelId, jobId, revision, true)
+  if (!result) throw unavailable()
+  return result.rules
 }
 
 export async function readPersonalRules(userId: string, novelId: string, jobId: string) {

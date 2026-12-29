@@ -17,6 +17,7 @@ import { initializeNewUserCredits } from '../credits.js'
 import { evictUserBanCache } from '../auth-session.js'
 import { normalizePhoneNumber } from '../phone.js'
 import { DataAccessError, prisma } from '../prisma.js'
+import { profileChanges } from '../public-profile.js'
 import { prepareAuthSmsCode } from '../sms-service.js'
 import { authorWithMembership, publicAuthorPlan, buildAutoNickname, commentInclude, conversationInclude, ensureNonEmptyText, ensureUserExists, excerptContent, isUserOnline, novelInclude, nowIso, postInclude, resolveEffectiveNovelTitle, toConversation, toCoverAsset, toIso, toNovel, toPost, toUser, toUserSummary, type UserRecord } from './internal.js'
 import { getViewerLikedCommentIds } from './comment.js'
@@ -971,31 +972,7 @@ export async function updateMyPasswordData(userId: string, password: string): Pr
 
 
 
-type PublicProfilePatch = { nickname?: string; bio?: string }
-
-async function profileChanges(tx: Prisma.TransactionClient, userId: string, input: PublicProfilePatch) {
-  const nickname = input.nickname === undefined ? undefined : ensureNonEmptyText(input.nickname, 'nickname')
-  if (nickname !== undefined) {
-    // Nicknames have no unique index. Both profile editors take the same
-    // transaction lock before checking an available name.
-    await lockAccountKey(tx, 'profile-nickname:' + nickname)
-    const duplicated = await tx.user.findFirst({
-      where: { nickname, id: { not: userId } }, select: { id: true },
-    })
-    if (duplicated) throw new DataAccessError(409, 'AUTH_ACCOUNT_EXISTS', '该昵称已被使用，请换一个。')
-  }
-  return {
-    ...(nickname !== undefined && { nickname }),
-    ...(input.bio !== undefined && { bio: input.bio.trim() || null }),
-  }
-}
-
-export async function patchMyPublicProfileData(tx: Prisma.TransactionClient, userId: string, input: PublicProfilePatch, updatedAt: Date) {
-  const data = await profileChanges(tx, userId, input)
-  const result = await tx.user.updateMany({ where: { id: userId, bannedAt: null, updatedAt }, data })
-  if (!result.count) throw new DataAccessError(409, 'PROFILE_CONFLICT', '个人资料已更新，请重新查看后再修改。')
-  return data
-}
+export { patchMyPublicProfileData } from '../public-profile.js'
 
 export async function updateMyProfileData(userId: string, input: { nickname: string; bio?: string }): Promise<User> {
   await ensureUserExists(userId)

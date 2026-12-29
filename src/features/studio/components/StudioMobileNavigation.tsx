@@ -1,3 +1,4 @@
+import {SquarePen as ComposeSymbol} from 'lucide-react'
 import { InkEntry } from '@/features/ink-assistant/InkEntry'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -6,6 +7,7 @@ import AnnouncementBell from '@/features/site-content/AnnouncementBell'
 import { ReleaseInboxControl } from '@/features/site-content/ReleaseInbox'
 
 type Props = {
+  shortcuts?:ReactNode
   open: boolean
   push?: boolean
   dragging?: boolean
@@ -30,8 +32,11 @@ function availableControl(control: HTMLElement) {
 }
 
 /** Controlled mobile navigation; it never owns workspace, task or editor state. */
-export default function StudioMobileNavigation({ open, push = false, dragging = false, onClose, onClosed, onCreateNovel, creatingNovel, onOpenSettings, accountCard, novelSwitcher, children }: Props) {
+export default function StudioMobileNavigation({ shortcuts, open, push = false, dragging = false, onClose, onClosed, onCreateNovel, creatingNovel, onOpenSettings, accountCard, novelSwitcher, children }: Props) {
   const [present, setPresent] = useState(open)
+  const [searching, expandSearch]=useState(false)
+  useEffect(()=>{if(!open)expandSearch(false)},[open])
+  useEffect(()=>{if(searching)searchRef.current?.focus({preventScroll:true})},[searching])
   const [search, setSearch] = useState('')
   const [composing, setComposing] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -63,9 +68,9 @@ export default function StudioMobileNavigation({ open, push = false, dragging = 
       setSearch('')
       setComposing(false)
       onClosed?.()
-    }, reduced ? 0 : push ? 290 : 210)
+    }, reduced ? 0 : push ? 290 : shortcuts ? 175 : 210)
     return () => window.clearTimeout(timeout)
-  }, [dragging, open, onClosed, present, push])
+  }, [dragging, open, onClosed, present, push, shortcuts])
   useEffect(() => {
     if (!open) return
     const panel = panelRef.current!
@@ -86,6 +91,11 @@ export default function StudioMobileNavigation({ open, push = false, dragging = 
     const keydown = (event: KeyboardEvent) => {
       if (panel.querySelector('dialog[open]')) return
       if (event.key === 'Escape') {
+        const avatar=panel.querySelector<HTMLDetailsElement>('[data-handheld-account][open]')
+        if(avatar){
+          event.preventDefault(); event.stopPropagation(); avatar.open=false
+          avatar.querySelector('summary')?.focus({preventScroll:true});return
+        }
         // The switcher's own Escape handler dismisses its nested menu first.
         if (novelMenu() || inviteDialog()) return
         event.preventDefault()
@@ -126,7 +136,7 @@ export default function StudioMobileNavigation({ open, push = false, dragging = 
   const navigation = (
     <div ref={navigationRef} data-state={open ? 'open' : 'closed'} aria-hidden={!open || undefined} className={`studio-workspace ${wrapper} ${!open ? 'pointer-events-none' : ''}`}>
       {open || !push ? <button type="button" tabIndex={-1} aria-label="关闭导航遮罩" onClick={onClose} className={push ? 'studio-mobile-push-dismiss absolute inset-y-0 right-0' : 'studio-mobile-backdrop absolute inset-0 h-full w-full bg-black/55'} /> : null}
-      <div ref={panelRef} id="studio-mobile-navigation" role="dialog" aria-modal="true" aria-label="创作区导航" tabIndex={-1} className={`studio-mobile-drawer absolute inset-y-0 left-0 flex w-[min(360px,82%)] max-w-full flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--app-bg)] pl-[var(--safe-left,0px)] pt-[var(--safe-top,0px)] text-[var(--text-primary)] outline-none ${push ? '' : 'shadow-xl'}`}>
+      <div ref={panelRef} id="studio-mobile-navigation" data-quick={shortcuts?'yes':undefined} data-searching={searching||undefined} role="dialog" aria-modal="true" aria-label="创作区导航" tabIndex={-1} className={`studio-mobile-drawer absolute inset-y-0 left-0 flex w-[min(360px,82%)] max-w-full flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--app-bg)] pl-[var(--safe-left,0px)] pt-[var(--safe-top,0px)] text-[var(--text-primary)] outline-none ${push ? '' : 'shadow-xl'}`}>
         <header className="flex shrink-0 items-center gap-2 px-3 pb-3 pt-2">
           <div className="studio-mobile-drawer-search flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-[14px] pl-3 pr-1 focus-within:outline focus-within:outline-1 focus-within:outline-[var(--border-strong)]">
             <Search aria-hidden="true" className="h-[19px] w-[19px] shrink-0" />
@@ -157,17 +167,19 @@ export default function StudioMobileNavigation({ open, push = false, dragging = 
           </button>
         </header>
         <div data-studio-mobile-navigation-scroll className="scrollbar-none min-h-0 flex-1 overflow-y-auto overscroll-contain [&_button]:min-h-11">
-          {!search.trim() && <div className="px-3 pb-3"><InkEntry onDismiss={onClose}/></div>}
+          {!search.trim() && (shortcuts||<div className="px-3 pb-3"><InkEntry onDismiss={onClose}/></div>)}
           {!search.trim() && novelSwitcher ? <div className="px-3 pb-3">{novelSwitcher}</div> : null}
           {children(composing ? '' : search.trim())}
         </div>
         <footer className="relative flex shrink-0 items-center gap-1 border-t border-[var(--border-subtle)] bg-[var(--app-bg)] px-3 pt-2 pb-[max(8px,var(--bottom-bar-inset,0px))]">
+          {shortcuts?<button className="ink-drawer-new" type="button" onClick={()=>{onClose();onCreateNovel()}} disabled={creatingNovel} aria-label="新建作品"><ComposeSymbol size={23} strokeWidth={2}/><span>新建</span></button>:null}
           {accountCard}
           <div className="ml-auto flex shrink-0 items-center">
-            <AnnouncementBell placement="studio-mobile" />
+            {shortcuts?<button type="button" aria-expanded={searching} aria-label={searching?'收起导航搜索':'搜索'} onClick={()=>{if(searching){setSearch('');setComposing(false)}expandSearch(!searching)}}>{searching?<X/>:<Search/>}</button>:null}
+            {!shortcuts&&<><AnnouncementBell placement="studio-mobile" />
             <ReleaseInboxControl placement="studio-mobile">{release=><button type="button" aria-label="更新日志" title="更新日志" aria-haspopup="dialog" aria-expanded={release.expanded} aria-controls={release.expanded?release.dialogId:undefined} aria-description={release.hasUnread?'有未读更新日志':undefined} className={iconButton} onClick={event=>release.open(event.currentTarget)}>
               <span className="relative inline-flex"><NotebookText aria-hidden="true" size={18}/>{release.hasUnread&&<span aria-hidden="true" className="site-announcement-bell-dot"/>}</span>
-            </button>}</ReleaseInboxControl>
+            </button>}</ReleaseInboxControl></>}
             <button type="button" aria-label="创作区设置" title="创作区设置" className={iconButton} onClick={() => { onClose(); onOpenSettings() }}>
               <Settings aria-hidden="true" className="h-[21px] w-[21px]" />
             </button>

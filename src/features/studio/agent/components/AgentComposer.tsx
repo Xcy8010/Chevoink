@@ -1,5 +1,16 @@
+import {readComposerContent,writeComposerContent,insertPlainText} from '../../composer-dom'
+import { ContextPalette } from '../../ContextPalette'
+import { useContextComposer } from '../../use-context-composer'
+import { prepareContext } from '../../composer-context'
+import type { ContextRef } from '../../../../../shared/contracts/context-refs'
+import '../../composer-palette.css'
+import { isHandheldUI } from '@/lib/handheld'
+import { useComposerMotion, effortNames } from './use-composer-motion'
+import { ComposerDial } from './ComposerMotion'
 import ComposerTray from './ComposerTray'
 import { useShortcuts } from '../../studio-shortcuts'
+import { ComposerExpansion } from '../../ComposerExpansion'
+import { useComposerExpansion } from '../../use-composer-expansion'
 import { useComposerHeight } from '../../use-composer-height'
 import { requestStudioPhoneVerification } from '@/features/account/studio-phone-access'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
@@ -8,7 +19,6 @@ import { CREATIVE_FREEDOM_DESCRIPTIONS, CREATIVE_FREEDOM_LABELS } from '../../..
 import { composerTaskApprovals, approvalLabel } from '../../../../../shared/agent-approval.js'
 import { readNextPromptText } from '../../../../../shared/contracts/agent-next-prompt.js'
 import { TIER_LABELS } from '../../../account/ledger-label'
-import { PUBLIC_WEB_QUESTION_LIMIT } from '../../../../../shared/contracts/public-web-research.js'
 import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary, ModelSelectionIndicator } from '../../components/ModelPriceDetails'
 import {
   useEffect,
@@ -23,7 +33,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react'
-import { ArrowUp, Bot, BookOpenText, Check, ChevronDown, ChevronRight, Feather, FileText, Globe2, Image, LoaderCircle, Maximize2, Mic, Minimize2, Play, Plus, Rocket, Scale, Settings2, Square, Target, Wrench, X } from 'lucide-react'
+import { ArrowUp, Bot, BookOpenText, Check, ChevronDown, ChevronRight, Feather, FileText, Globe2, Image, LoaderCircle, Mic, Play, Plus, Rocket, Scale, Settings2, Square, Target, Wrench, X } from 'lucide-react'
 import { ReasoningSlider } from './ReasoningSlider'
 import StyleLearningDialog from '../../components/StyleLearningDialog'
 import { SubagentPicker } from './SubagentPicker'
@@ -53,16 +63,15 @@ import { uploadAgentAttachment } from '../agentApi'
 import { getChapterContent } from '../../api'
 import { useAgentStore, type ComposerReference } from '../agentStore'
 import { activateComposerDraft, captureComposerSubmission, sameComposerDraftScope, updateComposerDraft } from '../composer-drafts'
+import { useDictationShortcut } from '../../use-dictation-shortcut'
 import { useVoiceInput } from '../hooks/useVoiceInput'
 import { AgentVoiceInputBar } from './AgentVoiceInputBar'
 import { insertVoiceTranscript } from '../voice-insertion'
 import {
   buildComposerPrompt,
   COMPOSER_REFERENCE_MIME,
-  formatReferenceLineLabel,
   normalizeComposerReferences,
   parseComposerReferenceTransfer,
-  referenceKindLabel,
 } from '../composer-content'
 import { parseGoalCommand } from '../goal-command'
 import { findComposerSlashToken, type ComposerSlashToken } from './composer-slash'
@@ -95,7 +104,7 @@ type AgentComposerProps = {
   disabled?: boolean
   draftReadOnly?: boolean
   /** 可返回 Promise：启动失败时抛错，输入框保留草稿与附件 */
-  onSend: (prompt: string, attachments: AgentAttachmentMeta[], creativeFreedom: CreativeFreedom, qualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string, publicWebQuestion?: string, taskApprovalTools?: string[]) => Promise<void> | void
+  onSend: (prompt: string, attachments: AgentAttachmentMeta[], creativeFreedom: CreativeFreedom, qualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string, publicWebQuestion?: string, taskApprovalTools?: string[], contextRefs?:ContextRef[]) => Promise<void> | void
   onStop: () => void
   onContinue?: () => Promise<void>
   continueLabel?: string
@@ -165,10 +174,6 @@ function orderedReasoningEfforts(efforts: ModelReasoningEffort[]) {
   return [...new Set(efforts)].sort((left, right) => REASONING_ORDER.indexOf(left) - REASONING_ORDER.indexOf(right))
 }
 
-function referenceLineLabel(reference: ComposerReference): string {
-  return formatReferenceLineLabel(reference)
-}
-
 function composerSignature(draft: string, references: ComposerReference[]): string {
   return JSON.stringify({
     draft,
@@ -178,110 +183,6 @@ function composerSignature(draft: string, references: ComposerReference[]): stri
 
 function isComposerBlank(text: string): boolean {
   return !text.replace(/[\u200B\uFEFF]/g, '').trim()
-}
-
-function createReferenceNode(reference: ComposerReference): HTMLSpanElement {
-  const chip = document.createElement('span')
-  chip.dataset.composerReference = reference.id
-  chip.contentEditable = 'false'
-  chip.title = reference.kind === 'memory' ? `${reference.name} · 记忆卡片` : `${reference.name} · 第 ${referenceLineLabel(reference)} 行`
-  chip.className = 'group mx-0.5 inline-flex h-7 max-w-[min(18rem,75vw)] select-none items-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-2 align-middle text-[11px] leading-none text-[var(--text-primary)]'
-
-  const remove = document.createElement('button')
-  remove.type = 'button'
-  remove.tabIndex = -1
-  remove.dataset.removeComposerReference = reference.id
-  remove.setAttribute('aria-label', `移除引用 ${reference.name}`)
-  remove.className = 'mr-1 inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-secondary)]'
-
-  const fileIcon = document.createElement('span')
-  fileIcon.className = 'block text-[10px] font-semibold text-sky-500 group-hover:hidden'
-  fileIcon.textContent = reference.kind === 'catalog' ? '目' : reference.kind === 'plan' ? '计' : reference.kind === 'memory' ? '忆' : '章'
-  const removeIcon = document.createElement('span')
-  removeIcon.className = 'hidden text-sm leading-none group-hover:block'
-  removeIcon.textContent = '×'
-  remove.append(fileIcon, removeIcon)
-
-  const name = document.createElement('span')
-  name.className = 'max-w-40 truncate'
-  name.textContent = reference.name
-  const lines = document.createElement('span')
-  lines.className = 'ml-1 shrink-0 text-[var(--text-tertiary)]'
-  lines.textContent = reference.kind === 'memory' ? '卡片' : referenceLineLabel(reference)
-  chip.setAttribute('aria-label', reference.kind === 'memory'
-    ? `记忆引用：${reference.name}`
-    : `${referenceKindLabel(reference)}引用：${reference.name}，第 ${referenceLineLabel(reference)} 行`)
-  chip.append(remove, name, lines)
-  return chip
-}
-
-function readComposerContent(root: HTMLDivElement, knownReferences: ComposerReference[]): ParsedComposerContent {
-  const referenceMap = new Map(knownReferences.map((reference) => [reference.id, reference]))
-  const references: ComposerReference[] = knownReferences.filter(item => item.excerpt)
-  let draft = ''
-  for (const node of Array.from(root.childNodes)) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      draft += node.textContent ?? ''
-      continue
-    }
-    if (!(node instanceof HTMLElement)) continue
-    const referenceId = node.dataset.composerReference
-    if (referenceId) {
-      const reference = referenceMap.get(referenceId)
-      if (reference) references.push({ ...reference, offset: draft.length })
-      continue
-    }
-    if (node.tagName === 'BR') {
-      if (node.hasAttribute('data-caret-tail') || (node === root.firstChild && node === root.lastChild)) continue
-      draft += '\n'
-      continue
-    }
-    draft += node.textContent ?? ''
-  }
-  return { draft, references }
-}
-
-function writeComposerContent(root: HTMLDivElement, draft: string, references: ComposerReference[]): void {
-  root.replaceChildren()
-  const ordered = references.filter(item => !item.excerpt).sort((left, right) => left.offset - right.offset)
-  let cursor = 0
-  for (const reference of ordered) {
-    const offset = Math.max(cursor, Math.min(draft.length, reference.offset))
-    if (offset > cursor) root.append(document.createTextNode(draft.slice(cursor, offset)))
-    root.append(createReferenceNode(reference))
-    cursor = offset
-  }
-  if (cursor < draft.length) root.append(document.createTextNode(draft.slice(cursor)))
-  ensureTrailingCaret(root)
-}
-
-// A final newline needs a rendering position for the caret on its empty line.
-// The BR is presentation only and is never serialized as part of the draft.
-function ensureTrailingCaret(root: HTMLDivElement) {
-  let end = root.lastChild
-  while (end?.nodeType === Node.TEXT_NODE && !end.textContent) end = end.previousSibling
-  if (end?.nodeType !== Node.TEXT_NODE || !end.textContent?.endsWith('\n')) return
-  const br = document.createElement('br')
-  br.setAttribute('data-caret-tail', '')
-  root.append(br)
-}
-
-function insertPlainText(root: HTMLDivElement, value: string): void {
-  const selection = window.getSelection()
-  if (!selection || selection.rangeCount === 0 || !root.contains(selection.anchorNode)) {
-    root.append(document.createTextNode(value))
-    ensureTrailingCaret(root)
-    return
-  }
-  const range = selection.getRangeAt(0)
-  range.deleteContents()
-  const text = document.createTextNode(value)
-  range.insertNode(text)
-  ensureTrailingCaret(root)
-  range.setStart(text, text.length)
-  range.collapse(true)
-  selection.removeAllRanges()
-  selection.addRange(range)
 }
 
 export function AgentComposer({
@@ -343,8 +244,6 @@ export function AgentComposer({
   const canUseGoalEntry = goalCreationEnabled || goalActive
   // 启动中（建会话 + 启动 run 的网络往返）：成功后才清空草稿，避免内容“瞬间消失”观感
   const [sending, setSending] = useState(false)
-  const [publicSearchDraft, setPublicSearchDraft] = useState<{ scope: string; query: string } | null>(null)
-  const publicSearchInput = useRef<HTMLInputElement | null>(null)
   const [dragActive, setDragActive] = useState(false)
   const [attachError, setAttachError] = useState<string | null>(null)
   const [referencePickerOpen, setReferencePickerOpen] = useState(false)
@@ -460,12 +359,15 @@ export function AgentComposer({
     document.addEventListener('click', closeOutside, true)
     return () => document.removeEventListener('click', closeOutside, true)
   }, [])
-  const publicSearch = publicSearchDraft && sameComposerDraftScope(publicSearchDraft.scope, scope) ? publicSearchDraft : null
+  const publicSearch = references.some(ref=>ref.context?.kind==='web')
+  const shortcut = useDictationShortcut()
+  const voiceSend = useRef<{ scope:string; signature:string }>()
   const voice = useVoiceInput({
     scopeKey: scope,
+    surface: () => composerRef.current,
     disabled: !scope || voiceDisabled || disabled || modelLoading || running || sending || uploading > 0,
     onNotice: voiceNotice,
-    onTranscript: (text) => {
+    onTranscript: (text, send) => {
       const bookmark = voiceBookmark.current
       if (!bookmark || bookmark.scope !== scope || !text.trim()) return
       const current = useAgentStore.getState()
@@ -474,10 +376,11 @@ export function AgentComposer({
         return
       }
       applyVoiceText(text, bookmark.offset, bookmark.preceding)
+      if (send && voiceUndo.current) voiceSend.current = { scope, signature:voiceUndo.current.after }
     },
   })
   const voiceActive = voice.state === 'checking' ? !!voice.checkingRequested : voice.state !== 'idle'
-  const modelSheet = useStudioPresence(mobileModelSheetOpen && !disabled && !voiceActive ? true : null)
+  const modelSheet = useStudioPresence(mobileModelSheetOpen && !disabled && !voiceActive ? true : null,208)
   useEffect(() => {
     if (!modelSheet.rendered && openSettingsAfterSheet.current) {
       openSettingsAfterSheet.current = false
@@ -566,12 +469,26 @@ export function AgentComposer({
   const fileFull = fileCount >= MAX_AGENT_FILE_COUNT
 
   const canSend =
-    !disabled && !modelLoading && !sending && !voiceActive && !pendingVoice && uploading === 0 && (!publicSearch || Boolean(publicSearch.query.trim()))
-    && (!isComposerBlank(prompt) || references.length > 0)
+    !disabled && !modelLoading && !sending && !voiceActive && !pendingVoice && uploading === 0
+    && (!isComposerBlank(prompt) || references.some(ref=>!ref.context))
   const continueLock = useRef(false)
   const submitting = sending && !continueLock.current
   const showContinue = !submitting && !publicSearch && Boolean(onContinue) && isComposerBlank(prompt) && references.length === 0 && attachments.length === 0
   const canContinue = showContinue && !running && !disabled && !modelLoading && !sending && !voiceActive && !pendingVoice && uploading === 0
+  const persistentAction = running || !!onContinue
+  const actionIcon = running && !canSend && !sending ? 'stop' : showContinue && !running ? 'continue' : 'send'
+  const previousAction = useRef({ scope, actionIcon, persistentAction })
+  useLayoutEffect(() => {
+    const previous = previousAction.current
+    previousAction.current = { scope, actionIcon, persistentAction }
+    if (!persistentAction || !previous.persistentAction || previous.scope !== scope || previous.actionIcon === actionIcon ||
+      submitting || voiceActive || window.innerWidth >= 768 || document.documentElement.dataset.studioReducedMotion === 'true' ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    const icon = toolbarRef.current?.querySelector('[data-phone-action] > svg')
+    const animation = icon?.animate?.([{ transform:'scale(.8)', opacity:.7 }, { transform:'scale(1)', opacity:1 }],
+      { duration:160, easing:'cubic-bezier(.23,.8,.25,1)' })
+    return () => animation?.cancel()
+  }, [scope, actionIcon, persistentAction, submitting, voiceActive])
   const excerpts = references.filter(item => item.excerpt)
   const showPlaceholder = !composing && (submitting || (blankDraft && !hardBreak && references.length === excerpts.length))
   const offeredNextPrompt = showPlaceholder && !references.length && !running && !stopping && !disabled && !sending && !voiceActive &&
@@ -678,11 +595,16 @@ export function AgentComposer({
     selection?.addRange(range)
   }
 
+  const context = useContextComposer({
+    scope:JSON.stringify([scope,novelId]), doc:{draft:prompt,references}, getField:()=>editorRef.current,
+    write:next=>setComposerContent(next.draft,next.references),warn:setAttachError,locked:editorLocked,
+    binding:JSON.stringify([attachments,modelTier,qualityMode,creativeFreedom,goalMode,pinnedSkillIds,pinnedSubagent,running])
+  })
   const syncComposerFromDom = (composing = false): ParsedComposerContent => {
     const editor = editorRef.current
     if (!editor) return { draft: prompt, references }
     const next = readComposerContent(editor, references)
-    if (!goalMode && canUseGoalEntry) {
+    if (!context.menu && !goalMode && canUseGoalEntry) {
       const command = parseGoalCommand(next.draft, composing)
       if (command.kind === 'enable') {
         setGoalMode(true)
@@ -832,14 +754,18 @@ export function AgentComposer({
     .map((skillId) => skills.find((skill) => skill.id === skillId))
     .filter((skill): skill is AgentSkillListItem => Boolean(skill))
 
-  const handleSend = async () => {
+  const handleSend = async (approved=false) => {
     if (disabled || sending || modelLoading) return
     const current = syncComposerFromDom()
-    if ((isComposerBlank(current.draft) && current.references.length === 0) || [...sendLock.current].some(owner => sameComposerDraftScope(owner, scope)) || voiceActive || pendingVoice || uploading > 0) {
+    if ((isComposerBlank(current.draft) && !current.references.some(r=>!r.context)) || [...sendLock.current].some(owner => sameComposerDraftScope(owner, scope)) || voiceActive || pendingVoice || uploading > 0) {
       return
     }
     if (requestStudioPhoneVerification()) return
-    const effectivePrompt = buildComposerPrompt(current.draft, current.references)
+    const prepared=prepareContext(current,context.range.current)
+    if('error' in prepared){setAttachError(prepared.error);return}
+    const {prompt:effectivePrompt,question,refs}=prepared
+    const helper=refs.find(r=>r.kind==='subagent')
+    if(helper&&pinnedSubagent){setAttachError('每轮只能指定一个子 Agent。');return}
     const submittedGrants = composerTaskApprovals(current.draft)
     if (pinnedSubagent && pinnedSubagent.novelId !== novelId) {
       setAttachError('指定的子 Agent 不属于当前作品，请取消后重新选择。')
@@ -866,10 +792,11 @@ export function AgentComposer({
         return
       }
     }
-    if (publicSearch && (!publicSearch.query.trim() || submitGoal || command.kind === 'control' || goalActive || pinnedSubagent)) {
-      setAttachError('联网查证需要填写公开检索词，并作为普通主 Agent 请求发送。')
+    if (refs.length&&(submitGoal||command.kind==='control')||publicSearch&&(goalActive||pinnedSubagent||helper)){
+      setAttachError('请用普通主 Agent 请求发送这些引用。')
       return
     }
+    if(publicSearch&&!approved&&!context.authorize(()=>void handleSend(true)))return
     const objective = submitGoal && (command.kind === 'enable'
       ? command.body.trim() && buildComposerPrompt(command.body, current.references.map(reference => ({
         ...reference, offset: Math.max(0, reference.offset - (current.draft.length - command.body.length)),
@@ -881,7 +808,8 @@ export function AgentComposer({
       return
     }
     const pending = attachments
-    const pinned = pinnedSkills.map((skill) => skill.id)
+    const pinned = Array.from(new Set([...pinnedSkills.map(skill=>skill.id),...refs.filter(r=>r.kind==='skill').map(r=>r.id)]))
+    if(pinned.length>MAX_PINNED_SKILLS){setAttachError('最多指定 3 个技能。');return}
     const sendingScope = scope
     sendLock.current.add(sendingScope)
     setSending(true)
@@ -894,15 +822,15 @@ export function AgentComposer({
         if (pinnedSubagent) await submitGoal(objective, pending, creativeFreedom, qualityMode, pinned, pinnedSubagent.id)
         else await submitGoal(objective, pending, creativeFreedom, qualityMode, pinned)
         if (sameComposerDraftScope(currentScope.current, sendingScope)) setGoalMode(false)
+      } else if(refs.length){
+        await onSend(effectivePrompt,pending,creativeFreedom,qualityMode,pinned,helper?.id??pinnedSubagent?.id,question,
+          submittedGrants.length?submittedGrants:undefined,refs)
       } else if (submittedGrants.length) {
-        await onSend(effectivePrompt, pending, creativeFreedom, qualityMode, pinned, pinnedSubagent?.id, publicSearch?.query.trim(), submittedGrants)
-        if (publicSearch) setPublicSearchDraft(draft => draft === publicSearch ? null : draft)
-      } else if (publicSearch) {
-        await onSend(effectivePrompt, pending, creativeFreedom, qualityMode, pinned, undefined, publicSearch.query.trim())
-        setPublicSearchDraft(draft => draft === publicSearch ? null : draft)
+        await onSend(effectivePrompt, pending, creativeFreedom, qualityMode, pinned, pinnedSubagent?.id, undefined, submittedGrants)
       } else if (pinnedSubagent) await onSend(effectivePrompt, pending, creativeFreedom, qualityMode, pinned, pinnedSubagent.id)
       else await onSend(effectivePrompt, pending, creativeFreedom, qualityMode, pinned)
       clearSubmittedDraft()
+      if(currentScope.current===sendingScope)context.reset()
       setExpandedScope(owner => owner === sendingScope ? null : owner)
       if (sameComposerDraftScope(currentScope.current, sendingScope)) setAttachError(null)
     } catch {
@@ -916,6 +844,14 @@ export function AgentComposer({
     }
   }
 
+  useLayoutEffect(() => {
+    const request = voiceSend.current
+    if (!request || voiceActive) return
+    voiceSend.current = undefined
+    if (canSend && !running && !document.hidden && request.scope===scope && !composingRef.current &&
+        request.signature===composerSignature(prompt,references)) void handleSend()
+  })
+
   function acceptNextPrompt() {
     const editor = editorRef.current
     if (!offeredNextPrompt || composingRef.current || !editor) return
@@ -925,12 +861,15 @@ export function AgentComposer({
     setComposerContent(offeredNextPrompt, [])
   }
 
+  const toggleExpansion = useComposerExpansion(editorRef, expanded, next => setExpandedScope(next ? scope : null))
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (editorLocked) { event.preventDefault(); return }
     if (event.nativeEvent.isComposing || composingRef.current || event.keyCode === 229) return
+    if (event.key === 'Enter' && event.repeat) { event.preventDefault(); return }
+    if(context.key(event))return
     if (expanded && !slashVisible && event.key === 'Escape') {
       event.preventDefault()
-      setExpandedScope(null)
+      toggleExpansion()
       return
     }
     if (offeredNextPrompt && event.key === 'Tab' && !event.repeat && !event.defaultPrevented &&
@@ -969,7 +908,7 @@ export function AgentComposer({
         return
       }
     }
-    if (event.key === 'Backspace' && !prompt && references.length > excerpts.length) {
+    if (event.key === 'Backspace' && !prompt && references.length > excerpts.length && !window.getSelection()?.rangeCount) {
       event.preventDefault()
       const lastInline = references.filter(item => !item.excerpt).at(-1)
       setComposerContent('', references.filter(item => item !== lastInline))
@@ -992,7 +931,15 @@ export function AgentComposer({
   const handleEditorClick = (event: MouseEvent<HTMLDivElement>) => {
     if (voiceActive) return
     const removeButton = (event.target as HTMLElement).closest<HTMLElement>('[data-remove-composer-reference]')
-    if (!removeButton) { refreshSlashToken(); return }
+    if (!removeButton) {
+      if ((event.target as HTMLElement).closest('[data-kind=web]'))context.bindSearch()
+      else refreshSlashToken()
+      return
+    }
+    if(removeButton.dataset.removeComposerReference){
+      context.remove(removeButton.dataset.removeComposerReference)
+      return
+    }
     event.preventDefault()
     removeButton.closest<HTMLElement>('[data-composer-reference]')?.remove()
     syncComposerFromDom()
@@ -1002,16 +949,12 @@ export function AgentComposer({
   const tools = [
     { id: 'image', label: '上传图片', hint: 'PNG、JPG、WebP，最多 6 张', aliases: 'image photo', icon: Image, disabled: imageFull, action: () => { imageInputRef.current?.click(); closeToolMenus() } },
     { id: 'file', label: '上传文件', hint: 'TXT、Markdown、Word、PDF、ZIP', aliases: 'file upload', icon: FileText, disabled: fileFull, action: () => { fileInputRef.current?.click(); closeToolMenus() } },
-    { id: 'public-web', label: '联网查证', aliases: 'web search', icon: Globe2,
-      disabled: disabled || sending || voiceActive || goalMode || goalActive || Boolean(pinnedSubagent),
-      action: () => {
-        closeToolMenus()
-        setPublicSearchDraft(publicSearch ?? { scope, query: '' })
-        requestAnimationFrame(() => publicSearchInput.current?.focus())
-      } },
+    { id: 'public-web', label: '联网思考', aliases: 'web search 联网查证', icon: Globe2,
+      disabled: disabled || sending || voiceActive || goalMode || goalActive || Boolean(pinnedSubagent) || references.some(r=>r.context?.kind==='subagent') || publicSearch,
+      action: () => {closeToolMenus();context.insert({kind:'web',id:'web',name:'联网思考'})} },
     { id: 'style', label: '样章学习与写作风格', hint: '查看文件、学习依据和自动使用的规则', aliases: 'style', icon: BookOpenText, action: () => { closeToolMenus(); if (!requestStudioPhoneVerification()) setStyleLearningOpen(true) } },
     ...(canUseGoalEntry ? [{ id: 'goal', label: '目标', aliases: 'goal', icon: Target, disabled: disabled || sending, action: () => { closeToolMenus(); onGoalOpen?.() } }] : []),
-    { id: 'reference', label: '引用作品内容', hint: '点选目录、计划或章节，也可从作品树拖入。', aliases: 'reference chapter', icon: BookOpenText, expanded: referencePickerOpen, action: () => setReferencePickerOpen(value => !value) },
+    { id: 'reference', label: '引用作品内容', hint: isHandheldUI()?'点选目录、计划或章节。':'点选目录、计划或章节，也可从作品树拖入。', aliases: 'reference chapter', icon: BookOpenText, expanded: referencePickerOpen, action: () => setReferencePickerOpen(value => !value) },
     { id: 'subagent', label: '指定子 Agent', hint: '选择后随需求发送，不立即执行', aliases: 'subagent agent', icon: Bot, disabled: disabled || sending || voiceActive, expanded: subagentPickerOpen, action: () => setSubagentPickerOpen(value => !value) },
     ...(skills.length > 0 || onOpenSkillManager ? [{ id: 'skill', label: '技能', hint: '不选时由 Agent 自动判断；点选后本轮必定调用。', aliases: 'skill', icon: Wrench, expanded: skillPickerOpen, action: () => setSkillPickerOpen(value => !value) }] : []),
   ]
@@ -1060,6 +1003,7 @@ export function AgentComposer({
   }
 
   function refreshSlashToken(composing = false) {
+    if(context.menu)return
     const editor = editorRef.current
     const selection = window.getSelection()
     if (composing || composingRef.current || disabled || sending || voiceActive || !editor || !selection?.isCollapsed || !selection.rangeCount || !editor.contains(selection.anchorNode)) {
@@ -1086,6 +1030,12 @@ export function AgentComposer({
 
   function selectTool(tool: (typeof tools)[number], fromSlash: boolean) {
     if (tool.disabled || disabled || sending || voiceActive) return
+    if(fromSlash&&slashToken&&tool.id==='public-web'){
+      const {start,end}=slashToken
+      closeToolMenus()
+      context.command({kind:'web',id:'web',name:'联网思考'},{start,end})
+      return
+    }
     if (fromSlash && slashToken) {
       const editor = editorRef.current
       if (!editor) return
@@ -1223,48 +1173,6 @@ export function AgentComposer({
   useLayoutEffect(() => {
     if (editorRef.current) revealComposerCaret(editorRef.current)
   }, [prompt, references, expanded, compact, composing])
-  useEffect(() => {
-    const editor = editorRef.current
-    if (!editor) return
-    let frame = 0
-    const reveal = () => {
-      if (document.activeElement !== editor || frame) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        revealComposerCaret(editor)
-      })
-    }
-    document.addEventListener('selectionchange', reveal)
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reveal)
-    observer?.observe(editor)
-    return () => {
-      document.removeEventListener('selectionchange', reveal)
-      observer?.disconnect()
-      cancelAnimationFrame(frame)
-    }
-  }, [])
-  useLayoutEffect(() => {
-    const menu = attachmentMenuRef.current
-    const body = menu?.closest('[data-agent-body]')
-    if (!welcome || !menu || !body) return
-    const measure = () => {
-      if (!menu.open) return
-      const top = Math.max(0, body.getBoundingClientRect().top)
-      const room = menu.getBoundingClientRect().top - top - 16
-      menu.style.setProperty('--attachment-room', Math.max(0, room) + 'px')
-    }
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    observer?.observe(body)
-    if (composerRef.current) observer?.observe(composerRef.current)
-    menu.addEventListener('toggle', measure)
-    measure()
-    return () => {
-      observer?.disconnect()
-      menu.removeEventListener('toggle', measure)
-      menu.style.removeProperty('--attachment-room')
-    }
-  }, [welcome, composerRef])
-
   function openToolbarMenu(event: MouseEvent<HTMLElement>, disabledMenu = false) {
     if (disabledMenu) { event.preventDefault(); return }
     for (const { current } of [attachmentMenuRef, creativeModeRef, modelMenuRef]) {
@@ -1275,7 +1183,11 @@ export function AgentComposer({
   }
   const activeCreativeMode = CREATIVE_MODES.find(mode => mode.value === creativeFreedom)
   const CreativeModeIcon = activeCreativeMode?.icon ?? Feather
-  return <div className="agent-composer-halo relative z-[80]">
+  const phone = useComposerMotion({scope,invalid:disabled||voiceActive,editor:editorRef,sheet:!!modelSheet.rendered,setSheet:setMobileModelSheetOpen})
+  const clean = blankDraft && !hardBreak && !expanded && !running && !submitting && !offeredNextPrompt && !showContinue && !voiceActive && !pendingVoice && !uploading && !attachError && !attachments.length && !references.length && !pinnedSkills.length && !pinnedSubagent && !goalMode && !publicSearch && !taskGrants.length && !slashVisible
+  return <div className="agent-composer-halo relative z-[80]" data-pocket-composer="" data-editing={phone.editing||undefined} data-ready={clean||undefined}
+    data-picking={phone.sheet ? 'sheet' : phone.place??undefined}
+    onBlurCapture={e=>{if(!e.currentTarget.contains(e.relatedTarget))phone.onBlur()}}>
     <div
       ref={composerRef}
       data-composer-inline={compact || undefined}
@@ -1296,15 +1208,11 @@ export function AgentComposer({
         className="absolute bottom-full left-0 right-0 z-50 mb-2 [--studio-motion-origin:bottom_center] max-h-[min(32rem,60dvh)] overflow-y-auto overscroll-contain rounded-[12px] border border-[var(--border-subtle)] studio-popover-glass py-1 shadow-[0_14px_34px_rgba(15,23,42,0.16)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&_*]:[scrollbar-width:none] [&_*::-webkit-scrollbar]:hidden"
       >{renderToolMenu(true)}</div> : null}</StudioPresence>
       {dragActive ? <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-[16px] bg-[var(--surface-default)]/95 text-xs font-medium text-[var(--text-primary)]">松开即可添加引用、图片或文件</div> : null}
-      {publicSearch ? <div className="mb-2 flex items-center gap-2 rounded-md border border-[var(--border-subtle)] px-2">
-        <Globe2 aria-hidden className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-        <input ref={publicSearchInput} aria-label="公开检索词" placeholder="公开检索词" value={publicSearch.query}
-          maxLength={PUBLIC_WEB_QUESTION_LIMIT} disabled={disabled || sending}
-          onChange={event => setPublicSearchDraft({ scope, query: event.target.value })}
-          className="min-w-0 flex-1 bg-transparent py-2 text-xs text-[var(--text-primary)]" />
-        <button type="button" aria-label="取消联网查证" disabled={sending} onClick={() => { setPublicSearchDraft(null); editorRef.current?.focus() }}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-[var(--surface-muted)]"><X className="h-4 w-4" /></button>
-      </div> : null}
+      <ContextPalette key={context.scope} control={context} novelId={novelId} composing={composing}
+        file={()=>fileInputRef.current?.click()} image={()=>imageInputRef.current?.click()} imageFull={imageFull} fileFull={fileFull}
+        goal={canUseGoalEntry?()=>onGoalOpen?.():undefined}
+        blockWeb={!!pinnedSubagent||goalMode||goalActive||publicSearch} blockSubagent={publicSearch||!!pinnedSubagent}
+        />
       {pinnedSubagent ? <div className="mb-2 flex items-center gap-2 px-1 text-[11px] text-[var(--text-primary)]"><span className="min-w-0 truncate">本轮子 Agent：{pinnedSubagent.name}</span><button type="button" disabled={sending || voiceActive} onClick={() => useAgentStore.setState({ composerSubagent: null })} aria-label="取消指定子 Agent" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-[var(--surface-muted)]"><X className="h-3.5 w-3.5" /></button></div> : null}
       {pinnedSkills.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
@@ -1392,12 +1300,8 @@ export function AgentComposer({
       )}
       {taskGrants.length > 0 && !goalMode && <p role="status" className="mb-1 px-1.5 text-[13px] leading-5 text-[var(--text-secondary)]">当前任务始终允许 · {taskGrants.map(approvalLabel).join("、")}</p>}
       {centered && <span ref={inlineRuler} aria-hidden="true" className="agent-inline-ruler">{prompt}</span>}
-      <div data-composer-field className="relative min-h-12">
-        {multiline && <button type="button" aria-label={expanded ? '收起输入框' : '展开输入框'} aria-expanded={expanded}
-          className="agent-composer-expand" onMouseDown={event => event.preventDefault()}
-          onClick={() => { setExpandedScope(expanded ? null : scope); editorRef.current?.focus({ preventScroll: true }) }}>
-          {expanded ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
-        </button>}
+      <div data-composer-field className={voiceActive ? 'sr-only' : 'relative min-h-12'}>
+        {multiline && <ComposerExpansion className="agent-composer-expand" expanded={expanded} toggle={toggleExpansion}/>}
         {showPlaceholder && !offeredNextPrompt ? (
           <span data-composer-placeholder className="pointer-events-none absolute inset-x-1.5 top-1 truncate text-base leading-7 text-[var(--text-secondary)]">
             {welcome ? '想让墨域写作助手做什么？' : '告诉我要做什么，我会自主完成…'}
@@ -1405,11 +1309,11 @@ export function AgentComposer({
         ) : null}
         <div
           ref={editorRef}
-          data-agent-composer-editor
+          data-agent-composer-editor enterKeyHint={modEnter?'enter':'send'} onFocus={phone.onFocus}
           role="textbox"
           aria-label="Agent 提示词"
           aria-describedby={offeredNextPrompt ? nextPromptId : undefined}
-          aria-keyshortcuts={offeredNextPrompt ? 'Tab' : undefined}
+          aria-keyshortcuts={!isHandheldUI() && offeredNextPrompt ? 'Tab' : undefined}
           aria-multiline="true"
           aria-haspopup="listbox"
           aria-expanded={slashVisible}
@@ -1436,20 +1340,23 @@ export function AgentComposer({
             className="pointer-events-none absolute left-1.5 top-1 inline-flex min-h-7 max-w-[calc(100%-0.75rem)] items-center gap-2 text-base leading-7 text-[var(--text-tertiary)]"
           >
             <span className="truncate">{offeredNextPrompt}</span>
-            <button type="button" aria-label={'补全建议：' + offeredNextPrompt} onMouseDown={event => event.preventDefault()} onClick={acceptNextPrompt}
-              className="pointer-events-auto shrink-0 rounded border border-[var(--border-strong)] px-1.5 font-sans text-[10px] leading-4 hover:text-[var(--text-secondary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">Tab</button>
+            <button type="button" aria-label={'补全建议：' + offeredNextPrompt} onMouseDown={event => event.preventDefault()} data-touch-offer={isHandheldUI()||undefined} onClick={acceptNextPrompt}
+              className="pointer-events-auto shrink-0 rounded border border-[var(--border-strong)] px-1.5 font-sans text-[10px] leading-4 hover:text-[var(--text-secondary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">{isHandheldUI()?'采用':'Tab'}</button>
           </div>
         ) : null}
       </div>
       {pendingVoice?.scope === scope ? <div className="px-1.5 py-2 text-xs text-[var(--text-secondary)]" role="status">草稿已变化，转写文字尚未插入。<div className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap">{pendingVoice.text}</div><button type="button" disabled={disabled || running || sending || voiceActive} className="mr-3 min-h-11 underline disabled:opacity-50" onClick={() => { if (!disabled && !running && !sending && !voiceActive) applyVoiceText(pendingVoice.text) }}>插入到末尾</button><button type="button" className="min-h-11" onClick={() => setPendingVoice(null)}>放弃</button></div> : null}
-      {voiceActive ? <AgentVoiceInputBar voice={voice} /> : null}
+      {voiceActive ? <AgentVoiceInputBar voice={voice} allowSend /> : null}
       {styleLearningOpen ? <StyleLearningDialog key={novelId} novelId={novelId} model={modelTier === 'basic' || modelLoading || (modelTier === 'custom' && !customModelId) ? undefined : { modelTier, customModelId: modelTier === 'custom' ? customModelId : null, reasoningEffort: activeReasoningEffort }} onClose={() => setStyleLearningOpen(false)} /> : null}
+      {phone.place && !phone.sheet ? <ComposerDial place={phone.place} closing={phone.closing}
+         key={activeModelKey} value={activeReasoningEffort} efforts={activeReasoningEfforts} label={activeModelLabel}
+         onChoose={effort=>onReasoningEffortChange(activeModelKey,effort)} onList={phone.list} onClose={phone.close}/> : null}
       {modelSheet.rendered ? <AgentMobileModelSheet phase={modelSheet.phase}
         modelOptions={modelOptions} customModels={customModels} modelTier={modelTier} customModelId={customModelId}
         activeModelLabel={activeModelLabel} activeReasoningEffort={activeReasoningEffort} activeReasoningEfforts={activeReasoningEfforts}
         onTier={onModelTierChange} onCustom={id => { onCustomModelChange(id); onModelTierChange('custom') }}
         onReasoning={effort => onReasoningEffortChange(activeModelKey, effort)}
-        onSettings={() => { openSettingsAfterSheet.current = true; setMobileModelSheetOpen(false) }} onClose={() => setMobileModelSheetOpen(false)}
+        onSettings={() => { phone.settings(); openSettingsAfterSheet.current = true; setMobileModelSheetOpen(false) }} onClose={() => setMobileModelSheetOpen(false)}
       /> : null}
       <div ref={toolbarRef} data-composer-toolbar className={cn('mt-1.5 flex items-center justify-between gap-1', voiceActive && 'hidden')}>
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -1471,17 +1378,23 @@ export function AgentComposer({
           />
           <details data-studio-disclosure data-composer-toolbar-menu name={toolbarMenuGroup} ref={attachmentMenuRef} className="group/attach relative" data-disabled={disabled || undefined}>
             <summary
-              onClick={event => openToolbarMenu(event, disabled)}
+              data-context-trigger=""
+              aria-expanded={!!context.menu}
+              onMouseDown={e=>e.preventDefault()}
+              onClick={event => {
+                event.preventDefault()
+                if(disabled||editorLocked)return
+                openToolbarMenu(event)
+                if(context.menu)context.close()
+                else context.open()
+              }}
               className={cn('flex h-9 w-9 cursor-pointer list-none items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-muted)] group-data-[disabled=true]/attach:pointer-events-none group-data-[disabled=true]/attach:opacity-40 [&::-webkit-details-marker]:hidden',
                 disabled || modelLoading ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]')}
               aria-label="添加内容"
-              title="添加图片、文件、作品引用，或指定本轮技能与子 Agent"
+              title={context.menu?'关闭添加菜单':'添加图片、文件、作品引用，或指定本轮技能与子 Agent'}
             >
-              <Plus className="h-[22px] w-[22px] transition-transform group-open/attach:rotate-45" />
+              <Plus className="h-[22px] w-[22px] " />
             </summary>
-            <div style={welcome ? { maxHeight: 'min(32rem, 40dvh, var(--attachment-room, 32dvh))' } : undefined} className={cn(welcome && 'scrollbar-none', "absolute bottom-full left-0 z-50 mb-2 max-h-[min(32rem,60dvh)] w-64 overflow-y-auto overscroll-contain rounded-[12px] border border-[var(--border-subtle)] studio-popover-glass py-1 shadow-[0_14px_34px_rgba(15,23,42,0.16)]")}>
-              {renderToolMenu(false)}
-            </div>
           </details>
           <details data-studio-disclosure data-composer-toolbar-menu name={toolbarMenuGroup} ref={creativeModeRef} className="group/mode relative" data-disabled={disabled || undefined}>
             <summary
@@ -1529,10 +1442,11 @@ export function AgentComposer({
                   event.preventDefault()
                   editorRef.current?.blur()
                   modelMenuRef.current?.removeAttribute('open')
-                  setMobileModelSheetOpen(true)
+                  phone.start()
                 }
               }}
-              aria-label="模型档位"
+              onPointerDown={()=>phone.remember()} onMouseDown={event=>{if(innerWidth<768)event.preventDefault()}}
+                aria-label="模型档位"
               aria-disabled={disabled || modelLoading}
               title={modelLoading ? '正在加载当前模型' : `${activeModelLabel} · ${activeReasoningEffort}`}
               className="flex h-8 cursor-pointer list-none items-center gap-1 rounded-full px-2 text-sm text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] group-data-[disabled=true]/model:pointer-events-none group-data-[disabled=true]/model:opacity-45 [&::-webkit-details-marker]:hidden"
@@ -1543,7 +1457,7 @@ export function AgentComposer({
               </span> : <>
                 <span className="min-w-0 max-w-24 truncate text-[var(--text-primary)]">{activeModelLabel}</span>
                 <span data-composer-effort={maximumReasoningSelected ? 'maximum' : 'standard'} className={cn('shrink-0 text-xs',
-                  maximumReasoningSelected ? 'text-violet-700 dark:text-violet-400' : 'text-[var(--text-tertiary)]')}>{activeReasoningEffort}</span>
+                  maximumReasoningSelected ? 'text-violet-700 dark:text-violet-400' : 'text-[var(--text-tertiary)]')}>{typeof window!=='undefined'&&window.innerWidth<768?effortNames[activeReasoningEffort]:activeReasoningEffort}</span>
               </>}
               <ChevronDown className="h-3 w-3 shrink-0 transition-transform group-open/model:rotate-180" />
             </summary>
@@ -1591,11 +1505,12 @@ export function AgentComposer({
               </div>
             </div>
           </details>
-        <button type="button" disabled={voice.disabled} onPointerDown={captureVoiceBookmark} onClick={(event) => { if (requestStudioPhoneVerification()) return; if (event.detail === 0 || !voiceBookmark.current || voiceBookmark.current.scope !== scope) captureVoiceBookmark(); void voice.start() }} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 disabled:opacity-35 mobile:h-11 mobile:w-11" aria-label="语音输入" title="语音输入 · 本机离线转写"><Mic className="h-5 w-5" /></button>
-        {running && !canSend && !sending ? (
+        <button type="button" disabled={voice.disabled} onPointerDown={captureVoiceBookmark} onClick={(event) => { if (requestStudioPhoneVerification()) return; if (event.detail === 0 || !voiceBookmark.current || voiceBookmark.current.scope !== scope) captureVoiceBookmark(); void voice.start() }} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 disabled:opacity-35 mobile:h-11 mobile:w-11" aria-label="语音输入" {...shortcut}><Mic className="h-5 w-5" /></button>
+        {actionIcon === 'stop' ? (
           <button
             type="button"
             onClick={onStop}
+            data-phone-action={actionIcon}
             disabled={stopping}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-contrast)] text-[var(--text-contrast)] transition-opacity hover:opacity-85 mobile:h-11 mobile:w-11"
             aria-label={stopping ? '正在停止运行' : '停止运行'}
@@ -1607,6 +1522,8 @@ export function AgentComposer({
           <button
             type="button"
             onClick={() => void (showContinue && !running ? handleContinue() : handleSend())}
+            data-phone-action={persistentAction ? actionIcon : undefined}
+            data-phone-send={!persistentAction ? '' : undefined}
             disabled={showContinue && !running ? !canContinue : !canSend}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--surface-contrast)] text-[var(--text-contrast)] transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-35 mobile:h-11 mobile:w-11"
             aria-label={running ? '发送到当前任务' : showContinue ? sending ? '正在继续运行' : continueLabel : '发送'}

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { startTrace } from './run-trace.js'
 import type { Prisma } from '@prisma/client'
-import type { InkAction, InkReply, InkTarget } from '../../../shared/contracts/ink-assistant.js'
+import type { InkReply, InkTarget } from '../../../shared/contracts/ink-assistant.js'
 import { MAIN_RUN_FILTER } from '../agent/main-run-filter.js'
 import { visible } from './catalog-access.js'
 import { accountToolsAllowed } from './account-context.js'
@@ -45,49 +46,10 @@ export async function readTaskState(db: Prisma.TransactionClient, owner: string,
     state: executing || waiting ? 'live' : row.status === 'completed' ? 'done' : 'stopped' }
 }
 
-type Chat = Extract<InkAction, { kind: 'chat' }>
-const completion = /^(?:请|帮我|麻烦你)?(?:等)?(?:「([^「」\r\n]{1,160})」|(?:当前|这个|刚才的|这次|这[一]?章|原来?的?)?(?:创作|写作)?(?:任务|会话)?)?(?:写完|处理完|完成|结束|跑完|有结果|做好|做完|写好)(?:了|之后|以后|后|时)?[，,\s]*(?:记得|就|再)?(?:提醒我|叫我|跟我说|告诉我|通知我)(?:一声|一下|吧)?[。！!]*$/u
-export async function taskWatch(tx: ControlJournal, studio: StudioBridge, owner: string, input: Chat, text: string,
-  entry: RecordEntry, previous: RecordEntry | undefined, now: number): Promise<InkReply | undefined> {
-  const match = completion.exec(text)
-  if (!match) return
-  if (!await studio.accountAllowed(owner, taskList)) return { text: '跟进任务需要查看会话列表，请先核对创作区权限。',
-    links: [{ kind: 'settings', page: 'permissions' }] }
-  entry.readTools = taskList
-  let specific: string | undefined
-  let { sessionId, novelId } = input
-  const prior = previous?.delivery?.target
-  if (prior && (!input.novelId || input.novelId === prior.novelId) && (!match[1] || match[1] === prior.title) && (!input.sessionId || input.sessionId === prior.sessionId)) {
-    entry.dependencies = [{ novelId: prior.novelId, sessionId: prior.sessionId }]
-    entry.scope = prior.novelId
-    if (previous?.delivery?.targetRunId) {
-      specific = previous.delivery.targetRunId
-      sessionId = prior.sessionId
-      novelId = prior.novelId
-    } else if (previous?.phase === 'queued' && previous.delivery?.mode === 'delegate') return { text: '好，等「' + prior.title + '」有结果，我会在这里告诉你。' }
-    const card = previous?.turn.reply.component
-    if (card?.kind === 'task' && card.status === 'done') return { text: '「' + prior.title + '」已经完成了。', component: {
-      kind: 'session', novelId: prior.novelId, sessionId: prior.sessionId,
-    } }
-  }
-  if (match[1] && !specific) {
-    const found = await studio.lookup(owner, match[1])
-    if (found.length !== 1) return { text: found.length ? '有几个同名的会话，想跟进哪本书里的？' : '没找到这个会话。' }
-    sessionId = found[0].sessionId
-    novelId = found[0].novelId
-  } else if (/刚才的|原(?:来的|会话|任务)/u.test(text) && !specific) {
-    return { text: '想跟进的是哪个会话？' }
-  }
-  const task = await studio.taskState(owner, novelId, sessionId, specific)
-  if (task === 'ambiguous') return { text: '现在有几件事都在进行。想等哪个会话的结果？' }
-  if (specific && task?.runId === specific && task.state === 'done') return {
-    text: '「' + task.target.title + '」已经完成了。',
-    component: { kind: 'session', novelId: task.target.novelId, sessionId: task.target.sessionId },
-  }
-  if (!task || task.state !== 'live' || specific && task.runId !== specific) return { text: '这里暂时没有正在进行的任务。' }
+export async function followTask(tx: ControlJournal, entry: RecordEntry, task: State, now: number): Promise<InkReply> {
   const { runId, target } = task
   entry.scope = target.novelId
-  entry.dependencies = [{ novelId: target.novelId, sessionId: target.sessionId }]
+  ;(entry.dependencies ??= []).push({ novelId: target.novelId, sessionId: target.sessionId })
   // A previously delegated run already has a durable result delivery.
   // It remains the only producer even if a few other turns intervened.
   if (task.queueId && await tx.tracking(task.queueId)) return { text: '好，「' + target.title + '」有结果我就告诉你。' }
@@ -126,7 +88,7 @@ export async function checkTaskWatch(tx: ControlJournal, studio: StudioBridge, o
     const turn = { id, at: new Date(now).toISOString(), reply: { text: prompt(title, waiting),
       component: { kind: 'session' as const, novelId, sessionId } } }
     await publish(tx, { turn, version: account.version, epoch: account.epoch, phase: 'done', scope: novelId,
-      watchId: item.id, approvalKey: waiting.key, readTools: taskList, notification: 'attention', fingerprint: 'waiting:' + id })
+      trace: startTrace('notice', now), watchId: item.id, approvalKey: waiting.key, readTools: taskList, notification: 'attention', fingerprint: 'waiting:' + id }, now)
     return { keep: true, id }
   }
   const done = current && current !== 'ambiguous' && current.runId === follow.runId && current.state === 'done'
@@ -144,6 +106,6 @@ export async function checkTaskWatch(tx: ControlJournal, studio: StudioBridge, o
     kind: 'session' as const, novelId, sessionId,
   } } }
   await publish(tx, { turn, version: account.version, epoch: account.epoch, phase: 'done', scope: novelId,
-    completedRun: follow.runId, readTools: taskList, notification: 'result', fingerprint: 'complete:' + id })
+    trace: startTrace('result', now), completedRun: follow.runId, readTools: taskList, notification: 'result', fingerprint: 'complete:' + id }, now)
   return { keep: false, id }
 }

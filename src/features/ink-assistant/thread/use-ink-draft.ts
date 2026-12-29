@@ -5,7 +5,9 @@ import type { OriginalCache } from './ink-originals'
 type Photo = { name: string; image: string; reference?: string; revise: boolean }
 export type Draft = {
   value: string
+  references?:import('../../studio/agent/agentStore').ComposerReference[]
   picker?: string
+  shareOriginals?: boolean
   photo?: Photo
   files?: File[]
   editFiles?: File[]
@@ -35,13 +37,13 @@ function createScope(owner: string | null, epoch?: number, device?: string | nul
       observers.add(observe)
       return () => { observers.delete(observe) }
     },
-    change(value: string, question?: string) {
+    change(value: string, question?: string, references?:Draft['references']) {
       if (state.edit) return update({ ...state, edit: { ...state.edit, value } })
       const picker = state.writing.value.trim() ? state.writing.picker : question
-      update({ ...state, writing: { ...state.writing, value, picker } })
+      update({ ...state, writing: { ...state.writing, value, picker, references } })
     },
     async restore(load: () => Promise<Composition & { issue?: string }>) {
-      if (state.reading || state.edit || state.writing.value || state.writing.files) return
+      if (state.reading || state.edit || state.writing.value || state.writing.references?.length || state.writing.files) return
       const attempt = ++token
       update({ ...state, reading: true, restoring: true })
       try {
@@ -67,12 +69,16 @@ function createScope(owner: string | null, epoch?: number, device?: string | nul
         // Only a successful conversion can enter image editing. Keep the
         // ordinary draft, including any pending cover question, untouched.
         if (editText !== undefined) update({ ...state, reading: false, edit: { value: editText, ...attachment } })
-        else update({ reading: false, writing: { value: state.writing.value, picker: state.writing.picker, ...attachment } })
+        else update({ reading: false, writing: { value: state.writing.value, picker: state.writing.picker, references:state.writing.references, ...attachment } })
         return true
       } catch {
         if (token === attempt) update({ ...state, reading: false, issue: '这个文件打开不了，换一张图片或一段文字试试。' })
         return false
       }
+    },
+    shareOriginals(enabled: boolean) {
+      if (state.reading || state.edit || !state.writing.files?.length) return
+      update({ ...state, writing: { ...state.writing, shareOriginals: enabled } })
     },
     async upload(send: (cache: OriginalCache, current: () => boolean) => Promise<string | undefined>) {
       if (state.edit || state.reading || !state.writing.files?.length) return
@@ -90,8 +96,8 @@ function createScope(owner: string | null, epoch?: number, device?: string | nul
     dismiss() { update({ ...state, issue: undefined }) },
     remove() {
       token++
-      const { value, picker } = state.writing
-      update({ reading: false, writing: state.edit ? state.writing : { value, picker } })
+      const { value, picker, references } = state.writing
+      update({ reading: false, writing: state.edit ? state.writing : { value, picker, references } })
     },
     sent() {
       token++

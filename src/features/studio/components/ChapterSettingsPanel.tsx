@@ -88,7 +88,7 @@ export default function ChapterSettingsPanel({
           placeholder="例如：第三十七章 失控回环"
           className="rounded-lg px-3"
         />
-        <p className="document-settings-note">章节顺序可在左侧目录中拖动调整。</p>
+        <p className="document-settings-note">{window.innerWidth<768?'在「卷章」的管理菜单中调整章节顺序。':'章节顺序可在左侧目录中拖动调整。'}</p>
       </div>
       <div className="document-settings-field">
         <label htmlFor={summaryId} className="document-settings-label">章节摘要</label>

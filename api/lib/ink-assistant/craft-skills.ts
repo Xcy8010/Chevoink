@@ -31,14 +31,14 @@ export async function skillsPlan(book: Book, command: Request): Promise<Plan> {
         await tx.$queryRaw`SELECT id FROM agent_skill_installations WHERE skill_id = ${item.id} AND user_id = ${owner}
           AND scope = 'novel' AND scope_id = ${novelId} FOR UPDATE`
         const current = (await readNovelSkillShelf(tx, owner, novelId)).find(row => row.id === item.id)
-        if (!current || before !== stamp(current)) return stale
+        if (!current || before !== stamp(current)) return { text: stale, error: 'conflict' }
         const result = await updateNovelSkill(owner, novelId, item.id, { enabled: command.enable }, tx)
         const saved = result.items.find(row => row.id === item.id)
         if (!saved || saved.enabled !== command.enable || saved.activeVersion !== item.version) {
           // Never commit a partially applied switch or manufacture a receipt.
           throw new DataAccessError(409, 'SKILL_VERSION_CHANGED', stale)
         }
-        return title + '已' + verb + label + '。'
+        return { text: title + '已' + verb + label + '。', committed: true }
       },
     },
   }

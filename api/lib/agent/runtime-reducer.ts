@@ -1,4 +1,5 @@
 import { declineBatch, recordWritePart } from './write-batch-progress.js'
+import { localStyleSelection, styleFollowup } from './style-selection.js'
 import { coverSelectionTurn } from './runtime-cover-contract.js'
 import { originalPrompt } from './original-request.js'
 import { requestsCoverWork } from './cover-generation-authority.js'
@@ -208,17 +209,24 @@ export async function reduceExecutionReceipt(token: RunLeaseToken, input: {
         followup.push({ role: 'assistant', content: parsedResult.data.toolResult.output,
           localCompletion: { kind: 'attachment_import', operationId: operation.id } })
       }
-      if (!failed && !lease.parent && operation.action === 'cover_generate' && assistant?.role === 'assistant'
+      if (!failed && !lease.parent && operation.action === 'ask_user' && localStyleSelection(assistant)) {
+        const selection = styleFollowup(operation.action, operation.id, receipt.result, localStyleSelection(assistant))
+        if (selection) followup.push(selection)
+      }
+      if (!failed && !lease.parent && ['style_create', 'cover_generate'].includes(operation.action) && assistant?.role === 'assistant'
         && current.configuration.tools.some(tool => tool.function.name === 'ask_user')
         && current.configuration.toolAuthority.some(grant => grant.name === 'ask_user' && grant.permission !== 'deny')) {
-        const selection = coverSelectionTurn(operation.id, operation.inputSnapshot, receipt.result, callId)
+        const selection = operation.action === 'cover_generate'
+          ? coverSelectionTurn(operation.id, operation.inputSnapshot, receipt.result, callId)
+          : current.configuration.tools.some(tool => tool.function.name === 'style_apply')
+            && styleFollowup(operation.action, operation.id, receipt.result)
         if (selection) {
-          // No sibling proposed before the images existed can carry the author's choice.
+          // Sibling proposals predate the author's choice. Never execute them as if approved.
           const answered = new Set(frame.state.messages.slice(assistantIndex + 1)
             .flatMap(item => item.role === 'tool' ? [item.toolCallId] : []))
           for (const sibling of assistant.toolCalls ?? []) {
             if (sibling.id !== callId && !answered.has(sibling.id)) followup.push({ role: 'tool', toolCallId: sibling.id,
-              content: '选图前拟定的调用未执行，请根据作者的回答继续。' })
+              content: operation.action === 'style_create' ? '选择文笔前拟定的调用未执行，请根据作者的回答继续。' : '选图前拟定的调用未执行，请根据作者的回答继续。' })
           }
           followup.push(selection)
         }

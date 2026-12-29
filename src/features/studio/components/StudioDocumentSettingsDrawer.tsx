@@ -70,6 +70,7 @@ export default function StudioDocumentSettingsDrawer({
 
   return (
     <div
+      data-ink-doc={title}
       className={cn('studio-tool-overlay studio-workspace fixed inset-0 bg-black/30', overlayClassName ?? 'z-[110]')}
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onClose()

@@ -1,6 +1,6 @@
+import { readAdminSession } from './admin-read'
 import { useQuery } from '@tanstack/react-query'
 
-import { ApiClientError } from '@/app/api-client'
 import type { AdminNovelRow } from '../../../shared/contracts/index.js'
 import { getAdminMe } from './api'
 
@@ -13,12 +13,12 @@ import { getAdminMe } from './api'
 export function useAdminSession() {
   const query = useQuery({
     queryKey: ['admin', 'me'],
-    queryFn: getAdminMe,
+    queryFn: ctx => readAdminSession(ctx, getAdminMe),
     retry: false,
-    staleTime: 5 * 60 * 1000,
+    staleTime: q => q.state.data ? 5 * 60 * 1000 : 0,
   })
 
-  const denied = query.error instanceof ApiClientError && (query.error.status === 401 || query.error.status === 403)
+  const denied = query.data === null
 
   return { admin: query.data ?? null, isLoading: query.isLoading, denied }
 }

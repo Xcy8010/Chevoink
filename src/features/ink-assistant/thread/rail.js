@@ -2,14 +2,15 @@
 export function rail(sheet,drawer,log,{read,store,open,place,reduced}){
  const handle=drawer.querySelector('[role=separator]'),thread=sheet.querySelector('.thread')
  const key='drawerWidth'
- let preferred=read(key,0),moving=null,raf=0,scrollFrame=0,side=null,main=null
+ const tools=thread.querySelector('.tools')
+ let toolbar=null,preferred=read(key,0),moving=null,raf=0,scrollFrame=0,side=null,main=null
  const split=()=>sheet.classList.contains('wide')&&innerWidth>900
  const limits=()=>[260,Math.max(260,sheet.clientWidth-420)]
  const bound=w=>Math.round(Math.min(limits()[1],Math.max(limits()[0],w)))
  const distance=()=>Math.max(0,log.scrollHeight-log.clientHeight-log.scrollTop)
  function anchor(d){log.scrollTop=log.scrollHeight-log.clientHeight-d}
  function layout(){
-   const v=bound(preferred||Math.min(sheet.clientWidth*.385,560))
+   const v=bound(preferred||Math.min(sheet.clientWidth*.41,560))
    const [a,b]=limits()
    handle.setAttribute('aria-valuemin',a)
    handle.setAttribute('aria-valuemax',b)
@@ -29,8 +30,8 @@ export function rail(sheet,drawer,log,{read,store,open,place,reduced}){
    moving=null;sheet.classList.remove('sizing')
  }
  function cancel(){
-   commit();side?.cancel();main?.cancel();cancelAnimationFrame(scrollFrame)
-   side=main=null
+   commit();side?.cancel();main?.cancel();toolbar?.cancel();cancelAnimationFrame(scrollFrame)
+   side=main=toolbar=null
    drawer.inert=false;drawer.hidden=!open()
  }
  handle.onpointerdown=e=>{
@@ -60,6 +61,7 @@ export function rail(sheet,drawer,log,{read,store,open,place,reduced}){
  function animate(on,apply){
    const start=drawer.hidden?null:drawer.getBoundingClientRect().x
    const margin=getComputedStyle(thread).marginRight
+   const toolsRight=tools&&getComputedStyle(tools).right
    const d=distance()
    cancel()
    apply()
@@ -68,10 +70,14 @@ export function rail(sheet,drawer,log,{read,store,open,place,reduced}){
    drawer.inert=!on
    const target=drawer.getBoundingClientRect(),end=target.width,under=split()
    const from=start===null?end:start-target.x
-   const duration=on?236:202,easing='cubic-bezier(.22,.75,.2,1)'
+   const phone=sheet.hasAttribute('data-ink-phone')
+   const duration=phone?(on?236:202):220,easing=phone?'cubic-bezier(.22,.75,.2,1)':'cubic-bezier(.22,.5,.48,1)'
    const settings={duration,easing,fill:'both'}
-   side=drawer.animate([{transform:'translateX('+from+'px)',opacity:on&&start===null?.6:1},{transform:'translateX('+(on?0:end)+'px)',opacity:on?1:.68}],settings)
-   if(under)main=thread.animate([{marginRight:margin},{marginRight:getComputedStyle(thread).marginRight}],settings)
+   side=drawer.animate([{transform:'translateX('+from+'px)',opacity:phone&&on&&start===null?.6:1},{transform:'translateX('+(on?0:end)+'px)',opacity:on||!phone?1:.68}],settings)
+   if(under){
+     main=thread.animate([{marginRight:margin},{marginRight:getComputedStyle(thread).marginRight}],settings)
+     if(tools)toolbar=tools.animate([{right:toolsRight},{right:getComputedStyle(tools).right}],settings)
+   }
    const transition=side
    function stick(){if(transition===side){anchor(d);scrollFrame=requestAnimationFrame(stick)}}
    if(under)stick()

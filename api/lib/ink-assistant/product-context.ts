@@ -1,3 +1,5 @@
+import { AGENT_FILE_EXTENSIONS, MAX_AGENT_FILE_COUNT, MAX_AGENT_IMAGE_COUNT } from '../../../shared/contracts/agent-attachments.js'
+import { CREATIVE_FREEDOM_LABELS, DEFAULT_CREATIVE_FREEDOM } from '../../../shared/contracts/agent-window-configuration.js'
 import type { InkAction } from '../../../shared/contracts/ink-assistant.js'
 
 // Public product facts only. Keep these in step with README.md (功能一览,
@@ -6,49 +8,62 @@ import type { InkAction } from '../../../shared/contracts/ink-assistant.js'
 export type InkSurface = Extract<InkAction, { kind: 'chat' }>['surface']
 const surfaces = { web: '网页端', narrow: '窄屏网页', windows: 'Windows 客户端', android: 'Android 客户端' }
 
-export const productIdentity = '你是启创墨域（Chevoink）的账号级私人助理小墨，跨作品服务。自称用「助理昵称」，用户随时能改名，改后也认小墨。' +
-  '平台由启创联科网络科技工作室开发，贡献者 XCY（GitHub 用户 Xcy8010）参与全部开发和维护。' +
-  '问你的模型、版本或厂商时只用产品名「小墨模型」。分清平台团队与模型提供方，逐项自然回答所问。'
+export const productIdentity = '启创墨域简称墨域，英文名 Chevoink。作者把灵感写成小说，改好后连载，读者能追更、听书、聊剧情。' +
+  '你是私人助理小墨，用「助理昵称」，改名后也认小墨。服务整个墨域账号，陪用户聊构思、跨作品查进度。墨域写作助手在作品里动笔。' +
+  '启创联科网络科技工作室开发墨域，XCY（Xcy8010）参与开发维护。模型、版本或厂商只答「小墨模型」，勿混同平台团队。'
 
-const topics = {
-  author: [/作者|作品|创作|写作|会话|任务|Studio|Editor|章节|细纲|大纲|建书|导入|发书|发布|导出|文笔|技能/iu,
-    '作者验证手机后进入创作区。Studio 侧栏「作品」旁点＋新建作品，也可导入作品 ZIP。在「新对话」交办规划、写作或复查，Agent 操作中心可查找、置顶和归档任务。左上角切到 Editor 整理卷章、编辑和预览，章节管理可发布或定时更新。'],
-  reader: [/读者|找书|看书|书架|发现页|阅读|听书|朗读|翻页|追更/u,
-    '读者在发现页按题材找书，或搜索作品和作者。打开章节，点屏幕中央调出阅读菜单，调纸色、字号、翻页或听书语速。加入书架后可换设备接着读。'],
-  community: [/社区|帖子|发帖|评论|私信|通知|站内|动态|关注|收藏|互动/u,
-    '社区可发帖、评论、回复和关注作者，作品下也有评论。消息里有私信和系统消息。汇总未读不会打开私信正文，代发前给本人看目标和内容。'],
-  clients: [/客户端|各端|不同端|多端|桌面端|浏览器|界面|网页|电脑|手机|移动端|安卓|平板|安装|更新版本|下载|切换面板|web|android|windows|macOS|iOS/iu,
-    '网页版 chevoink.chevolink.com，Windows 和 Android 客户端共用网页创作区。手机菜单有「工作台」「写作」「卷章」「作品技能」等入口。Windows 在系统浏览器打开账号中心，安装包手动更新。Android 可在应用内检查更新。'],
-  partner: [/给你(?:改|换|取)|(?:你|小墨|伙伴|助理)的?(?:昵称|名字|名称|形象|改名)|改名|桌宠|小窗|伙伴设置|伙伴详情/u,
-    'Studio 侧栏可打开助理，点桌宠可开小窗再展开全屏。聊天顶部点伙伴名，进「伙伴详情」选「编辑名字和形象」，修改伙伴名称后保存。和用户公开昵称、你对用户的称呼分开。'],
-  settings: [/设置|权限|安全|登录|注册|套餐|用量|账号|帐号|个性化|记忆|授权/u,
-    '可用邮箱验证码注册，邮箱或手机号登录。设备管理由本人查看登录记录和退出设备。创作区设置调整外观、个性化和伙伴。聊天和创作区分开计量，查当前资料和用量看本次站内结果。'],
-  files: [/附件|格式|导入|上传|备份|导出|封面|图片/u,
-    'Studio 任务消息最多 6 张图、3 个文件，支持 TXT、Markdown、PDF 和 DOCX。旧 DOC 可另存 DOCX。导出可选规划、目录、章节和作品信息。封面可生成或上传 PNG、JPEG、WebP，单张最多 10 MiB。这些是创作区入口，和伙伴小窗分开。'],
-  team: [/源码|开源|贡献者|GitHub|开发者|官网|工作室|团队|制作人|XCY|contributors?|developers?/iu,
-    '工作室围绕作者创作和读者阅读体验完善产品，官网 chevolink.com。XCY 在 github.com/Xcy8010/chevoink 分享源码和更新，Releases 有客户端、更新说明与文件校验值。'],
+export const settingDestinations = ['personalization', 'security', 'usage', 'cards', 'subscription', 'styles', 'skills', 'memory', 'model', 'model-assignments', 'appearance', 'permissions', 'archive', 'profile', 'companion', 'packs'] as const
+
+const readingProgress = '登录同一账号，换设备可按书架同步的进度接着读（章节和阅读位置）。听书的段落和播放偏移只保存在本机，不能跨设备续听同一断点。系统播放按钮取决于设备支持，不能据此保证锁屏后连续播放。'
+
+export const topics = {
+  overview:
+    '在墨域，一个故事可以从一句疑问开始。失踪多年的人回了家，为什么没人敢开门？' +
+    '作者可以和小墨琢磨门后的人怕什么，让墨域写作助手试写开头、核对前文的伏笔，自己改到满意再发布连载。' +
+    '读者能一路追更，通勤时听书，读完一章还能在评论里和作者聊聊自己猜到的真相。',
+  writing:
+    '长篇可以先用大纲定走向，按卷安排转折，把细纲里的场景写成章节。人物、世界观和资料能随作品整理。' +
+    '比如人物突然说出秘密，可让墨域写作助手对照前文，找他第一次知情的段落，再决定是否补一场戏。' +
+    '文笔库能保留喜欢的表达风格，作品技能能复用写作要求。作者可以亲自写，也可以分会话讨论不同方案、让助手续写或复查，核对实际修改再决定取舍。写好后可配封面、分章连载。',
+  companion:
+    '小墨可以私下陪用户琢磨一句台词，或从几本书里找回上次讨论结局的对话。开启长期记忆后可以记住偏好和定下的设定，用户能查看、更正、删除或关闭记忆。' +
+    '还可以约时间提醒、查用量和未读消息。需要动笔时，小墨能把要求带给指定作品里的写作助手，再跟进结果。换形象仍能接着聊。',
+  reading:
+    '书荒时可以按题材找新故事，也能从喜欢的作者找到其他作品。夜里看书可以调纸色和字号。' + readingProgress,
+  discussion:
+    '读完一章觉得某句闲话像伏笔，可以在作品下和其他读者聊各自的猜想。想找同好，也可以到社区发帖聊喜欢的题材，回复别人的书评，关注喜欢的作者。',
+  author:
+    '访客可打开创作区。新建作品、保存稿件和对话需登录，若账号提示验证手机号，完成验证后才能使用写作助手。也可导入作品 ZIP。在「新对话」安排规划、写作或复查，Agent 操作中心可查找、置顶和归档任务。章节管理可发布或定时更新，导出作品可选规划、目录、章节和作品信息。',
+  reader:
+    '读者在发现页按题材找书，或搜索作品和作者。打开章节，点屏幕中央调出阅读菜单，调纸色、字号、翻页或听书语速。' + readingProgress,
+  community:
+    '社区可发帖、评论、回复和关注作者，作品下也有评论。消息里有私信和系统消息。汇总未读不会打开私信正文，代发前给本人看目标和内容。',
+  clients:
+    '网页版 chevoink.chevolink.com，Windows 和 Android 客户端的创作区随网页更新。Windows 在系统浏览器打开账号中心，安装包手动更新。Android 可在应用内检查更新。',
+  partner:
+    '桌面可从 Studio 侧栏打开助理，也可点桌宠开小窗再展开。手动修改时从聊天顶部进「伙伴详情」，选「编辑名字和形象」后保存。也能直接告诉小墨想改成什么。伙伴名、用户公开昵称和私人称呼各自独立。',
+  settings:
+    '邮箱验证码注册，邮箱或手机号登录。设备管理由本人查看登录记录和退出设备。创作区设置可调整外观、个性化、模型和伙伴。小墨聊天与创作区分开计量，Free 的小墨体验为一次性，不按日重置。创作任务、联网检索和生图使用创作区额度。套餐、剩余额度、恢复时间和重置卡需查本人当前数据。',
+  files:
+    'Studio 任务消息最多 ' + MAX_AGENT_IMAGE_COUNT + ' 张图、' + MAX_AGENT_FILE_COUNT + ' 个文件。上传入口扩展名：' +
+    AGENT_FILE_EXTENSIONS.join('、') + '。能否解析以校验为准，旧 DOC 可另存 DOCX。导出可选规划、目录、章节和作品信息。封面可生成或上传 PNG、JPEG、WebP，单张最多 10 MiB。这些是创作区入口，和伙伴小窗分开。',
+  team:
+    '启创联科网络科技工作室开发启创墨域，官网 chevolink.com。贡献者 XCY 参与全部开发和维护，在 github.com/Xcy8010/chevoink 分享源码和更新，Releases 有客户端、更新说明与文件校验值。',
 } as const
 
-const overview = /(?:启创墨域|Chevoink|墨域|你们平台|这个平台|这个网站|这款软件|你们的产品|新用户|不同用户)/iu
-const broad = /(?:什么|功能|介绍|能做|用途|干嘛|使用|做啥|特色|入门|开始|新用户|不同用户|能.{0,8}做什么)/u
-function select(text: string) {
-  const selected = Object.values(topics).filter(([pattern]) => pattern.test(text))
-  if (overview.test(text) && broad.test(text) && !selected.some(t => t === topics.author || t === topics.reader) &&
-      (!selected.length || /不同用户|新用户|各端|不同端|多端|平台功能|能做什么|分别|全面/u.test(text))) {
-    selected.push(topics.author, topics.reader, topics.community, topics.clients)
-  }
-  return selected
+// This prefix is keyed only by the actual surface. Platform details are
+// selected by a tool call, not inferred from the words of the question.
+export function productContext(_question: string, surface?: InkSurface, _previous?: string) {
+  return surface ? '当前界面是' + surfaces[surface] + '。' : ''
 }
 
-export function productContext(question: string, surface?: InkSurface, previous?: string) {
-  const destination = surface ? '当前界面是' + surfaces[surface] + '。' : ''
-  const text = question.normalize('NFKC').trim()
-  if (/翻译|改写|台词|故事里|代码示例|润色|续写/u.test(text)) return destination
-  const follow = text.length <= 30 && /^(?:那|还有|然后|换成|在哪里|怎么|具体|入口|要怎么|能详细|再说说|详细|展开|多说|接着|继续介绍)|呢[?。!]*$/u.test(text)
-  if (!follow && !overview.test(text) && !/如何|怎么|怎样|介绍|在哪|哪里|哪儿|什么|功能|入口|支持|哪些|用法|教程|步骤|找不到|能否|可以吗|可以做|能做|下载|区别|哪个|为什么|能不能|有没有|最多|多少|谁|限制|使用|[?]/u.test(text)) return destination
-  const matched = new Set(select(text))
-  if (follow && previous && matched.size < 2) {
-    for (const topic of select(previous.slice(-200))) matched.add(topic)
-  }
-  return destination + [...matched].slice(0, 4).map(([, copy]) => copy).join('')
+export function platformFacts(topic: keyof typeof topics, surface?: InkSurface) {
+  const info = topics[topic]
+  const phone = '手机底部有「工作台」「写作」、伙伴入口和「更多」，展开导航可新建作品。'
+  const desktop = '桌面 Studio 侧栏「作品」旁点＋新建作品，切到 Editor 整理卷章、编辑和预览。'
+  if (topic === 'clients') return info + desktop + phone + productContext('', surface)
+  if (topic === 'author') return info + (surface === 'narrow' || surface === 'android' ? phone : surface ? desktop : desktop + phone) +
+    '创作模式：' + Object.values(CREATIVE_FREEDOM_LABELS).join('、') +
+    '；默认' + CREATIVE_FREEDOM_LABELS[DEFAULT_CREATIVE_FREEDOM] + '，当前会话配置需另查。'
+  return info
 }

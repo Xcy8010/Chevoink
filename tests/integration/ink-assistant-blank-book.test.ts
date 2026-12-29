@@ -1,3 +1,5 @@
+import { directReview } from '../unit/ink-assistant-direct.fixture.js'
+import { discover, nativeCall, queueTools } from '../unit/ink-assistant-native.fixture.js'
 import { describe, expect, it, vi } from 'vitest'
 import { createNovelData } from '../../api/lib/data-access.js'
 import { createInkService } from '../../api/lib/ink-assistant/service.js'
@@ -8,6 +10,9 @@ import { command, fixture } from '../unit/ink-assistant.fixture.js'
 import { available, manuscript, withWriter } from '../support/ink-assistant-writing.js'
 import { temporaryJournal } from '../support/ink-assistant-journal.js'
 
+const create = (f: ReturnType<typeof fixture>) =>
+  queueTools(f, [[discover('novel_blank_create')], [nativeCall('novel_blank_create', { title: '春汛' })]], '请查看作品。')
+
 describe.runIf(available)('只建书时复用 Studio 空白作品', () => {
   it('uses identical metadata, counters and first volume, emits once after commit and leaves the conversation empty', () => withWriter(async owner => {
     const manual = await createNovelData(owner, { title: '手动灯塔', summary: BOOTSTRAP_NOVEL_SUMMARY,
@@ -16,11 +21,15 @@ describe.runIf(available)('只建书时复用 Studio 空白作品', () => {
       const signal = vi.fn()
       const f = fixture()
       const store = postgresInkStore(db, undefined, signal)
-      const service = createInkService({ ...f, store, studio: studioBridge(db), now: () => f.state.now })
+      const service = createInkService({ ...f, store, studio: { ...studioBridge(db), plan: f.studio.plan, check: f.studio.check }, now: () => f.state.now })
       await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
       const request = command({ kind: 'chat', text: '小墨，帮我新建一本小说《春汛》' })
+      directReview(f, { name: 'novel_blank_create', args: { title: '春汛' } })
+      create(f)
       const [a, b] = await Promise.all([service.execute(owner, request), service.execute(owner, request)])
-      expect(a).toEqual(b)
+      expect(await service.execute(owner, request)).toEqual(a)
+      if (b.component?.kind === 'recheck') expect(await service.status(owner, request.id)).toEqual(a)
+      else expect(b).toEqual(a)
       const target = a.links?.[0]
       expect(target).toMatchObject({ kind: 'book', title: '春汛', label: '打开《春汛》' })
       if (target?.kind !== 'book') throw Error(a.text)
@@ -37,11 +46,13 @@ describe.runIf(available)('只建书时复用 Studio 空白作品', () => {
       expect(await db.agentSession.count({ where: { userId: owner } })).toBe(0)
       expect(await db.agentQueuedRequest.count({ where: { userId: owner } })).toBe(0)
       expect(await db.agentRun.count({ where: { userId: owner } })).toBe(0)
+      directReview(f, { name: 'novel_blank_create', args: { title: '春汛' } })
+      create(f)
       const duplicate = await service.execute(owner, command({ kind: 'chat', text: '新建一本叫春汛的小说' }))
       expect(duplicate.text).toContain('已有')
       expect(signal).toHaveBeenCalledTimes(1)
       expect(await db.user.findUniqueOrThrow({ where: { id: owner }, select: { novelCount: true } })).toEqual({ novelCount: 2 })
-      expect(f.post).not.toHaveBeenCalled()
+      expect(f.post).toHaveBeenCalledTimes(6)
       await expect(store.locked(owner, async tx => {
         tx.studioChanged?.({ novelId: target.novelId, library: true })
         throw Error('abort')
@@ -60,18 +71,24 @@ describe.runIf(available)('只建书时复用 Studio 空白作品', () => {
       const studio = studioBridge(db)
       const service = createInkService({ ...f, store, studio: { ...studio, plan: f.studio.plan, check: f.studio.check }, now: () => f.state.now })
       await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+      directReview(f, { name: 'novel_blank_create', args: { title: '春汛' } })
+      create(f)
       const created = await service.execute(owner, command({ kind: 'chat', text: '新建一本小说《春汛》', novelId, sessionId }))
       const book = created.links?.[0]
       if (book?.kind !== 'book') throw Error(created.text)
       expect(await db.agentSession.count({ where: { userId: owner, novelId: book.novelId } })).toBe(0)
       const write = command({ kind: 'chat', novelId, sessionId, text })
-      const result = await service.execute(owner, write)
-      const item = await store.locked(owner, tx => tx.entry(write.id))
+      queueTools(f, [[discover('studio_delegate')], [nativeCall('studio_delegate', { book: '春汛', fresh: true })]], '请确认。')
+      expect((await service.execute(owner, write)).component?.kind).toBe('action')
+      expect(await db.agentQueuedRequest.count({ where: { userId: owner } })).toBe(0)
+      const accept = command({ kind: 'actionConfirm', offerId: write.id })
+      const result = await service.execute(owner, accept)
+      const item = await store.locked(owner, tx => tx.entry(accept.id))
       expect(item?.delivery?.target.novelId, result.text).toBe(book.novelId)
       expect(item?.delivery?.target.sessionId).not.toBe(sessionId)
       expect(await db.agentQueuedRequest.count({ where: { userId: owner, sessionId } })).toBe(0)
       expect(await db.agentSession.count({ where: { userId: owner, novelId: book.novelId } })).toBe(1)
-      expect(f.post).not.toHaveBeenCalled()
+      expect(f.post).toHaveBeenCalledTimes(6)
     })
   }), 30_000)
 })

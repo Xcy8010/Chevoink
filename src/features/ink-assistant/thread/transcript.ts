@@ -1,22 +1,27 @@
+import { clock, groupLabel, lastTime, lastUser, receiptFor, startsGroup, timeOf } from './timeline'
+import {labeledMessage} from '../../studio/context-display'
 import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
 import { inkMessage } from '@/features/studio/agent/ink-message'
 import type { InkAction, InkReply, InkSource, InkTurn } from '../../../../shared/contracts/ink-assistant'
-import { messageOptions, optionRow, type ProfileChoice } from './message-options'
+import { cancelChoice, messageOptions, optionRow, type ProfileChoice } from './message-options'
 import { historyWindow, type Ephemeral } from './history-window'
 import { inkNavigation } from './ink-navigation'
 import { avatarPreview } from './avatar-preview'
 import type { messageActions } from './chat-actions.js'
 
+type Actions = Pick<ReturnType<typeof messageActions>, 'record' | 'forget' | 'paint' | 'replyTarget'>
 type Events = {
+  activity?: boolean
   retryOne?(id: string): Promise<void>
   act(value: InkAction): void
   navigate(to: string, sessionId?: string): void
   photo(img: HTMLImageElement, button: HTMLElement): void
+  preview?(id: string): string | undefined
   watch?(node: HTMLElement): () => void
   end(): void
 }
-type Record = { node: HTMLElement; signature: string; dispose?(): void }
+type Record = { node: HTMLElement; signature: string; dispose?(): void; picture?: { source: string; dispose(): void } }
 type Painted = { turn: InkTurn; reactions: InkTurn['reactions']; reaction: InkReply['reaction'] }
 
 function deliveryState({ id, reply, pending, message }: InkTurn) {
@@ -40,27 +45,21 @@ function retryButton(id: string, retry: NonNullable<Events['retryOne']>) {
   return button
 }
 
-const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-const day = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' })
-function stamp(date: Date) {
-  const today = new Date()
-  return (date.toDateString() === today.toDateString() ? '今天 ' : day.format(date) + ' ') + clock.format(date)
-}
-
-function imageButton(path: string, node: HTMLElement, events: Events, disposers: Array<() => void>) {
+function imageButton(path: string, node: HTMLElement, events: Events, disposers: Array<() => void>, placeholder?: HTMLImageElement) {
   if (!/^\/api\/(?:ink-assistant\/(?:pictures|covers|uploads)|cover-assets|image-assets)\/[\w-]+$/u.test(path)) return
   const show = document.createElement('button')
   show.type = 'button'
   show.className = 'picture'
   show.ariaLabel = '查看大图'
   const img = document.createElement('img')
+  if (placeholder) { show.disabled = true; show.append(placeholder) }
   img.alt = '插图'
   img.onload = events.end
   const controller = new AbortController()
   let url = ''
   const load = async () => {
     show.disabled = true
-    show.textContent = '正在加载图片…'
+    if (!show.firstElementChild) show.textContent = '正在加载图片…'
     try {
       const response = await fetch(buildApiUrl(path), {
         signal: controller.signal, headers: buildAuthHeader(), credentials: 'include', redirect: 'error',
@@ -71,10 +70,13 @@ function imageButton(path: string, node: HTMLElement, events: Events, disposers:
       if (!/^image\/(?:jpeg|webp|png)$/i.test(blob.type.split(';', 1)[0].trim())) throw Error()
       url = URL.createObjectURL(blob)
       img.src = url
+      if (placeholder && img.decode) await img.decode()
+      if (controller.signal.aborted) return
       show.replaceChildren(img)
       show.onclick = () => events.photo(img, show)
     } catch {
       if (controller.signal.aborted) return
+      if (url) { URL.revokeObjectURL(url); url = '' }
       show.textContent = '图片没加载出来，点此重试'
       show.onclick = load
     } finally {
@@ -91,6 +93,35 @@ function imageButton(path: string, node: HTMLElement, events: Events, disposers:
     observer.disconnect()
     if (url) URL.revokeObjectURL(url)
   })
+  return show
+}
+
+// Keep raw draft bytes in the session outbox. Never interpret a server
+// image URL as a local preview. Upgrade the image inside the same bubble.
+function userPicture(row: Record, id: string, path: string | undefined, provisional: boolean, events: Events) {
+  const preview = !path && provisional ? events.preview?.(id) : undefined
+  const source = path || (preview?.startsWith('data:image/webp;base64,') ? 'preview' : undefined)
+  if (row.picture?.source === source || provisional && !path && row.picture?.source === 'preview') return
+  const placeholder = row.picture?.source === 'preview' ? row.node.querySelector<HTMLImageElement>('.picture img') : undefined
+  row.picture?.dispose()
+  row.picture = undefined
+  if (!source) return
+  const cleanup: Array<() => void> = []
+  let show: HTMLElement | undefined
+  if (path) show = imageButton(path, row.node, events, cleanup, placeholder ?? undefined)
+  else if (preview) {
+    show = document.createElement('span')
+    show.className = 'picture'
+    const img = document.createElement('img')
+    img.alt = '已选图片'
+    img.onload = events.end
+    img.src = preview
+    show.append(img)
+  }
+  if (!show) return
+  const element = show
+  row.node.prepend(element)
+  row.picture = { source, dispose() { element.remove(); for (const dispose of cleanup) dispose() } }
 }
 
 function result(node: HTMLElement, { component: item, links }: InkReply, events: Events, disposers: Array<() => void>) {
@@ -98,6 +129,13 @@ function result(node: HTMLElement, { component: item, links }: InkReply, events:
   const link = inkNavigation(node, links, events.navigate)
   if (!item) return
   switch (item.kind) {
+    case 'action': {
+      const detail = document.createElement('div')
+      detail.className = 'ink-verbatim'
+      detail.textContent = item.detail
+      node.append(detail)
+      break
+    }
     case 'picture':
       imageButton(item.url, node, events, disposers)
       break
@@ -111,7 +149,7 @@ function result(node: HTMLElement, { component: item, links }: InkReply, events:
     case 'studio-limit':
       if (item.resetsAt) {
         const time = document.createElement('div')
-        time.textContent = '下次恢复时间为' + stamp(new Date(item.resetsAt)) + '。'
+        time.textContent = '下次恢复时间为' + groupLabel(new Date(item.resetsAt), false, new Date()) + '。'
         node.append(time)
       }
       if (!item.next.includes('confirm-card') && item.next.includes('usage')) link({ kind: 'settings', page: 'usage', label: '用量设置' })
@@ -151,8 +189,9 @@ function result(node: HTMLElement, { component: item, links }: InkReply, events:
 
 // Reconcile individual bubbles, not the transcript. This keeps selections,
 // touch targets, reaction popovers and image downloads intact during updates.
-export function transcript(paper: HTMLElement, actions: ReturnType<typeof messageActions>, events: Events) {
-  const pages = historyWindow(paper, actions.replyTarget, node => renderPage(node, actions, events))
+export function transcript(paper: HTMLElement, actions: Actions, events: Events) {
+  const timeline: { phone: boolean; receipt?: ReturnType<typeof receiptFor> } = { phone: false }
+  const pages = historyWindow(paper, actions.replyTarget, node => renderPage(node, actions, events, timeline))
   // One live status at the tail, independent of which (possibly virtualized)
   // turn is unfinished. New messages insert before it without restarting it.
   const dots = document.createElement('div')
@@ -163,6 +202,9 @@ export function transcript(paper: HTMLElement, actions: ReturnType<typeof messag
   return {
     ...pages,
     render(turns: InkTurn[], ephemeral?: Ephemeral, profile?: ProfileChoice, composing?: string, paged = false, considering = false) {
+      timeline.phone = !!paper.closest('[data-ink-phone]')
+      const latest = profile?.latestUserTurnId === undefined ? lastUser(turns) : profile.latestUserTurnId
+      timeline.receipt = events.activity ? undefined : receiptFor(turns, latest, timeline.phone, profile?.deliveredAt)
       pages.render(turns, ephemeral, profile, paged)
       if (considering || turns.some(turn => turn.pending && turn.id !== composing)) {
         if (paper.lastElementChild !== dots) paper.append(dots)
@@ -172,9 +214,11 @@ export function transcript(paper: HTMLElement, actions: ReturnType<typeof messag
   }
 }
 
-function renderPage(paper: HTMLElement, actions: ReturnType<typeof messageActions>, events: Events) {
+function renderPage(paper: HTMLElement, actions: Actions, events: Events,
+  timeline: { phone: boolean; receipt?: ReturnType<typeof receiptFor> }) {
   const rows = new Map<string, Record>()
   function remove(key: string, row: Record) {
+    row.picture?.dispose()
     row.dispose?.()
     row.node.remove()
     rows.delete(key)
@@ -184,17 +228,19 @@ function renderPage(paper: HTMLElement, actions: ReturnType<typeof messageAction
   function render(turns: InkTurn[], ephemeral?: Ephemeral, profile?: ProfileChoice, paged = false,
     prior?: InkTurn, latest = false) {
     let last = !prior || deliveryState(prior) ? '' : (prior.reply.text ||
-      prior.reply.component?.kind === 'picture' || prior.reply.component?.kind === 'profileAvatar' || prior.acknowledgement) ? 'ink' : 'user'
+      prior.reply.component?.kind === 'action' || prior.reply.component?.kind === 'picture' || prior.reply.component?.kind === 'profileAvatar' || prior.acknowledgement) ? 'ink' : 'user'
     const provisional = (id: string) => typeof ephemeral === 'string' ? ephemeral === id : ephemeral?.has(id)
-    const state = JSON.stringify([turns.map(turn => provisional(turn.id)), profile, paged, prior?.at, last, latest])
+    const now = new Date()
+    const { receipt, phone } = timeline
+    const state = JSON.stringify([phone, receipt, now.toDateString(), now.getTimezoneOffset(), turns.map(turn => provisional(turn.id)), profile, paged, lastTime(prior), last, latest])
     // Polling, activity updates and saves normally leave every bubble intact.
     // Avoid parsing, serialising and visiting the entire DOM for one badge.
     if (controls === state && painted.length === turns.length && turns.every((turn, i) => {
       const old = painted[i].turn
-      return old === turn || old.id === turn.id && old.at === turn.at && old.message === turn.message &&
+      return old === turn || old.id === turn.id && old.at === turn.at && old.resentAt === turn.resentAt && old.ackAt === turn.ackAt && old.replyAt === turn.replyAt && old.message === turn.message &&
         old.acknowledgement === turn.acknowledgement && old.reply === turn.reply && old.image === turn.image &&
         old.pending === turn.pending && old.resultOf === turn.resultOf && old.replyTo === turn.replyTo &&
-        old.attachmentNames === turn.attachmentNames
+        old.attachmentNames === turn.attachmentNames && old.contextLabels === turn.contextLabels
     })) {
       turns.forEach((turn, i) => {
         const old = painted[i]
@@ -214,7 +260,7 @@ function renderPage(paper: HTMLElement, actions: ReturnType<typeof messageAction
     controls = state
     painted = turns.map(turn => ({ turn, reactions: turn.reactions, reaction: turn.reply.reaction }))
     const present = new Set<string>()
-    let previous = prior ? Date.parse(prior.at) : 0
+    let previous = prior ? new Date(lastTime(prior)!) : undefined
     let cursor = paper.firstElementChild
     const batch = document.createDocumentFragment()
     function flush() {
@@ -246,33 +292,41 @@ function renderPage(paper: HTMLElement, actions: ReturnType<typeof messageAction
     for (const turn of turns) {
       const { id, reply, replyTo } = turn
       const status = deliveryState(turn)
-      const at = new Date(turn.at)
+
       const message = (side: InkSource['side'], body?: string) => {
         const final = side === 'ink'
-        if (!body && !(final && (reply.component?.kind === 'picture' || reply.component?.kind === 'profileAvatar' || reply.links?.length))) return
-        if (previous ? at.getTime() - previous > 300_000 : paged) {
-          const time = place(id + ':time', turn.at, () => {
+        const media = side === 'user' && (turn.image || turn.attachmentNames?.length || provisional(id) && events.preview?.(id))
+        if (!body && !media && !(final && (reply.component?.kind === 'action' || reply.component?.kind === 'picture' || reply.component?.kind === 'profileAvatar' || reply.links?.length))) return
+        const instant = timeOf(turn, side)
+        const at = new Date(instant)
+        if (!provisional(id) && startsGroup(previous, at)) {
+          const label = groupLabel(at, phone, now)
+          const signature = instant + label
+          const time = place(id + ':' + side + ':time', signature, () => {
             const node = document.createElement('time')
             node.className = 'time'
-            node.dateTime = turn.at
-            node.textContent = !previous ? (at.getMonth() + 1) + '月' + at.getDate() + '日 ' + clock.format(at) : stamp(at)
-            return { node, signature: turn.at }
+            node.dateTime = instant
+            node.textContent = label
+            return { node, signature }
           })
           time.classList.toggle('history-date', !previous && paged)
           last = ''
         }
-        previous = at.getTime()
+        if (!provisional(id) && Number.isFinite(at.getTime())) previous = at
         const who = side === 'user' ? 'user' : 'ink'
         const key = id + ':' + side
         const files = side === 'user' ? turn.attachmentNames : undefined
-        const signature = JSON.stringify([body, final && reply.component, final && reply.links, final && reply.plain, turn.resultOf, turn.image, files, replyTo])
+        const labels = side === 'user' ? turn.contextLabels : undefined
+        // A server echo can normalize omitted lists to []. Keep the same
+        // DOM node and animation while the visible message is unchanged.
+        const signature = JSON.stringify([body || '', labels?.length ? labels : null, final && reply.component,
+          final && reply.links, final && reply.plain, turn.resultOf, files?.length ? files : null, replyTo])
         const node = place(key, signature, () => {
           const node = document.createElement('div')
           const cleanups: Array<() => void> = []
           node.className = 'bubble ' + who
           node.dataset.turn = id
           if (events.watch) cleanups.push(events.watch(node))
-          if (side === 'user' && turn.image) imageButton(turn.image, node, events, cleanups)
           for (const name of files ?? []) {
             const label = document.createElement('div')
             label.className = 'ink-file-name'
@@ -285,10 +339,15 @@ function renderPage(paper: HTMLElement, actions: ReturnType<typeof messageAction
             text.className = 'content ink-verbatim'
             text.textContent = body
             node.append(text)
-          } else if (body) node.append(inkMessage(document, body))
+          } else if (body) node.append(labels?.length ? labeledMessage(document, body, labels) : inkMessage(document, body))
           if (final) result(node, reply, events, cleanups)
           return { node, signature, dispose() { actions.forget(key); for (const dispose of cleanups) dispose() } }
         })
+        if (!provisional(id) && clock(at)) node.dataset.group = groupLabel(at, phone, now)
+        else delete node.dataset.group
+        if (clock(at) && !provisional(id)) node.title = clock(at)
+        else node.removeAttribute('title')
+        if (side === 'user') userPicture(rows.get(key)!, id, turn.image, !!provisional(id), events)
         const topic = replyTo && replyTo.turnId + ':' + replyTo.side
         const failed = side === 'user' && !!status
         if (failed && !node.classList.contains('send-failed')) {
@@ -310,17 +369,23 @@ function renderPage(paper: HTMLElement, actions: ReturnType<typeof messageAction
           // A reply in progress belongs in the focused transcript straight
           // away, but cannot itself be reacted to until the server accepts it.
           if (topic) node.dataset.topic = topic
-        } else if (!node.dataset.msg) actions.record(node, who, body || (reply.links?.length ? node.textContent || '链接' : '图片'), topic, { turnId: id, side }, clock.format(at))
-        // The transcript retains the conversation, not a backlog of buttons.
-        // Only the latest unanswered question offers actions.
-        if (latest && final && reply.component && turn === turns.at(-1)) {
-          const choices = messageOptions(turn.resultOf ?? id, reply.component, events, profile)
-          const optionKey = reply.component.kind === 'greeting' ? JSON.stringify(profile) ?? '' : signature
+        } else if (!node.dataset.msg) actions.record(node, who, body || files?.join('、') || (reply.links?.length ? node.textContent || '链接' : '图片'), topic, { turnId: id, side }, clock(at))
+        // Pending action cards are independent. The server removes each
+        // component on consumption, and verifies its visible offer id.
+        const actionCard = reply.component?.kind === 'action'
+        const cover = reply.component?.kind === 'books' && profile?.coverQuestionId === id
+        if (!events.activity && final && reply.component && (actionCard || cover || latest && turn === turns.at(-1))) {
+          // Study, credit redemption, image bytes and an original cover
+          // selection stay on their request. Other approvals use the visible card.
           const item = reply.component
+          const original = item.kind === 'craft' || item.kind === 'studio-limit' || item.kind === 'picture' ||
+            item.kind === 'books' && !cover
+          const choices = messageOptions(original ? turn.resultOf ?? id : id, item, events, profile)
+          const optionKey = reply.component.kind === 'greeting' ? JSON.stringify(profile) ?? '' : cover ? signature + id : signature
           if (choices.length) place(key + ':options', optionKey, () => {
             const buttons = optionRow(key, choices)
             const dispose = item.kind === 'profileAvatar'
-              ? avatarPreview(node, buttons, item.url, turn.resultOf ?? id, at.getTime(), events.end) : undefined
+              ? avatarPreview(node, buttons, item.url, id, at.getTime(), events.end) : undefined
             return { node: buttons, signature: optionKey, dispose }
           })
         }
@@ -330,8 +395,28 @@ function renderPage(paper: HTMLElement, actions: ReturnType<typeof messageAction
         actions.paint(key, tag?.emoji, side === 'user' ? reply.reaction : undefined)
       }
       message('user', turn.message)
+      if (receipt?.id === id && !provisional(id) && !status) {
+        const signature = receipt.label + receipt.at + phone
+        place(id + ':receipt', signature, () => {
+          const node = document.createElement('time')
+          node.className = 'ink-receipt'
+          node.dataset.read = id + ':user'
+          node.dateTime = receipt.at
+          node.textContent = receipt.label + (phone ? '' : ' ' + clock(new Date(receipt.at)))
+          return { node, signature }
+        })
+      }
       message('ack', turn.acknowledgement)
-      if (turn.pending) continue
+      if (turn.pending) {
+        const waiting = profile?.pendingReplacement
+        if (!events.activity && waiting?.turnId === id && !provisional(id) && (turn.acknowledgement || turn.message)) {
+          const key = id + (turn.acknowledgement ? ':ack' : ':user')
+          place(key + ':options', waiting.offerId, () => ({
+            node: optionRow(key, [cancelChoice(waiting.offerId, events, '取消改画')]), signature: waiting.offerId,
+          }))
+        }
+        continue
+      }
       if (status) {
         place(id + ':delivery', status, () => {
           const node = document.createElement('small')

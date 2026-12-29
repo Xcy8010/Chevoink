@@ -97,6 +97,17 @@ describe('P0 schema 行为对齐原路由断言', () => {
     expect(createCommentSchema.safeParse({ targetType: 'video', targetId: 'x', content: 'c' }).success).toBe(false)
   })
 
+  it('accepts an explicit chapter recovery fence only at an exact version without editable fields', () => {
+    const fence = { expectedRevision: 2, fenceUnconfirmed: true }
+    expect(updateChapterSchema.parse(fence)).toEqual(fence)
+    expect(updateChapterSchema.parse({ unexpected: true })).toEqual({})
+    for (const invalid of [{ fenceUnconfirmed: true }, { ...fence, expectedRevision: 0 },
+      { ...fence, expectedRevision: 2.2 }, { ...fence, fenceUnconfirmed: 'true' }, { ...fence, title: 'changed' },
+      { ...fence, summary: '' }, { ...fence, content: '' }, { ...fence, status: 'draft' }, { ...fence, visibility: 'public' }]) {
+      expect(updateChapterSchema.safeParse(invalid).success).toBe(false)
+    }
+  })
+
   it('agent：prompt 纯空白拒绝、mode/approved 错型拒绝、attachments 形状校验', () => {
     expect(
       startAgentLoopRunSchema.safeParse({ sessionId: 's', novelId: 'n', mode: 'build', prompt: '  ' }).success,

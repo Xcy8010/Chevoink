@@ -1,7 +1,8 @@
+import { useAccountTrail } from '@/app/navigation-type'
 import WebPageLink from './WebPageLink'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { ArrowDownToLine, PanelRight, X } from 'lucide-react'
+import { ArrowLeft, ArrowDownToLine, PanelRight, X } from 'lucide-react'
 import { agentMarkUrl } from '@/lib/brand-assets'
 import { useShellStore } from '@/store/useShellStore'
 import { agentCases } from './agent-intro-content'
@@ -46,6 +47,7 @@ function MenuColumns({ columns, close }: { columns: MenuColumn[]; close: () => v
 
 export default function WebMasthead({ hero = false }: { hero?: boolean }) {
   const { pathname, search, hash } = useLocation()
+  const accountTrail = useAccountTrail()
   const user = useShellStore(s => s.sessionUser)
   const [panel, setPanel] = useState<MenuKey | 'mobile' | null>(null)
   const mobileOpen = panel === 'mobile'
@@ -116,7 +118,14 @@ export default function WebMasthead({ hero = false }: { hero?: boolean }) {
     <header ref={header} className={'ink-mast' + (hero ? ' ink-mast--hero' : '')}
       data-solid={pinned} data-mobile-open={mobileOpen} onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) close() }}>
       <div className="ink-mast-inner">
-        <WebPageLink to="/" className="ink-wordmark" onClick={close} aria-label="启创墨域首页"><img src={agentMarkUrl} alt="" width="32" height="32" />启创墨域</WebPageLink>
+        {accountTrail?.account && accountTrail.visit.parent && !mobileOpen
+          ? <div className="flex min-w-0 items-center">
+              <button type="button" aria-label="返回上一页" className="-ml-2 inline-grid h-11 w-11 shrink-0 place-items-center" onClick={accountTrail.back}>
+                <ArrowLeft size={20} aria-hidden="true" />
+              </button>
+              <WebPageLink to="/" className="ink-wordmark" onClick={close} aria-label="启创墨域首页">启创墨域</WebPageLink>
+            </div>
+          : <WebPageLink to="/" className="ink-wordmark" onClick={close} aria-label="启创墨域首页"><img src={agentMarkUrl} alt="" width="32" height="32" />启创墨域</WebPageLink>}
         <nav className="ink-mast-nav" aria-label="网站导航">
           <WebPageLink to="/welcome" aria-current={pathname === '/welcome' ? 'page' : undefined} onClick={close}>简介</WebPageLink>
           {menus.map(({ key, label, to, columns }) => <div key={key} className="ink-mast-group ink-nav-group"

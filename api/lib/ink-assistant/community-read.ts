@@ -6,7 +6,7 @@ import { communityPosts } from './community-read-posts.js'
 import { answer, type CommunityReadResult } from './community-read-projection.js'
 import type { CommunityReadRequest } from './community-read-request.js'
 
-export { communityReadRequest, type CommunityReadRequest } from './community-read-request.js'
+export { type CommunityReadRequest } from './community-read-request.js'
 export type { CommunityReadState, CommunityReadResult, CommunityRef, CommunityQuery } from './community-read-projection.js'
 
 const clarify = {

@@ -78,7 +78,7 @@ function enterDraft(text: string) {
 
 function chooseGoalMenu() {
   fireEvent.click(screen.getByLabelText('添加内容'))
-  fireEvent.click(within(screen.getByLabelText('添加内容').parentElement!).getByRole('button', { name: '目标', hidden: true }))
+  fireEvent.click(within(screen.getByRole('region',{name:'添加菜单'})).getByRole('button', { name: '目标', hidden: true }))
 }
 
 it('starts a new goal from the real composer menu after X while retaining the completed snapshot and ownership', async () => {

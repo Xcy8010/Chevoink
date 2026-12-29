@@ -4,6 +4,7 @@ import { addressedText, asksAboutWorkCost, recallsWork, refusesSpending, workOnH
 import type { Delivery } from './store.js'
 
 const bootstrap = '未命名作品'
+// Legacy journal verification only. Native orders always require a bound confirmation.
 const create = /^(?:(?:请你?|麻烦你|你可以|你来|给我|帮我|替我|为我|现在|先|直接|在(?:我的)?(?:墨域|创作区)(?:里|中)?)[，,\s]*){0,4}(?:(?:从零|重新|从头)?(?:新建|创建|建立|开|开个|建|建个|创作|写|构思并创建|初始化)(?:一[部本个篇]|个|本|部|篇)?(?:全新的?|新的?)?(?:(?:[末都悬奇仙玄科历现古武推恐言恋战童短长][\p{Script=Han}]{0,7})?(?:小说|故事|长篇)|作品|书籍?|新书|新作|创作项目|小说项目|《[^《》\n]+》)|从零开始(?:写作|写书|创作)|开书)/u
 
 // Only the author's own current instruction can create the private draft
@@ -27,17 +28,23 @@ export function creationRequest(prompt: string, sender: string) {
 export function initializeDraft(prompt: string, sender: string): Delivery {
   const request = creationRequest(prompt, sender)
   if (!request) throw new Error('Missing book creation request')
-  const title = request.title ? '新建《' + request.title + '》' : '新建作品'
-  return { mode: 'delegate', prompt, sender, newSession: true, initialize: true, protocol: 1,
+  return initialization(prompt, sender, request.title)
+}
+
+// A structured proposal only becomes an order on the author's explicit confirmation.
+export function initialization(prompt: string, sender: string, name?: string): Delivery {
+  const title = name ? '新建《' + name + '》' : '新建作品'
+  return { mode: 'delegate', prompt, sender, ...(name && { initializeTitle: name }), newSession: true, initialize: true, protocol: 1,
     queueId: randomUUID(), target: { novelId: randomUUID(), novelTitle: bootstrap, sessionId: randomUUID(),
       title: Array.from(title.replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, ' ')).slice(0, 160).join('').trim() } }
 }
 
 // Called inside the same author-bound transaction as the session and
 // queue row. There is no detached draft if admission loses a race or fails.
-export async function initializePrivateNovel(tx: Prisma.TransactionClient, owner: string, delivery: Delivery) {
-  const request = creationRequest(delivery.prompt, delivery.sender)
-  if (!request || delivery.target.novelTitle !== bootstrap) return false
+export async function initializePrivateNovel(tx: Prisma.TransactionClient, owner: string, delivery: Delivery, confirmed = false) {
+  const request = confirmed ? { title: delivery.initializeTitle } : creationRequest(delivery.prompt, delivery.sender)
+  if (!request) return false
+  if (delivery.target.novelTitle !== bootstrap) return false
   const id = delivery.target.novelId
   if (await tx.novel.findFirst({ where: { OR: [{ id }, ...(request.title ? [{
     authorId: owner, status: { not: 'archived' as const }, OR: [{ title: request.title }, { displayTitle: request.title }],

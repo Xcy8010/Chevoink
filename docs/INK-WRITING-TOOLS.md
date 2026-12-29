@@ -1,9 +1,15 @@
 # 小墨与写作 Agent 工具核对表 / Writing tool inventory
 
-小墨交办的写作任务沿用写作 Agent 的工具、审批和执行记录。下表记录 [注册表](../api/lib/agent/tools/registry.ts) 的 134 项声明。它给出每种模式的权限上限。某一次实际请求还要核对作品归属、会话设置、账号功能、目标、原始授权、执行租约与版本。
+小墨交办的写作任务沿用写作 Agent 的工具、审批和执行记录。下表记录 [注册表](../api/lib/agent/tools/registry.ts) 的 136 项声明。它给出每种模式的权限上限。某一次实际请求还要核对作品归属、会话设置、账号功能、目标、原始授权、执行租约与版本。
 
-Writing tasks use the Agent's tool definitions, approvals and execution receipts. This table lists all 134 registered tools. Each invocation is further limited by ownership, session policy, feature availability, the original request, target, lease and revision.
+Writing tasks use the Agent's tool definitions, approvals and execution receipts. This table lists all 136 registered tools. Each invocation is further limited by ownership, session policy, feature availability, the original request, target, lease and revision.
 
+小墨通过 [原生目录](../api/lib/ink-assistant/tool-loop.ts) 发现自己的工具，通过 [写作目录](../api/lib/ink-assistant/studio-tools.ts) 分页查询写作能力。目录展示范围取决于模式和目标会话。可交办的条目允许准备确认卡，作者确认后由写作 Agent 选择具体工具。查询目录、生成卡片、排队、工具执行和结果回传各有独立证据。
+
+Xiaomo discovers its own functions through the native catalog and pages through writing capabilities by mode and target session. Eligible tools can be proposed on a handoff card. After the author confirms, the writing Agent selects the actual tools. Catalog discovery, proposal, queue admission, execution and result delivery each require separate evidence.
+
+- `style_create` 仅保存作者确认的私有规则。只有作者在原提问卡中选用相应版本，系统才会执行 `style_apply`。模型自行调用无效。
+- `style_create` saves confirmed private rules without enabling them. Only the author’s bound selection can trigger `style_apply`. A model call alone is insufficient.
 - `allow` 表示模式允许，`ask` 需要审批，`deny` 在该模式隐藏。会话列对应 [会话策略键](../api/lib/agent/agents.ts)。默认网络、批量、发布和破坏性操作需询问。只读会话、个性化规则及父任务仍能收窄授权。
 - `R` 表示注册为只读，`C` 表示每次确认，`D` 表示危险操作。只读工具仍可能产生审查费用或保存检索记录。恢复需核对原操作回执。
 - Mode permissions are shown as `allow`, `ask` or `deny`. Session policy can narrow them. `R` marks a declared read, `C` mandatory confirmation and `D` a dangerous operation. Reads can still incur a charge or store a trace. Recovery checks the original receipt.
@@ -137,6 +143,8 @@ Writing tasks use the Agent's tool definitions, approvals and execution receipts
 | `experience_anchor_save` | 保存经历锚点 | deny | allow | allow | — | — |
 | `style_profile_extract` | 提取作者 Style DNA | ask | ask | ask | contentWrite | C |
 | `style_learn` | 从附件学习文笔 | deny | ask | deny | contentWrite | C |
+| `style_create` | 创建私有文笔 | deny | ask | deny | contentWrite | C |
+| `style_apply` | 启用所选文笔 | deny | allow | deny | contentWrite | — |
 | `research_dossier_build` | 建立创作研究档案 | allow | allow | deny | network | — |
 | `first_three_prototype_build` | 建立前三章试制 | allow | allow | deny | — | — |
 | `subagent_run` | 调用子 Agent | ask | ask | ask | — | — |
@@ -147,12 +155,12 @@ Writing tasks use the Agent's tool definitions, approvals and execution receipts
 
 ## 执行条件 / Execution conditions
 
-- [持久执行器](../api/lib/agent/runtime-tool-step.ts) 有 133 项注册工具适配器，另有按任务提供的 `execution_context_read`。`task_respond` 由[原循环](../api/lib/agent/loop.ts)在允许直接答复的协议中单独处理。已开始的正文工作仍按保存和复核证据交付。
+- [持久执行器](../api/lib/agent/runtime-tool-step.ts) 有 135 项注册工具适配器，另有按任务提供的 `execution_context_read`。`task_respond` 由[原循环](../api/lib/agent/loop.ts)在允许直接答复的协议中单独处理。已开始的正文工作仍按保存和复核证据交付。
 - 目标任务才可读取 `goal_read`。`goal_report` 仅保留旧调用回放兼容。可用的子任务受父任务、角色及授权限制。`task_scope_bind`、`chapter_review_batch` 分别依赖写作与复查协议。`plan_exit` 仅在计划模式可见。
 - `novel_create` 需要本人的空占位作品。正式作品禁止重复创建。附件导入受功能开关和已绑定原件约束，附件学习需要本人明确选材、授权及审批。提取章节统计画像不会自动启用文笔。安装写作技能需确认，已冻结的任务继续使用其原技能版本。
 - 复查报告绑定当时的正文。改稿后应核对新版本，批量初检不能代替对修改结果的复核。付费结果未知时须先核对原请求。
 
-The durable runtime has adapters for 133 registry entries plus the task-specific `execution_context_read`. The legacy loop handles `task_respond` separately. Goal tools require goal ownership and `goal_report` is retained only for replay. Role, parent authority and task protocols restrict child tasks, writing and review. `plan_exit` is plan-only.
+The durable runtime has adapters for 135 registry entries plus the task-specific `execution_context_read`. The legacy loop handles `task_respond` separately. Goal tools require goal ownership and `goal_report` is retained only for replay. Role, parent authority and task protocols restrict child tasks, writing and review. `plan_exit` is plan-only.
 
 New books require an empty placeholder owned by the author. Imports need enabled features and bound files. Learning from attachments and extracting private style samples require consent. A statistical profile alone does not activate learned rules. Newly installed skills take effect on a subsequent task. Reviews refer to the observed revision. Re-read changes and reconcile uncertain paid requests before proceeding.
 
@@ -161,7 +169,7 @@ New books require an empty placeholder owned by the author. Imports need enabled
 | 模式 / Mode | 注册表允许或需确认 / Eligible | 其中默认需询问 / Declared ask |
 | --- | ---: | ---: |
 | 计划 / Plan | 100 | 9 |
-| 创作 / Build | 133 | 15 |
+| 创作 / Build | 135 | 16 |
 | 复查 / Review | 85 | 9 |
 
 每列均按注册表声明计数。分派前的目录只能说明候选能力。普通主任务不带目标任务的读取权限。原件、功能开关、会话沙盒、作者个性化设置、写作范围和任务当前状态还会改变实际可用性。提交后核对执行器生成的工具清单与权限。作者在运行中撤销权限后，后续调用必须重新核对。
@@ -188,14 +196,16 @@ The PostgreSQL scenarios cover first-book admission, revision checks, private st
 
 ### 原生工具执行证据 / Native tool execution evidence
 
-下表按独立工具名列出上述隔离场景实际进入的工具。其他条目的证据以注册表、原生适配器和执行权限核对为限。付费模型、对外发布和设备实测单独记录。
+旧版核对了 134 项声明，隔离执行记录覆盖 31 种工具。下表另外列入[独立文笔选择场景](../tests/integration/agent-style-selection.test.ts)中的 `style_create` 和 `style_apply`，合计 33 个名称。新增两项需单独核对该场景的执行结果。只有注册表、适配器或权限检查的条目不能计作执行成功。
 
-| 场景 / Scenario | 实际进入的工具 / Tools exercised |
+The earlier review checked 134 declarations and exercised 31 distinct tools in isolation. The 33 names below also include `style_create` and `style_apply` from the separate style selection scenario. Verify its execution results independently. A registry, adapter or permission check alone cannot prove successful execution.
+
+| 场景 / Scenario | 场景涉及的工具 / Tools by scenario |
 | --- | --- |
 | 作品、卷与章节 / Book structure | `novel_create` `volume_list` `volume_create` `volume_update` `structure_outline` `chapter_create` |
 | 大纲与正文 / Plans and prose | `plan_save` `plan_read` `plan_exit` `chapter_write` `chapter_append` `chapter_edit_range` `chapter_read` |
 | 复查与质量 / Review | `continuity_validate` `chapter_review_batch` `quality_analyze` `quality_report_get` |
-| 文笔与检索 / Style and retrieval | `craft_search` `retrieval_trace_read` `style_profile_extract` `style_profile_get` `style_learn` |
+| 文笔与检索 / Style and retrieval | `craft_search` `retrieval_trace_read` `style_profile_extract` `style_profile_get` `style_learn` `style_create` `style_apply` |
 | 写作技能 / Skills | `skill_catalog` `skill_load` `skill_create_draft` `skill_test` `skill_install_writing` `skill_publish` `skill_enable` |
 | 附件 / Attachments | `read_file` `view_image` |
 

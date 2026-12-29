@@ -71,6 +71,15 @@ describe('companion memory management', () => {
     expect(screen.queryByText('查看更早的记忆')).toBeNull()
     expect(write).not.toHaveBeenCalled()
   })
+  it.each([true, false])('toggles long-term memory with the current account version (disabled=%s)', async disabled => {
+    const { write, refresh, send } = panel(page, { view: { ...view, assistantMemoryDisabled: disabled } })
+    const toggle = await screen.findByRole('switch', { name: '长期记忆' })
+    expect(toggle.getAttribute('aria-checked')).toBe(String(!disabled))
+    fireEvent.click(toggle)
+    await waitFor(() => expect(refresh).toHaveBeenCalledWith(true))
+    expect(write.mock.calls[0][0]).toMatchObject({ epoch: 2, action: { kind: 'assistantMemory', enabled: disabled, version: 3 } })
+    expect(send).not.toHaveBeenCalled()
+  })
   it('corrects just the existing note with its scope, label, epoch and exact version', async () => {
     const { write, send, refresh } = panel()
     fireEvent.click(await screen.findByText('更正'))

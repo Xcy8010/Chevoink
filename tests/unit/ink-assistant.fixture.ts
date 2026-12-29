@@ -64,14 +64,44 @@ export class TestStore implements InkStore {
         entry: async id => structuredClone(row.entries.get(id) ?? null),
         upload: async path => row.assets.get(path.split('/').at(-1)!)?.[0],
         attach: async (id, image, ref) => { row.assets.set(id, ref ? [image, ref] : [image]) },
-        save: async entry => {
+        save: async (entry, position) => {
+          if (position === 'resend') row.entries.delete(entry.turn.id)
           if (entry.observation && !entry.hidden && row.entries.get(entry.turn.id)?.hidden) row.entries.delete(entry.turn.id)
           row.entries.set(entry.turn.id, json(entry))
+        },
+        latestVisibleId: async () => [...row.entries].reverse().find(([, e]) => !e.hidden)?.[0],
+        canMovePreview: async origin => {
+          const visible = [...row.entries].filter(([, e]) => !e.hidden).slice(-101)
+          const index = visible.findIndex(([id]) => id === origin)
+          return index >= 0 && visible.slice(index + 1).every(([, e]) =>
+            e.chatBubbles && !e.turn.reply.component && !e.tools && !e.accountContext)
         },
         recent: async (limit, before) => {
           const all = [...row.entries.values()].filter(e => !e.hidden)
           const count = before ? Math.max(0, all.findIndex(e => e.turn.id === before)) : all.length
           return structuredClone(all.slice(0, count).slice(-limit))
+        },
+        taskRows: async (now, current) => {
+          const visible = [...row.entries.values()].reverse().filter(e => !e.hidden && e.turn.id !== current)
+          const latest = visible[0]?.turn.id
+          function rank(e: RecordEntry) {
+            const card = e.turn.reply.component
+            if (e.phase === 'done' && e.version === row.account.version && !e.actionConsumedBy &&
+                (card?.kind === 'action' || card?.kind === 'books' || (e.answeredBy ?? e.turn.id) === latest) &&
+                Math.max(e.actionOffer?.deadline ?? 0, e.studioOffer?.deadline ?? 0, e.authorModelOffer?.deadline ?? 0,
+                  e.craftOffer?.deadline ?? 0, e.profileAvatarOffer?.deadline ?? 0, e.communitySendOffer?.deadline ?? 0,
+                  !e.offer?.usedBy && e.offer ? e.offer.deadline : 0,
+                  e.turn.id === row.account.coverQuestionId && e.choice && !e.choice.used ? e.choice.deadline : 0) > now) return 0
+            if (e.phase === 'unknown') return 2
+            if (e.phase === 'pending' && (e.chatRetry || e.chatBubbles)) return 3
+            if (e.phase !== 'done' || card?.kind === 'task' && ['queued', 'pending', 'running'].includes(card.status)) return 1
+            return !row.account.assistantMemoryDisabled && (e.picture || e.delivery || e.pause || e.redemption) ? 4 : 5
+          }
+          return structuredClone(visible
+            .filter(e => e.epoch === row.account.epoch && e.version <= row.account.version &&
+              Date.parse(e.turn.at) <= now && (!e.turn.resultOf || e.authorModelOffer || e.profileAvatarOffer || e.communitySendOffer) &&
+              (!e.pendingDevice || e.turn.id === row.account.activeDevice?.request && e.pendingDevice.deadline > now) && rank(e) < 5)
+            .sort((a, b) => rank(a) - rank(b)).slice(0, 41))
         },
         recall: async ({ epoch, scope, floor, terms }) => structuredClone([...row.entries.values()].filter(e =>
           !e.hidden && e.epoch === epoch && e.phase === 'done' && e.context && !e.accountContext && !e.noArchive &&
@@ -164,11 +194,24 @@ export function fixture() {
     used: vi.fn<StudioBridge['used']>(async () => false),
   } satisfies StudioBridge
   const post = vi.fn<NonNullable<Awaited<ReturnType<InkModel['prepare']>>>>(async () => receipt())
+  const review = vi.fn<NonNullable<Awaited<ReturnType<InkModel['prepare']>>>>(async () => receipt(''))
   const model = {
     current: vi.fn(async () => state.tariff),
     recover: vi.fn<NonNullable<InkModel['recover']>>(async () => null),
-    prepare: vi.fn<InkModel['prepare']>(async (_draft: Draft) => post),
+    prepare: vi.fn<InkModel['prepare']>(async (draft: Draft) => draft.tools?.[0]?.function.name === 'report_identity_requests' ? review : post),
   } satisfies InkModel
+  // Script the independent model separately. Unscripted verification fails closed.
+  function identity(values: { assistant_name?: string; user_address?: string; assistant_look?: string }) {
+    review.mockImplementationOnce(async () => {
+      const source = model.prepare.mock.calls.at(-1)![0].messages.at(-1)!.content
+      const changes = Object.entries(values).map(([target, value]) => ({ target, value, source,
+        speech: 'decision', effective: 'now', authority: 'speaker',
+        subject: target === 'user_address' ? 'author_private' : 'companion' }))
+      return { ...receipt(''), calls: [{ type: 'function', id: randomUUID(), function: {
+        name: 'report_identity_requests', arguments: JSON.stringify({ changes }),
+      } }] }
+    })
+  }
   const pictures = {
     draw: vi.fn<Pictures['draw']>(async () => ({ state: 'ready', asset: { id: '792e0db4-0129-4680-904b-89c3be9d16ba', url: '/api/ink-assistant/pictures/792e0db4-0129-4680-904b-89c3be9d16ba' } })),
     inspect: vi.fn<Pictures['inspect']>(async () => ({ state: 'pending' })),
@@ -180,5 +223,5 @@ export function fixture() {
   const say = (text: string, novelId?: string) => act({ kind: 'chat', text, novelId, zone: 'Asia/Shanghai' })
   const adopt = (owner = 'a') => act({ kind: 'adopt', name: '小墨', look: 'ink' }, 0, owner)
   const view = (owner = 'a') => service.view(owner)
-  return { store, state, studio, post, pictures, model, policy, service, act, say, adopt, view, boot }
+  return { store, state, studio, post, review, identity, pictures, model, policy, service, act, say, adopt, view, boot }
 }

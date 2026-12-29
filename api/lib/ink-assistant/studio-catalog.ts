@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { env } from '../../config/env.js'
 import { PERSONALIZATION_TOOL_NAMES } from '../agent/personalization-operations.js'
+import type { AgentTool } from '../agent/tools/types.js'
 import { getAgentToolManifest } from '../agent/tools/registry.js'
 import { getAgentDefinition, getToolsForAgent, applySessionToolPolicy, governedPolicyKey } from '../agent/agents.js'
 import { applyPersonalizationToolRules, hasPersonalizationSessionOverride } from '../agent/personalization-tool-policy.js'
@@ -34,12 +35,19 @@ export async function writingCatalog(db: Prisma.TransactionClient, owner: string
   const workflows = await readAdmittedWritingWorkflows(owner, db)
   const personalizationEnabled = env.appEnv !== 'production' ||
     await (await import('../app-releases.js')).hasAgentPersonalizationCapability(owner, db)
-  const manifest = new Map(getAgentToolManifest().map(item => [item.name, item]))
+  return projectCatalog(current, mode, personalizationEnabled, !!workflows.chapterReviewWorkflow)
+}
+
+// Keep only static, public display information in the cache. Each request
+// supplies its own filtered tools and permissions, including session changes.
+let manifest: Map<string, ReturnType<typeof getAgentToolManifest>[number]> | undefined
+export function projectCatalog(current: AgentTool[], mode: StudioMode, personalizationEnabled: boolean, chapterReview: boolean): CatalogItem[] {
+  const definitions = manifest ??= new Map(getAgentToolManifest().map(item => [item.name, item]))
   return current.flatMap(tool => {
     if (!personalizationEnabled && PERSONALIZATION_TOOL_NAMES.has(tool.name)) return []
-    const item = manifest.get(tool.name)
+    const item = definitions.get(tool.name)
     if (!item || tool.permission[mode] === 'deny' || (tool.name === 'task_scope_bind' && mode !== 'build') ||
-        (tool.name === 'chapter_review_batch' && !workflows.chapterReviewWorkflow)) return []
+        (tool.name === 'chapter_review_batch' && !chapterReview)) return []
     const condition = prerequisite(tool.name)
     return [{ name: item.name, title: item.title, read: item.readOnly,
       approval: item.alwaysConfirm || item.dangerous || tool.permission[mode] === 'ask', ...(condition && { condition }) }]
@@ -51,5 +59,6 @@ function prerequisite(name: string) {
   if (/^(?:web_|platform_novel_)/u.test(name)) return '允许检索的任务'
   if (/^(?:read_file|view_image|style_learn|novel_import)$/u.test(name)) return '本次提交的原件'
   if (/^(?:skill_publish|novel_publish|novel_delete|novel_archive|cover_apply)$/u.test(name)) return '本人单独确认'
+  if (name === 'style_apply') return '必须由作者先在文笔选择卡中明确授权，不能直接启用'
   if (name === 'novel_create') return '建书流程'
 }

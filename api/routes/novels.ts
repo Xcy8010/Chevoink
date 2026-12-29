@@ -621,14 +621,15 @@ router.patch('/:novelId/chapters/:chapterId', async (req: Request, res: Response
     const userId = requireSessionUserId(req)
     // 原零校验透传：schema 仅做错型拦截与字段白名单 strip，空值校验仍在 data 层
     const body = parseBody(updateChapterSchema, req.body, '章节信息格式不正确。')
-    const chapter = await updateChapterData(userId, req.params.novelId, req.params.chapterId, body)
+    const { novelId, chapterId } = req.params
+    const chapter = await updateChapterData(userId, novelId, chapterId, body,
+      revision => notifyChapterSaved(userId, novelId, chapterId, revision))
 
     if (!chapter) {
       res.status(404).json(buildError(requestId, 'CHAPTER_NOT_FOUND', '未找到章节。'))
       return
     }
 
-    notifyChapterSaved(userId, req.params.novelId, req.params.chapterId, chapter.revision)
     res.status(200).json(buildSuccess(requestId, { chapter }))
   } catch (error) {
     sendRouteError(res, requestId, error)

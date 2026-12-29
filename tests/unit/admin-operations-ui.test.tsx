@@ -4,7 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 const request = vi.hoisted(() => vi.fn())
-vi.mock('../../src/app/api-client', () => ({ requestJson: request }))
+vi.mock('../../src/app/api-client', async original => ({ ...await original<object>(), requestJson: request }))
+vi.mock('../../src/features/admin/admin-shared', () => ({ useAdminSession: () => ({ admin: { id: 'test-admin' } }) }))
 import { AdminCallRecords, AdminLocalHealth, AdminRunRecords } from '../../src/features/admin/components/AdminOperationsLists'
 const context = { source: 'usage', snapshotAt: '2026-11-01T01:00:00Z', window: { from: '2026-10-31T16:00:00Z', to: '2026-11-01T01:00:00Z', timeZone: 'UTC+8', boundary: 'created_at' }, coverage: ['本地账务状态不是模型能力结果。'] }
 function Location() { return <output aria-label="当前 URL">{useLocation().search}</output> }

@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, Circle, CircleCheck, FileText, ListTodo, LoaderCircle } from 'lucide-react'
@@ -183,7 +184,7 @@ function AgentActivityCapsules({ activities, todos, runActive, pendingReviewCoun
       </div> : null}
       {changes.length > 0 || pendingReviewCount > 0 || expanded === 'changes' ? <div ref={changeAnchor} className={cn('min-w-0 max-w-full', paired && 'mobile:shrink-0 mobile:border-l mobile:border-[var(--border-subtle)]')} onPointerEnter={event => { if (!event.pointerType || event.pointerType === 'mouse') { touchSummary.current = false; cancelClose(); setExpanded('changes') } }} onPointerLeave={event => { if (!event.pointerType || event.pointerType === 'mouse') closeSoon() }}>
         <div className={capsule}>
-          <button type="button" title="悬停查看正文变更，点击打开最近一次变更（单位：字）" aria-haspopup="dialog" aria-expanded={expanded === 'changes'} onPointerDown={event => { touchSummary.current = event.pointerType === 'touch' }} onKeyDown={event => {
+          <button type="button" title={isHandheldUI()?'查看正文变更（单位：字）':'悬停查看正文变更，点击打开最近一次变更（单位：字）'} aria-haspopup="dialog" aria-expanded={expanded === 'changes'} onPointerDown={event => { touchSummary.current = event.pointerType === 'touch' }} onKeyDown={event => {
             if (event.key === 'ArrowDown') { event.preventDefault(); cancelClose(); setExpanded('changes') }
           }} onClick={() => {
             if (touchSummary.current) { cancelClose(); setExpanded(value => value === 'changes' ? null : 'changes'); return }

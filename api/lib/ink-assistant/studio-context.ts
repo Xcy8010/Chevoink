@@ -35,6 +35,7 @@ export async function readWorkReference(db: Source, owner: string, sessionId: st
     JOIN novels n ON n.id = s.novel_id AND n.author_id = s.user_id
     CROSS JOIN LATERAL jsonb_array_elements(a.data->'notes') AS item(note)
     WHERE a.owner = ${owner} AND a.data->'profile'->>'name' IS NOT NULL
+      AND (NOT (a.data ? 'assistantMemoryDisabled') OR a.data->'assistantMemoryDisabled' = 'false'::jsonb)
       AND s.status = 'active' AND s.spawned_from_run_id IS NULL AND n.status <> 'archived'
       AND item.note#>>'{scope,kind}' = 'work' AND item.note#>>'{scope,novelId}' = ${novelId}
       AND (item.note->'basis' IS NULL OR EXISTS (

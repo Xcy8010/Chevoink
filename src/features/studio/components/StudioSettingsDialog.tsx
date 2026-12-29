@@ -1,5 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { Archive, Keyboard, ArrowLeft, ExternalLink, AudioLines, ChevronDown, CircleUserRound, Cpu, Eye, FileText, Gauge, IdCard, ReceiptText, Search, Settings, Sparkles, Workflow, type LucideProps } from 'lucide-react'
+import { isHandheldUI } from '@/lib/handheld'
+import { useAccountField } from '@/app/navigation-type'
+import {useSyncExternalStore as useDeviceFlag} from 'react'
+import { VoiceSearch } from '@/features/studio/Handheld'
+import { useEffect, useLayoutEffect, useMemo, useRef, type ComponentType } from 'react'
+import NotificationSettings from './NotificationSettings'
+import { X, Bell, Archive, Keyboard, ArrowLeft, ExternalLink, AudioLines, ChevronDown, CircleUserRound, Cpu, Eye, FileText, Gauge, IdCard, ReceiptText, Search, Settings, Sparkles, Workflow, type LucideProps } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { AgentSession, Novel } from '../../../../shared/contracts/index.js'
 import AccountDestinationLink from '@/features/account/AccountDestinationLink'
@@ -13,6 +18,7 @@ import './studio-settings.css'
 export type StudioSettingsSection =
   | 'companion'
   | 'general'
+  | 'notifications'
   | 'profile'
   | 'usage'
   | 'personalization'
@@ -71,13 +77,14 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
     label: '偏好',
     items: [
       { id: 'general', label: '通用', keywords: '工作区 基础行为 模式 自动追踪 全屏 账号安全 登录设备 设备管理', icon: Settings },
+      { id: 'notifications', label: '通知', keywords: '提醒 提示音 声音 音量 授权 任务完成 小墨 回答 异常', icon: Bell },
       { id: 'personalization', label: '个性化', keywords: '自定义指令 回答偏好 风格 语气 全局记忆 权限 自定义规则 Agent', icon: StudioPersonalizationIcon },
       { id: 'companion', label: '智能伙伴', keywords: '小墨 大肥鱼 宠物 形象 伙伴 改名 陪伴 动作 消息通知 提醒 免打扰 安静时段', icon: InkIcon },
       { id: 'appearance', label: '外观', keywords: '主题 浅色 深色 正文 排版 字体 字号 行距 宽度 动画', icon: Eye },
       { id: 'models', label: '模型', keywords: '自定义模型 密钥 API Key DeepSeek GLM 推理', icon: Cpu },
       { id: 'model-assignments', label: '模型分工', keywords: '模型 分工 推理 全局 作品 检查 写作 子Agent', icon: Workflow },
-      { id: 'shortcuts', label: '键盘快捷键', keywords: '按键 热键 快捷方式 发送消息', icon: Keyboard },
-      { id: 'language-packs', label: '语言包', keywords: '语音 本机 下载 删除 语言包', icon: AudioLines },
+      { id: 'shortcuts', label: '键盘快捷键', keywords: '按键 热键 快捷方式 发送消息 听写', icon: Keyboard },
+      { id: 'language-packs', label: '语言包', keywords: '语音 本机 下载 删除 语言包 听写 快捷键', icon: AudioLines },
     ],
   },
   {
@@ -90,26 +97,37 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
   },
 ]
 
+import { subscribePhone } from '@/lib/handheld'
 const NAV_ITEMS = NAV_GROUPS.flatMap(group => group.items)
 
 const InkSettings = loadStudioSurface(() => import('@/features/ink-assistant/InkSettings'), '智能伙伴')
 const SettingsPanels = loadStudioSurface(() => import('./StudioSettingsPanels'), '设置内容')
 
-export default function StudioSettingsDialog(props: StudioSettingsProps) {
-  const { onClose, open } = props
-  const [query, setQuery] = useState('')
+export default function StudioSettingsDialog(props: StudioSettingsProps & {directTool?:'more'|'workspace';phoneIndex?:boolean;setPhoneIndex?:(v:boolean)=>void}) {
+  const handheld = useDeviceFlag(subscribePhone, isHandheldUI, ()=>false)
+  if(handheld && props.section==='shortcuts')props={...props,section:props.novelId?'general':'profile'}
+  const { onClose, open, setPhoneIndex } = props
+  const [query, setQuery] = useAccountField('settingsSearch', '')
+  const indexNav = useRef<HTMLElement>(null)
+  const indexScroll = useRef(0)
+  const indexSearch = useRef<HTMLInputElement>(null)
+  useLayoutEffect(()=>{
+    if(!open || !setPhoneIndex){indexScroll.current=0;return}
+    if(props.phoneIndex&&indexNav.current)indexNav.current.scrollTop=indexScroll.current
+  },[props.phoneIndex,open,setPhoneIndex])
+  useEffect(()=>{if(!open && setPhoneIndex)setQuery('')},[open,setPhoneIndex,setQuery])
   const mobileSettingsNav = useRef<HTMLDetailsElement>(null)
   const sectionHeading = useRef<HTMLHeadingElement>(null)
   const title = NAV_ITEMS.find(item => item.id === props.section)?.label
   const filteredGroups = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
-    if (!needle && props.novelId) return NAV_GROUPS
+    if (!needle && props.novelId && !handheld) return NAV_GROUPS
     return NAV_GROUPS
       .map((group) => ({ ...group, items: group.items.filter((item) =>
-        (props.novelId || !['general', 'writing', 'operations'].includes(item.id)) &&
+        (!handheld || item.id !== 'shortcuts') && (props.novelId || !['general', 'writing', 'operations'].includes(item.id)) &&
         `${item.label} ${item.keywords}`.toLocaleLowerCase().includes(needle)) }))
       .filter((group) => group.items.length > 0)
-  }, [query, props.novelId])
+  }, [query, props.novelId, handheld])
 
   useLayoutEffect(() => {
     if (open) sectionHeading.current?.focus({ preventScroll: true })
@@ -120,14 +138,17 @@ export default function StudioSettingsDialog(props: StudioSettingsProps) {
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) onClose()
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if(props.phoneIndex&&query){setQuery('');indexScroll.current=0;indexSearch.current?.focus();return}
+      if(!props.phoneIndex&&setPhoneIndex&&!props.directTool){setPhoneIndex(true);return}
+      onClose()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => {
       document.body.style.overflow = previousOverflow
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [onClose, open])
+  }, [onClose, open, props.phoneIndex, setPhoneIndex, props.directTool, query, setQuery])
 
   if (typeof document === 'undefined') return null
 
@@ -144,7 +165,7 @@ export default function StudioSettingsDialog(props: StudioSettingsProps) {
       <button key={item.id} type="button" className="studio-settings-nav-item" aria-current={props.section === item.id ? 'page' : undefined}
         onClick={() => {
           if (mobileSettingsNav.current) mobileSettingsNav.current.open = false
-          props.onSectionChange(section)
+          if(indexNav.current)indexScroll.current=indexNav.current.scrollTop;setPhoneIndex?.(false);props.onSectionChange(section)
         }}>
         <Icon size={18} strokeWidth={1.6} aria-hidden="true" />
         {item.label}
@@ -157,6 +178,15 @@ export default function StudioSettingsDialog(props: StudioSettingsProps) {
       <input aria-label="搜索设置" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索设置…" />
     </label>
   )
+  const indexFilter = props.phoneIndex ? <div role="search" className="ink-index-filter">
+    <Search size={21} strokeWidth={1.85} aria-hidden/>
+    <input ref={indexSearch} type="search" autoComplete="off" aria-label="搜索设置" placeholder="搜索设置" value={query}
+       onChange={event=>{indexScroll.current=0;if(indexNav.current)indexNav.current.scrollTop=0;setQuery(event.target.value)}}/>
+    <span className="ink-field-hint" aria-hidden="true"><span>搜索设置</span></span>
+    {query?<button aria-label="清空设置搜索" onPointerDown={e=>e.preventDefault()} type="button" onClick={()=>{indexScroll.current=0;setQuery('');indexSearch.current?.focus()}}><X size={20}/></button>:
+      <VoiceSearch accept={q=>{indexScroll.current=0;if(indexNav.current)indexNav.current.scrollTop=0;setQuery(q)}}
+       settings={()=>{if(indexNav.current)indexScroll.current=indexNav.current.scrollTop;setPhoneIndex?.(false);props.onSectionChange('language-packs')}}/>}
+  </div>:null
   const settingsNavigation = <>
     {filteredGroups.map(group => <div key={group.label} className="studio-settings-nav-group">
       <p>{group.label}</p>
@@ -167,7 +197,7 @@ export default function StudioSettingsDialog(props: StudioSettingsProps) {
 
   return createPortal(
     <StudioPresence kind="fade">{open && (
-    <section aria-label="创作区设置" className="studio-settings-page studio-workspace studio-settings-style fixed inset-0 z-[200] flex h-dvh w-screen overflow-hidden">
+    <section data-phone-index={props.phoneIndex||undefined} aria-label="创作区设置" className="studio-settings-page studio-workspace studio-settings-style fixed inset-0 z-[200] flex h-dvh w-screen overflow-hidden">
       <aside className="studio-settings-sidebar h-full shrink-0 flex-col" aria-label="设置侧栏">
         <div className="studio-settings-sidebar-header">
           <h2 className="studio-settings-sidebar-title">设置</h2>
@@ -180,6 +210,14 @@ export default function StudioSettingsDialog(props: StudioSettingsProps) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
+        {setPhoneIndex?<header className="ink-topline ink-prefbar" data-direct={props.directTool||undefined}>
+          <button className="ink-round" type="button"
+            aria-label={props.directTool==='more'?'返回更多':props.phoneIndex||props.directTool==='workspace'?'返回创作区':'返回设置'}
+            onClick={()=>props.phoneIndex||props.directTool?onClose():setPhoneIndex?.(true)}><ArrowLeft size={22}/></button>
+          <h2>{props.phoneIndex?'设置':title}</h2>
+          <button className="ink-round" aria-label="关闭创作区设置" type="button" onClick={onClose}><span aria-hidden="true">×</span></button>
+        </header>:null}
+        {props.phoneIndex?<><nav ref={indexNav} aria-label="手机设置导航" className="ink-prefnav">{settingsNavigation}</nav>{indexFilter}</>:null}
         <header className="studio-settings-mobile-bar">
           <button type="button" onClick={onClose} aria-label="返回创作区"><ArrowLeft size={16} aria-hidden="true" /></button>
           <details ref={mobileSettingsNav}>
@@ -191,11 +229,11 @@ export default function StudioSettingsDialog(props: StudioSettingsProps) {
           </details>
         </header>
 
-        <main key={props.section} className="scrollbar-none min-h-0 flex-1 overflow-y-auto">
+        <main data-section={props.section} key={props.section} className="scrollbar-none min-h-0 flex-1 overflow-y-auto">
           <div className="studio-settings-main">
             <h1 ref={sectionHeading} tabIndex={-1} className="outline-none">{title}</h1>
             <StudioSettingsFocus.Provider value={props.focus}>
-              {props.section === 'companion' ? <InkSettings/> : <SettingsPanels {...props} />}
+              {props.section === 'notifications' ? <NotificationSettings /> : props.section === 'companion' ? <InkSettings/> : <SettingsPanels {...props} />}
             </StudioSettingsFocus.Provider>
           </div>
         </main>

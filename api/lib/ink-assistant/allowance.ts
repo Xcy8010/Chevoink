@@ -7,6 +7,7 @@ export const day = 86_400_000
 export const paidCaps = { plus: 7_500_000, pro69: 18_000_000, pro149: 37_500_000, pro299: 75_000_000, ultra: 120_000_000 } as const
 export type Plan = 'free' | keyof typeof paidCaps
 export type Policy = { trial: number; proactive: number }
+export const inkPolicy: Readonly<Policy> = { trial: 5_000_000, proactive: 200_000 }
 export type Tariff = { id: string; model: string; routeRevision: string; input: number; output: number; shortWrite: number; hourWrite: number; read: number }
 
 const tokens = z.number().int().min(0).max(100_000_000)
@@ -165,9 +166,10 @@ export function settle(budget: Budget, request: string, metered: Metering, now: 
   return { price, hold }
 }
 
-export function limitReply(plan: Plan, name: string, next?: number): InkReply {
+export function limitReply(plan: Plan, name: string, next?: number, trial?: { cap: number; used: number }): InkReply {
   if (plan === 'free') return {
-    text: '免费体验已经用完啦。我们的对话还在这里，升级套餐后可以再来找我。',
+    text: (trial && trial.used >= trial.cap ? '一次性免费体验额度剩余 0%。' : '一次性免费体验余额不足以继续对话。') +
+      '我们的对话还在这里，升级套餐后可以再来找我。',
     component: { kind: 'limit', upgrade: true },
   }
   const text = plan === 'ultra'

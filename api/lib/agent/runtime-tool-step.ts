@@ -1,5 +1,7 @@
+import { localStyleSelection } from './style-selection.js'
 import { unfinishedBatch, repeatedWritePart } from './write-batch-progress.js'
 import { studioOutboxCommitted } from './studio-events.js'
+import { styleApplyTool, styleCreateTool } from './tools/style-create.js'
 import { styleLearnTool } from './tools/style-learn.js'
 import type { DeviceChapterResult } from '../../../shared/contracts/agent-device-chapter.js'
 import { DataAccessError } from '../prisma.js'
@@ -125,7 +127,7 @@ const adapters: ReadonlyMap<string, AgentTool> = new Map<string, AgentTool>([
   checkedAdapter(researchReportReadTool), checkedAdapter(researchReportSaveTool), checkedAdapter(planExitTool),
   checkedAdapter(platformNovelSearchTool), checkedAdapter(platformNovelReadTool),
   checkedAdapter(qualityFindingFeedbackTool), checkedAdapter(characterVoiceSaveTool), checkedAdapter(experienceAnchorSaveTool),
-  checkedAdapter(styleProfileExtractTool), checkedAdapter(styleLearnTool), checkedAdapter(firstThreePrototypeBuildTool),
+  checkedAdapter(styleProfileExtractTool), checkedAdapter(styleLearnTool), checkedAdapter(styleCreateTool), checkedAdapter(styleApplyTool), checkedAdapter(firstThreePrototypeBuildTool),
   checkedAdapter(researchDossierBuildTool),
   checkedAdapter(novelExportTool),
   checkedAdapter(coverApplyTool), checkedAdapter(coverGenerateTool),
@@ -347,7 +349,7 @@ async function executeGoalDurableToolStep(token: RunLeaseToken, signal: AbortSig
     else if (goalTool) ctx.durableRead = capability
     else if (['execution_context_read', 'chapter_read', 'plan_read', 'novel_get_context', 'chapter_list_summaries', 'memory_search', 'volume_list', 'structure_outline', ...HISTORY_READ_ACTIONS, ...DOMAIN_READ_ACTIONS].includes(call.name)) ctx.durableRead = capability
     else if (call.name === 'ask_user') {
-      if (assistant?.role === 'assistant' && assistant.coverSelectionSource) ctx.writingScope = { ...originalScope, novelDirectionRequired: undefined }
+      if (assistant?.role === 'assistant' && (assistant.coverSelectionSource || localStyleSelection(assistant))) ctx.writingScope = { ...originalScope, novelDirectionRequired: undefined }
     } else if (call.name === 'novel_import') ctx.durableImport = capability
     else if (call.name === 'novel_delete') { /* Prepared here, committed after the heartbeat exits. No legacy execute capability. */ }
     else if ((METADATA_ACTIONS as readonly string[]).includes(call.name)) ctx.durableMetadata = capability

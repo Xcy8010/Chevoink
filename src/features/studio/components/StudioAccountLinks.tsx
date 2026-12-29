@@ -1,3 +1,4 @@
+import { useAccountTrail } from '@/app/navigation-type'
 import { useId, useRef, useState } from 'react'
 import { BookOpen, Bug, ChevronRight, CircleHelp, CircleUserRound, ExternalLink, Gift, IdCard, LifeBuoy, Lightbulb, LogOut } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
@@ -18,7 +19,8 @@ export default function StudioAccountLinks({ onOpen, onOpenProfile, onFeedback }
   onOpenProfile?: () => void
   onFeedback?: (kind: FeedbackKind) => void
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const restored = useAccountTrail()?.resume
+  const [expanded, setExpanded] = useState(!!restored?.cardPending.current && !!restored.helpExpanded)
   const [signingOut, setSigningOut] = useState(false)
   const [logoutFailed, setLogoutFailed] = useState(false)
   const navigate = useNavigate()

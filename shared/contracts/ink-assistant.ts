@@ -1,3 +1,5 @@
+import { contextRefsSchema, validContextRefs } from './context-refs.js'
+import type { DeviceGrant, DeviceOffer } from '../ink-device-plan.js'
 import { z } from 'zod'
 import { startAgentLoopRunSchema } from './schemas.js'
 import { inkDeviceState } from '../ink-device-settings.js'
@@ -39,6 +41,14 @@ export type InkHistoryDelta = { epoch: number; version: number; inbox: InkInbox;
 // failure, so even a delayed second click cannot authorize another retry.
 export const inkRetry = z.strictObject({ epoch: version, request: z.uuid(), attempt: z.uuid().optional() })
 export const inkSeen = z.strictObject({ epoch: version, through: version })
+export const inkApplied = z.strictObject({
+  epoch: version, version, ticket: z.uuid(), surface: z.enum(['profile', 'memory']),
+})
+export type InkApplied = z.infer<typeof inkApplied>
+export const inkReceived = z.strictObject({
+  epoch: version, version, items: z.array(z.strictObject({ id: z.uuid(), ticket: z.uuid() })).min(1).max(16),
+})
+export type InkReceived = z.infer<typeof inkReceived>
 export type InkInbox = { epoch: number; received: number; seen: number }
 export const inkReaction = z.strictObject({ epoch: version, target: source, revision: version, emoji: emoji.nullable() })
 export type InkReaction = z.infer<typeof inkReaction>
@@ -47,14 +57,24 @@ export type InkTag = { revision: number; emoji: string | null; question?: string
 const raster = z.string().max(2_400_000).regex(/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/u)
 const attachment = z.strictObject({ data: raster, reference: raster.optional(), revise: z.boolean() })
   .refine(v => !v.reference || v.revise)
+const situation = z.strictObject({
+  page: z.enum(['studio', 'editor', 'settings', 'assistant', 'community', 'reading', 'account', 'other']),
+  entry: z.enum(['pet', 'sidebar', 'studio', 'chat']),
+  previous: z.enum(['studio', 'editor', 'settings', 'community', 'reading', 'account', 'other']).optional(),
+  setting: z.string().regex(/^[a-z0-9-]{1,50}$/u).optional(),
+  chapter: z.strictObject({ id: ref, savedAt: version.optional(), start: version.optional(), end: version.optional() }).optional(),
+  recent: z.strictObject({ novelId: ref, sessionId: ref.optional(), at: version }).optional(),
+})
+export type InkSituation = z.infer<typeof situation>
 const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('adopt'), ...profile }),
   z.strictObject({ kind: z.literal('profile'), ...profile, version }),
-  z.strictObject({ kind: z.literal('chat'), text: copy(4000), surface: z.enum(['web', 'narrow', 'android', 'windows']).optional(), drawing: direction.optional(), deviceCheck: z.literal(true).optional(), device: inkDeviceState.optional(), novelId: ref.optional(), replyTo: source.optional(), image: attachment.optional(),
+  z.strictObject({ kind: z.literal('chat'), contextRefs: contextRefsSchema.optional(), text: z.string().trim().max(4000).refine(t => !t.includes('\0')), situation: situation.optional(), surface: z.enum(['web', 'narrow', 'android', 'windows']).optional(), drawing: direction.optional(), deviceReceipt: z.uuid().optional(), deviceCheck: z.literal(true).optional(), device: inkDeviceState.optional(), novelId: ref.optional(), replyTo: source.optional(), image: attachment.optional(),
     attachments: startAgentLoopRunSchema.shape.attachments.unwrap().min(1).optional(),
     coverQuestionId: z.uuid().optional(), document: z.strictObject({ name: copy(128), text: copy(4000) }).optional(),
     sessionId: ref.optional(), zone: copy(64).optional() }),
   z.strictObject({ kind: z.literal('remember'), noteId: z.uuid().optional(), scope, label: copy(48), value: copy(640), version }),
+  z.strictObject({ kind: z.literal('assistantMemory'), enabled: z.boolean(), version }),
   z.strictObject({ kind: z.literal('forget'), noteId: z.uuid(), manage: z.literal(true).optional(), version }),
   // A direct author instruction or an explicit selection, never an LLM tool.
   z.strictObject({ kind: z.literal('delegate'), novelId: ref, sessionId: ref, text: copy(4000) }),
@@ -66,6 +86,8 @@ const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('profileAvatarConfirm'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('profileAvatarCancel'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('draftBook'), offerId: z.uuid(), accept: z.boolean() }),
+  z.strictObject({ kind: z.literal('actionConfirm'), offerId: z.uuid() }),
+  z.strictObject({ kind: z.literal('actionCancel'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('studioConfirm'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('studioCancel'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('craftConfirm'), offerId: z.uuid() }),
@@ -88,9 +110,18 @@ const action = z.discriminatedUnion('kind', [
 ])
 
 export const inkCommand = z.strictObject({ id: z.uuid(), epoch: version, action, formId: z.uuid().optional() })
+  .refine(({ action: a }) => a.kind !== 'chat' || !a.contextRefs || !!a.text && validContextRefs(a.text, a.contextRefs))
+  .refine(({ action: a }) => a.kind !== 'chat' || !!a.text ||
+    (!!a.document || !!a.image && !a.image.revise && !a.image.reference) &&
+    !(a.drawing || a.replyTo || a.coverQuestionId || a.attachments || a.device || a.deviceCheck || a.deviceReceipt))
   .refine(c => c.action.kind !== 'chat' || !(c.action.image && c.action.document))
   .refine(({ action: a }) => a.kind !== 'chat' || !a.attachments ||
-    !(a.document || a.image || a.replyTo || a.drawing || a.deviceCheck || a.coverQuestionId))
+    !(a.replyTo || a.drawing || a.deviceCheck || a.coverQuestionId) &&
+    (!a.document || a.attachments.length === 1 && a.attachments[0].kind === 'file' && a.document.name === a.attachments[0].name) &&
+    (!a.image || a.attachments.length === 1 && a.attachments[0].kind === 'image'))
+  .refine(({ action: a }) => a.kind !== 'chat' || (!a.deviceReceipt && !a.deviceCheck && !a.device) ||
+    !!a.device && !a.attachments && !a.replyTo && !a.image && !a.document && !a.coverQuestionId &&
+    (a.deviceReceipt ? !a.deviceCheck : !!a.deviceCheck && !a.device.modified && !a.device.outcome && !a.device.window))
   .refine(c => !c.formId || c.action.kind === 'draw' || c.action.kind === 'remind')
 export type InkCommand = z.infer<typeof inkCommand>
 export type InkAction = InkCommand['action']
@@ -99,13 +130,14 @@ export type InkMemory = {
   id: string; scope: InkScope; label: string; value: string; updated: number
   workTitle?: string; origin?: string; stale?: true
 }
-export type InkMemories = { epoch: number; version: number; items: InkMemory[]; before?: string }
+export type InkMemories = { epoch: number; version: number; items: InkMemory[]; before?: string; memoryTicket?: string }
 export type InkProfile = Pick<Extract<InkAction, { kind: 'profile' }>, 'name' | 'look'>
 export type InkTarget = { sessionId: string; title: string; novelId: string; novelTitle: string }
 export type InkResult = { summary?: string; sources?: { title: string; url: string }[]; covers?: string[] }
 export type InkComponent =
   | { kind: 'greeting' }
   | { kind: 'studio'; label: string }
+  | { kind: 'action'; label: string; detail: string }
   | { kind: 'craft'; label: string }
   | { kind: 'draftBook' }
   | { kind: 'profileAvatar'; url: string }
@@ -138,11 +170,14 @@ export type InkLink = { label?: string } & (
   | { kind: 'chapter'; novelId: string; chapterId: string; title: string }
   | { kind: 'settings'; novelId?: string; page: 'personalization' | 'security' | 'usage' | 'cards' | 'subscription' | 'styles' | 'skills' | 'memory' | 'model' | 'model-assignments' | 'appearance' | 'permissions' | 'archive' | 'profile' | 'companion' | 'packs' }
 )
-export type InkReply = { text: string; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
+export type InkReply = { text: string; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; devicePlan?: DeviceGrant; deviceOffer?: DeviceOffer; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
 export type InkTurn = {
+  contextLabels?: { kind: import('./context-refs.js').ContextRef['kind']; offset: number; name: string }[]
   drawing?: InkDirection
   stamp?: string
   id: string; at: string; message?: string; reply: InkReply; acknowledgement?: string
+  /** Server instants. A resend retains the original admission time and request id. */
+  modelReadAt?: string; ackAt?: string; replyAt?: string; resentAt?: string
   image?: string
   attachmentNames?: string[]
   pending?: boolean
@@ -154,6 +189,13 @@ export type InkTurn = {
   reactions?: Partial<Record<InkSource['side'], InkTag>>
 }
 export type InkView = {
+  /** Head page only. Null when the latest outgoing message cannot be established. */
+  latestUserTurnId?: string | null
+  profileTicket?: string
+  deliveries?: InkReceived['items']
+  pendingReplacement?: { turnId: string; offerId: string }
+  cancellableDevice?: string
+  assistantMemoryDisabled?: boolean
   agreements?: { id: string; kind: 'watch' | 'remind'; repeat?: InkRepeat; text: string; due?: number; zone?: string }[]
   history?: { before?: string }
   inbox: InkInbox

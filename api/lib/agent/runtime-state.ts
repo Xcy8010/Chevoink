@@ -1,6 +1,8 @@
+import { frameSelection, restoreStyleTurn, saveStyleProof, verifyReplayedSelection } from './style-frame-proof.js'
 import { resumeGuidance } from './runtime-interrupted-turn.js'
 import { randomUUID } from 'node:crypto'
 import type { AgentExecutionFrame } from '@prisma/client'
+import { encodeFrame, expandFrame, frameDelta, loadFrameBases, storageDelta } from './runtime-frame-storage.js'
 import { z } from 'zod'
 import { writeBatchesSchema } from './write-batch-progress.js'
 import { replacementDraftSchema } from './replacement-draft.js'
@@ -91,7 +93,7 @@ export function verifySnapshotContent(input: unknown, snapshotHash: string) {
 
 function parseSnapshot(input: unknown) {
   const state = parseSnapshotState(input)
-  return { ...runtimeJson(state), state }
+  return { ...runtimeJson(state), state, selection: frameSelection(input, state.messages.at(-1)) }
 }
 
 export async function readExecutionFrame(tx: RuntimeTx, taskRootId: string, revision: number) {
@@ -101,16 +103,28 @@ export async function readExecutionFrame(tx: RuntimeTx, taskRootId: string, revi
 }
 
 /** Reuse only the row read in this transaction; every receipt/chain check remains live. */
-async function verifyExecutionFrame(tx: RuntimeTx, taskRootId: string, revision: number, frame: AgentExecutionFrame) {
-  const state = verifySnapshotContent(frame.snapshot, frame.snapshotHash)
+export async function verifyExecutionFrame(tx: Pick<RuntimeTx, 'agentExecutionFrame' | 'agentExecutionOutbox' | '$queryRaw'>,
+  taskRootId: string, revision: number, frame: AgentExecutionFrame) {
+  const delta = frameDelta(taskRootId, revision, frame.snapshot)
+  const snapshot = delta ? expandFrame(frame.snapshot, delta,
+    (await loadFrameBases(tx, taskRootId, [delta], verifySnapshotContent)).get(delta.baseRevision)) : frame.snapshot
+  const state = verifySnapshotContent(snapshot, frame.snapshotHash)
   const event = await tx.agentExecutionOutbox.findUnique({ where: { eventKey: `state:${taskRootId}:${revision}` } })
   if (!event || event.taskRootId !== taskRootId || event.type !== 'execution.state.saved'
+    || (frame.taskRootId !== undefined && frame.taskRootId !== taskRootId) || frame.revision !== revision
+    || (frame.originRunId !== undefined && event.runId !== frame.originRunId)
     || runtimeJsonHash(event.payload) !== runtimeJsonHash({ revision, snapshotHash: frame.snapshotHash, previousHash: frame.previousHash })) runtimeError('RUNTIME_RECEIPT_INVALID', '执行快照或事件损坏。')
   if (revision > 0) {
     const previous = await tx.agentExecutionFrame.findUnique({ where: { taskRootId_revision: { taskRootId, revision: revision - 1 } }, select: { snapshotHash: true } })
     if (!previous || previous.snapshotHash !== frame.previousHash) runtimeError('RUNTIME_RECEIPT_INVALID', '执行快照链不连续。')
   } else if (frame.previousHash !== null) runtimeError('RUNTIME_RECEIPT_INVALID', '初始快照链无效。')
-  return { ...frame, state }
+  const active = await restoreStyleTurn(tx, { taskRootId, runId: event.runId, revision, snapshotHash: frame.snapshotHash }, state.messages.at(-1))
+  if (active) state.messages[state.messages.length - 1] = active
+  // Preserve the public frame shape, including the full JSON for callers
+  // that compare the persisted snapshot. No checkpoint content survives here.
+  const verified = { ...frame, snapshot: snapshot as AgentExecutionFrame['snapshot'], state }
+  if (delta) Object.defineProperty(verified, storageDelta, { value: delta })
+  return verified
 }
 const readFrame = readExecutionFrame
 
@@ -149,11 +163,15 @@ export async function assertPendingProviderState(tx: RuntimeTx, taskRootId: stri
   runtimeError('RUNTIME_STATE_CONFLICT', '模型请求与原待执行操作无关，不能跳过恢复位置派发。')
 }
 
-async function insertFrame(tx: RuntimeTx, token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>, revision: number, previousHash: string | null, snapshot: ReturnType<typeof parseSnapshot>) {
+async function insertFrame(tx: RuntimeTx, token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
+  snapshot: ReturnType<typeof parseSnapshot>, previous?: Awaited<ReturnType<typeof readExecutionFrame>>) {
+  const revision = previous ? previous.revision + 1 : 0, previousHash = previous?.snapshotHash ?? null
   await tx.agentExecutionFrame.create({ data: { taskRootId: token.taskRootId, revision, originRunId: token.runId, previousHash,
-    snapshot: snapshot.value, snapshotHash: snapshot.hash } })
+    snapshot: encodeFrame(token.taskRootId, revision, snapshot.value, snapshot.state, previous), snapshotHash: snapshot.hash } })
   await tx.agentExecutionOutbox.create({ data: { id: randomUUID(), taskRootId: token.taskRootId, runId: token.runId,
     eventKey: `state:${token.taskRootId}:${revision}`, type: 'execution.state.saved', payload: { revision, snapshotHash: snapshot.hash, previousHash } } })
+  if (snapshot.selection) await saveStyleProof(tx, { taskRootId: token.taskRootId, runId: token.runId, revision,
+    snapshotHash: snapshot.hash }, snapshot.selection)
 }
 
 export const goalContinuationAdmissionSchema = z.object({
@@ -195,7 +213,7 @@ export async function appendPlacedGoalContinuationFrameInTransaction(tx: Runtime
     role: 'system', content: '目标监督已核对上一轮的已结算结果，原目标仍有未达成项。只沿用原任务合同推进剩余授权事项，复用已保存的成果与回执。按原任务开始时的章节范围核对进度，已保存章节计入原数量，不向后顺延。',
   }] })
   const revision = current.frame.revision
-  await insertFrame(tx, input, revision + 1, current.frame.snapshotHash, next)
+  await insertFrame(tx, input, next, current.frame)
   const saved = await tx.agentExecutionState.updateMany({ where: { taskRootId: current.root.id, revision }, data: { revision: revision + 1 } })
   if (saved.count !== 1) return runtimeError('RUNTIME_STATE_CONFLICT', '目标原执行状态已改变。')
   return readFrame(tx, current.root.id, revision + 1)
@@ -215,6 +233,7 @@ export async function initializeExecutionState(token: RunLeaseToken, input: { co
     const existing = await tx.agentExecutionState.findUnique({ where: { taskRootId: root.id } })
     if (existing) {
       const current = await readState(tx, root.id), initial = await readFrame(tx, root.id, 0)
+      verifyReplayedSelection(initial.state.messages.at(-1), snapshot.selection)
       if (existing.configurationHash !== configurationHash || initial.snapshotHash !== snapshot.hash) runtimeError('RUNTIME_IDENTITY_CONFLICT', '恢复不能替换原始模型配置或初始上下文。')
       return current
     }
@@ -229,7 +248,7 @@ export async function initializeExecutionState(token: RunLeaseToken, input: { co
     taskTurnLimit(budget.policy, budget.budget.checkpointCount)
     if (budget.budget.checkpointCount !== 0 || await tx.agentOperation.count({ where: { taskRootId: root.id } })) runtimeError('RUNTIME_STATE_REQUIRED', '已有执行事实，不能事后补造初始状态。')
     await tx.agentExecutionState.create({ data: { taskRootId: root.id, configuration: configuration.value, configurationHash } })
-    await insertFrame(tx, lease, 0, null, snapshot)
+    await insertFrame(tx, lease, snapshot)
     // The initial frame actually contains the routed resources. Reopening
     // this task returns above and never overwrites later explicit skill loads.
     if (input.skillReceipt) await tx.agentSkillRun.createMany({
@@ -268,7 +287,9 @@ function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
     const replay = await tx.agentExecutionFrame.findUnique({ where: { taskRootId_revision: { taskRootId: lease.taskRootId, revision: revision + 1 } } })
     if (replay) {
       if (replay.previousHash !== expectedHash || replay.snapshotHash !== snapshot.hash) runtimeError('RUNTIME_IDENTITY_CONFLICT', '同一状态转换已绑定不同内容。')
-      return readFrame(tx, lease.taskRootId, revision + 1)
+      const saved = await readFrame(tx, lease.taskRootId, revision + 1)
+      verifyReplayedSelection(saved.state.messages.at(-1), snapshot.selection)
+      return saved
     }
     if (current.head.revision !== revision || current.frame.snapshotHash !== expectedHash) runtimeError('RUNTIME_STATE_CONFLICT', '执行状态已推进，请读取已保存位置。')
     const before = current.frame.state, after = snapshot.state
@@ -322,7 +343,7 @@ function executionStateWrite(token: Pick<RunLeaseToken, 'taskRootId' | 'runId'>,
         if (!attempt?.result || !attempt.resultHash || runtimeJsonHash(attempt.result) !== attempt.resultHash) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '缺少原模型结果回执，不能跳过。')
       } else if (!continued && !deferredReview && (!operation.effectReceipt || runtimeJsonHash(operation.effectReceipt.result) !== operation.effectReceipt.resultHash)) runtimeError('RUNTIME_RECONCILIATION_REQUIRED', '缺少原工具效果回执，不能跳过。')
     }
-    await insertFrame(tx, lease, revision + 1, expectedHash, snapshot)
+    await insertFrame(tx, lease, snapshot, current.frame)
     const updated = await tx.agentExecutionState.updateMany({ where: { taskRootId: lease.taskRootId, revision }, data: { revision: revision + 1 } })
     if (updated.count !== 1) runtimeError('RUNTIME_STATE_CONFLICT', '执行位置并发更新冲突。')
     return readFrame(tx, lease.taskRootId, revision + 1)

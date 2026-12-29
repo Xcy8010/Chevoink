@@ -4,7 +4,7 @@ import { DataAccessError } from '../prisma.js'
 
 export type LiveRunScope = { userId: string; sessionId: string; novelId: string; runId: string }
 export type LiveRunInput = { id: string; messageId: string; prompt: string; attachments: NonNullable<StartAgentLoopRunRequest['attachments']>;
-  chapterId?: string; selection?: NonNullable<StartAgentLoopRunRequest['selection']>; resumeRunId?: string }
+  contextRefs?: StartAgentLoopRunRequest['contextRefs']; referenceData?: string; chapterId?: string; selection?: NonNullable<StartAgentLoopRunRequest['selection']>; resumeRunId?: string }
 export const liveRunMessageId = (id: string, clientRequestId?: string) => `live-${clientRequestId ?? id}`
 
 // Keep targetRunId and AgentMessage on the accepting run for HTTP replays.
@@ -30,14 +30,46 @@ export async function handOffPendingInputs(tx: Prisma.TransactionClient, source:
   }
 }
 
-export async function readPendingRunInputs(tx: Prisma.TransactionClient, scope: LiveRunScope): Promise<LiveRunInput[]> {
-  const rows = await tx.agentQueuedRequest.findMany({ where: pendingInputs(scope), orderBy: { sequence: 'asc' }, select: { id: true, payload: true } })
-  return rows.map(row => {
+export function pendingRunInputRows(tx: Prisma.TransactionClient, scope: LiveRunScope, ids?: string[]) {
+  return tx.agentQueuedRequest.findMany({ where: { ...pendingInputs(scope), ...(ids && { id: { in: ids } }) },
+    orderBy: { sequence: 'asc' }, select: { id: true, revision: true, payload: true } })
+}
+
+export function liveReferenceFailure(code: unknown) {
+  if (code === 'CONTEXT_REF_CHANGED') return '补充未送达，引用已变更或不可用，请重新选择'
+  if (code === 'CONTEXT_REF_PRIVATE') return '补充未送达，引用无读取权限，请核对设置'
+}
+
+export async function readPendingRunInputs(tx: Prisma.TransactionClient, scope: LiveRunScope,
+  pending?: Awaited<ReturnType<typeof pendingRunInputRows>>): Promise<LiveRunInput[]> {
+  const rows = pending ?? await pendingRunInputRows(tx, scope)
+  const rejected: { id: string; revision: number; code: string }[] = []
+  const result: LiveRunInput[] = []
+  // Legacy readers may use a plain client. Finish all reads first so transient
+  // database errors leave the entire batch untouched.
+  for (const row of rows) {
     const input = startAgentLoopRunSchema.parse(row.payload)
-    return { id: row.id, messageId: liveRunMessageId(row.id, input.clientRequestId), prompt: input.prompt, attachments: input.attachments ?? [],
+    let referenceData: string | undefined
+    if (input.contextRefs?.length) {
+      const { checkedAgentRefs } = await import('./context-refs.js')
+      try {
+        referenceData = await checkedAgentRefs(scope.userId, input, tx)
+      } catch (error) {
+        if (!(error instanceof DataAccessError) || !liveReferenceFailure(error.code)) throw error
+        rejected.push({ id: row.id, revision: row.revision, code: error.code })
+        continue
+      }
+    }
+    result.push({ ...(referenceData && { referenceData, contextRefs: input.contextRefs }), id: row.id, messageId: liveRunMessageId(row.id, input.clientRequestId), prompt: input.prompt, attachments: input.attachments ?? [],
       ...(input.chapterId ? { chapterId: input.chapterId } : {}), ...(input.selection ? { selection: input.selection } : {}),
-      ...(input.resumeRunId ? { resumeRunId: input.resumeRunId } : {}) }
-  })
+      ...(input.resumeRunId ? { resumeRunId: input.resumeRunId } : {}) })
+  }
+  for (const { id, revision, code } of rejected) {
+    const changed = await tx.agentQueuedRequest.updateMany({ where: { ...pendingInputs(scope), id, revision },
+      data: { status: 'in_run_cancelled', error: code, revision: { increment: 1 } } })
+    if (changed.count !== 1) throw new DataAccessError(409, 'LIVE_RUN_INPUT_CHANGED', '这条补充的接收状态已变更。')
+  }
+  return result
 }
 
 /** Call after locking the same run row as admission, before committing a successful finish. */

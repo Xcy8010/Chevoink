@@ -1,3 +1,5 @@
+import { readAdminView } from '../admin-read'
+import AdminContentListState from '../components/AdminContentListState'
 import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
@@ -13,8 +15,8 @@ import { useToast } from '@/components/ui/toast-context'
 import { ApiClientError } from '@/app/api-client'
 import type { AdminCommentRow } from '../../../../shared/contracts/index.js'
 import { deleteAdminComment, listAdminComments } from '../api'
-import { AdminCard, AdminConfirmDialog, AdminPageHeader, AdminPager, AdminPanelState } from '../AdminLayout'
-import { formatDateTime } from '../admin-shared'
+import { AdminCard, AdminConfirmDialog, AdminPageHeader, AdminPager } from '../AdminLayout'
+import { formatDateTime, useAdminSession } from '../admin-shared'
 
 const TARGET_TYPE_LABELS: Record<string, string> = {
   novel: '作品评论',
@@ -33,22 +35,25 @@ function commentTypeLabel(comment: AdminCommentRow): string {
 export default function AdminCommentsPage() {
   const toast = useToast()
   const queryClient = useQueryClient()
+  const { admin } = useAdminSession()
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
   const [category, setCategory] = useAdminQueryState('category', '')
   const [page, setPage] = useAdminNumberQuery('page', 1)
   const [pageSize, setPageSize] = useAdminNumberQuery('pageSize', 10)
-  const [pendingDelete, setPendingDelete] = useState<AdminCommentRow | null>(null)
+  const [selection, setPendingDelete] = useState<AdminCommentRow | null>(null)
 
   const query = useQuery({
-    queryKey: ['admin', 'comments', search, category, page, pageSize],
-    queryFn: () =>
+    retry: false,
+    queryKey: ['admin', 'comments', search, category, page, pageSize, admin?.id],
+    enabled: Boolean(admin?.id),
+    queryFn: ctx => readAdminView(ctx, () =>
       listAdminComments({
         search: search || undefined,
         category: category || undefined,
         page,
         pageSize,
-      }),
+      })),
   })
 
   const handlePageSizeChange = (size: number) => {
@@ -73,6 +78,7 @@ export default function AdminCommentsPage() {
   }
 
   const data = query.data
+  const pendingDelete = selection && data?.items.includes(selection) ? selection : null
 
   return (
     <div>
@@ -81,7 +87,7 @@ export default function AdminCommentsPage() {
 
       <div className="wb-community-tools">
         <form onSubmit={event=>{event.preventDefault();filterBy(keyword)}}>
-          <TextInput type="search" aria-label="搜索评论" value={keyword} placeholder="内容 / 作者昵称" onChange={event=>setKeyword(event.target.value)} />
+          <TextInput type="search" aria-label="搜索评论" maxLength={160} value={keyword} placeholder="内容 / 作者昵称" onChange={event=>setKeyword(event.target.value)} />
           <Button type="submit" variant="primary">搜索</Button>
           {search && <Button variant="ghost" type="button" onClick={()=>filterBy('')}>清除</Button>}
         </form>
@@ -89,9 +95,7 @@ export default function AdminCommentsPage() {
       </div>
 
       <AdminCard>
-        <AdminPanelState
-          state={query.isLoading ? 'loading' : query.isError ? 'error' : data && data.items.length === 0 ? 'empty' : 'ready'}
-        >
+        <AdminContentListState query={query} page={page} firstPage={() => setPage(1)}>
           {data ? (
             <>
               <div className="wb-community">
@@ -117,7 +121,7 @@ export default function AdminCommentsPage() {
               />
             </>
           ) : null}
-        </AdminPanelState>
+        </AdminContentListState>
       </AdminCard>
 
       <AdminConfirmDialog

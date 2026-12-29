@@ -1,5 +1,6 @@
+import { noAction, project } from './ink-assistant-personal.fixture.js'
 import { describe, expect, it } from 'vitest'
-import { craftRequest, type CraftOffer } from '../../api/lib/ink-assistant/craft-request.js'
+import { type CraftOffer } from '../../api/lib/ink-assistant/craft-request.js'
 import { pending, safeName, stamp } from '../../api/lib/ink-assistant/craft-plan.js'
 
 const offer: CraftOffer = {
@@ -25,8 +26,12 @@ describe('小墨文笔与技能的工作台快捷操作', () => {
     ['启用「港口称谓」技能', { kind: 'toggle', enable: true, shelf: 'skill', name: '港口称谓' }],
     ['停用技能「港口称谓复查」', { kind: 'toggle', enable: false, shelf: 'skill', name: '港口称谓复查' }],
     ['学习文笔「《雾港来信》文笔」', { kind: 'study', name: '《雾港来信》文笔' }],
-  ] as const)('classifies %s as a preview only', (input, expected) => {
-    expect(craftRequest(input)).toMatchObject(expected)
+  ] as const)('classifies %s as a preview only', async (input, expected) => {
+    const { kind, ...args } = expected
+    const tool = { shelf: 'craft_list', study: 'style_study', sample: 'style_sample', toggle: 'craft_toggle' }[kind]
+    const params = { ...args, ...('name' in args && !args.name && { name: undefined }) }
+    const { request } = await project(input, tool, kind === 'shelf' ? { shelf: 'style', ...params } : params)
+    expect(request).toMatchObject(expected)
   })
 
   it.each([
@@ -36,18 +41,20 @@ describe('小墨文笔与技能的工作台快捷操作', () => {
     '帮我推荐适合海港题材的文笔', '使用技能「港口称谓」写完第三章', '使用“近岸”文笔继续写第三章',
     '创建技能「港口称谓」', '在技能库里选一个帮我创作', '请不要学习文笔「近岸」', '能从现有章节创建文笔吗？',
   ])('leaves %s with the assistant and never treats it as approval', input => {
-    expect(craftRequest(input, { ...offer, command: { kind: 'study', name: '近岸' }, stage: 'apply' })).toBeUndefined()
+    return noAction(input, { craftOffer: { ...offer, command: { kind: 'study', name: '近岸' }, stage: 'apply' } })
   })
 
-  it('uses an explicit fresh paging request only for the same source and filter', () => {
-    expect(craftRequest('下一页')).toBeUndefined()
-    expect(craftRequest('下一页', { ...offer, stage: 'preview' })).toBeUndefined()
-    expect(craftRequest('下一页', offer)).toEqual({
+  it('uses an explicit fresh paging request only for the same source and filter', async () => {
+    const next = async (text: string, craftOffer?: CraftOffer, page?: number) =>
+      (await project(text, 'craft_list', { shelf: 'style', previousPage: true, page }, { craftOffer }, 'author', 1)).request
+    expect(await next('下一页')).toBeUndefined()
+    expect(await next('下一页', { ...offer, stage: 'preview' })).toBeUndefined()
+    expect(await next('下一页', offer)).toEqual({
       ...offer.command, bookTitle: '雾港来信', source: { novelId: 'port', sessionId: 'thread' }, page: 3,
     })
-    expect(craftRequest('第13页', offer)).toMatchObject({ page: 13, search: '海' })
-    expect(craftRequest('上一页', offer)).toMatchObject({ page: 1, search: '海' })
-    expect(craftRequest('启用技能「核对人物」', offer)).not.toHaveProperty('source')
+    expect(await next('第13页', offer, 13)).toMatchObject({ page: 13, search: '海' })
+    expect(await next('上一页', offer, 1)).toMatchObject({ page: 1, search: '海' })
+    expect(await (await project('启用技能「核对人物」', 'craft_toggle', { shelf: 'skill', name: '核对人物', enable: true }, { craftOffer: offer })).request).not.toHaveProperty('source')
   })
 
   it('rejects another owner, an old card, a future card and a changed revision', () => {

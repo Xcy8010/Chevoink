@@ -5,6 +5,7 @@ import type { LibraryPage } from './library.js'
 import { historyPayloadTools, historyText, publicText } from './task-history-copy.js'
 import { readRules, restriction } from './read-policy.js'
 import { historyRows, keywordBatch, pageSize, type HistoryRow } from './task-history-rows.js'
+import { consumeDocument } from './task-history-review.js'
 
 type Db = Prisma.TransactionClient
 type Ref = Extract<Source, { asset: 'task-history' }>
@@ -51,6 +52,10 @@ async function selectRows(db: Db, owner: string, query: LibraryQuery, rules: Rul
     const rows = await historyRows(db, owner, { ...query, page })
     if (page === 1) batches = Math.ceil((rows[0]?.total ?? 0) / keywordBatch)
     for (const source of rows) {
+      if (query.taskHistory?.attachmentText && (source.kind !== 'attachment' || source.data.kind !== 'file' ||
+          source.thread !== query.session || source.novel !== query.novelId || source.data.name !== query.keyword ||
+          query.title && source.title !== query.title || query.titles && !query.titles.includes(source.book) ||
+          publicText(source.data.name) !== source.data.name)) continue
       const row = project(source, rules)
       if (row.limited) continue
       const copy = await visibleText(db, owner, row)
@@ -76,14 +81,25 @@ function excerpt(text: string, keyword: string | undefined, size: number) {
 function original(text: string, page: number) {
   const start = (page - 1) * width
   const edge = (i: number) => /[\uDC00-\uDFFF]/u.test(text.charAt(i)) ? i - 1 : i
-  return { 页码: page, 总页数: Math.ceil(text.length / width), 原文: text.slice(edge(start), edge(start + width)) }
+  return { 页码: page, 总页数: Math.ceil(text.length / width), 原文: text.slice(edge(start), edge(start + width)),
+    ...(start >= text.length && { 提示: '已超出原文分段范围，请按总页数选取。' }) }
 }
 
 export async function readTaskHistory(db: Db, owner: string, query: LibraryQuery, page: LibraryPage, rules: Rules) {
   const history = query.taskHistory!
   const { view, item, attachmentText } = history
+  const ticket = attachmentText && consumeDocument(owner, query)
+  if (attachmentText && (!ticket || restriction(rules, ['read_file']))) {
+    page.restricted = '附件正文读取授权已失效。'
+    return
+  }
   const rows = await selectRows(db, owner, attachmentText && !item ? { ...query, page: 1 } : query, rules)
   const singleFile = attachmentText && view === 'attachments' && (item || rows[0]?.total === 1)
+  if (attachmentText && !item && history.pins && (history.pins.length !== rows.length ||
+      rows.some(row => !history.pins?.some(p => p.index === row.position && p.key === digest(sourceKey(reference(row))))))) {
+    page.changed = true
+    return
+  }
   const total = rows[0]?.total
   const entries: Record<string, unknown>[] = []
   page.pins = []
@@ -99,17 +115,36 @@ export async function readTaskHistory(db: Db, owner: string, query: LibraryQuery
     const entry: Record<string, unknown> = {
       序号: row.position, 作品: publicText(row.book).slice(0, 80), 会话: publicText(row.title).slice(0, 80),
       时间: row.at, 类型: categories[row.kind],
+      ...(row.limited && { 范围: '仅工具名称和状态，详情受读取权限限制。' }),
     }
+    const option = attachmentText && !singleFile ? '附件' + row.position + '（' + row.at.toISOString() + '）' : undefined
+    if (option) entry.选项 = option
     if (singleFile && row.kind === 'attachment') {
-      const { taskDocument } = await import('./task-history-file.js')
-      const doc = await taskDocument(db, owner, row, query.page)
-      if (doc.document) ref.document = doc.document
+      const { documentVersion, taskDocument } = await import('./task-history-file.js')
+      const version = await documentVersion(db, owner, row, query.page)
+      const approved = ticket && ticket.confirmed
       entry.附件 = text
-      entry.正文 = doc.facts ?? '附件无可读文字、已失效或需要作者另行授权。'
+      entry.正文 = '附件无可读文字、已失效或需要作者另行授权。'
+      if (approved) {
+        if (!version || approved.key !== key || approved.page !== query.page || approved.version.kind !== version.kind ||
+            approved.version.stamp !== version.stamp) { page.changed = true; return }
+        const doc = await taskDocument(db, owner, row, query.page, version)
+        if (doc.document && doc.facts) {
+          const evidence = [query.page, version.kind, version.stamp, doc.document] as const
+          ref.document = ['confirmed', digest([owner, key, ...evidence]), ...evidence].join(':')
+          entry.正文 = doc.facts
+        }
+      } else if (version && ticket && [row.book, row.title, query.keyword].every(value =>
+        value && publicText(value) === value && !/[<>/\\\p{Cc}]/u.test(value))) {
+        const range = version.kind === 'file' ? '原附件文字层' : '原文件缺失，仅保存节选'
+        page.documentOffer = { key, version, page: query.page,
+          detail: '《' + row.book + '》「' + row.title + '」' + query.keyword + '（' + row.at.toISOString() +
+            ' 上传）。确认后读取' + range + '第 ' + query.page + ' 页并发给模型回答，使用小墨额度。' }
+      }
     } else if (item) entry.内容 = original(text, query.page)
     else entry.摘录 = excerpt(text, query.keyword, view === 'summary' ? 300 : 220)
     entries.push(entry)
-    page.pins.push({ index: row.position, key })
+    page.pins.push({ index: row.position, key, ...(option && { option }) })
     page.dependencies.push(ref)
   }
   if (query.session && query.novelId) {
@@ -122,7 +157,7 @@ export async function readTaskHistory(db: Db, owner: string, query: LibraryQuery
       页码: attachmentText ? 1 : query.page, ...(entries.length && total != null ? { 总数: total, 总页数: Math.ceil(total / pageSize) } : {}),
       顺序: '第 1 页最新，页内按时间排列。用相同查询条件和序号可回查。',
     }),
-    ...(attachmentText && !singleFile && entries.length ? { 提示: '请作者先按序号选定一个附件。' } : {}),
+    ...(attachmentText && !singleFile && entries.length ? { 提示: '请作者先按序号选定一个附件。逐字按顺序列出本页选项，请本人在五分钟内明确要读几号附件正文。' } : {}),
     本页: entries, ...(!entries.length && { 提示: '此页没有匹配且可展示的记录。' }),
   }
 }
@@ -152,9 +187,15 @@ export async function verifyTaskHistory(db: Db, owner: string, refs: Ref[], acti
     for (const expected of matches) {
       if (expected.id !== ref.id || expected.thread !== ref.thread || expected.novelId !== ref.novelId) continue
       if (expected.document) {
-        const { taskDocument } = await import('./task-history-file.js')
-        const doc = await taskDocument(db, owner, row, 1, expected.document)
-        if (doc.document !== expected.document) continue
+        // A legacy document hash proves content, not authority to reopen it.
+        const [mode, binding, raw, kind, stamp, document, ...extra] = expected.document.split(':')
+        const page = Number(raw)
+        if (row.kind !== 'attachment' || !document || mode !== 'confirmed' || extra.length ||
+            !Number.isSafeInteger(page) || page < 1 || restriction(rules, ['read_file']) ||
+            binding !== digest([owner, digest(sourceKey(ref)), page, kind, stamp, document])) continue
+        const { documentVersion } = await import('./task-history-file.js')
+        const version = await documentVersion(db, owner, row, page)
+        if (!version || version.kind !== kind || version.stamp !== stamp) continue
       }
       keys.add(sourceKey(expected))
     }

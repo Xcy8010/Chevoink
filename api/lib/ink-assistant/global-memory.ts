@@ -11,9 +11,10 @@ import { privateGlobalText, type GlobalMemoryRequest, type GlobalMemoryState, ty
   type MemorySelection } from './global-memory-request.js'
 import { localTime } from './usage-insights.js'
 
-export { globalMemoryDecision, globalMemoryRequest, type GlobalMemoryRequest, type GlobalMemoryState } from './global-memory-request.js'
+export { globalMemoryDecision, type GlobalMemoryRequest, type GlobalMemoryState } from './global-memory-request.js'
 export type MemoryAccess = { version: number; epoch: number; approved: boolean }
-export type GlobalMemoryResult = { text: string; access?: MemoryAccess; state?: GlobalMemoryState; confirm?: { id: string; label: string }; changed?: boolean }
+export type GlobalMemoryResult = { text: string; access?: MemoryAccess; state?: GlobalMemoryState; confirm?: { id: string; label: string }; changed?: boolean; enabled?: boolean
+  choice?: 'unchanged' | 'cancelled'; error?: 'denied' | 'unavailable' | 'conflict' }
 type Result = GlobalMemoryResult
 type Db = Prisma.TransactionClient
 type Proposal = NonNullable<GlobalMemoryState['pending']>
@@ -70,21 +71,21 @@ function listing(owner: string, snapshot: Snapshot, selection: MemorySelection, 
 
 async function itemAction(db: Db, owner: string, command: Item, snapshot: Snapshot, now: number,
   approved?: Proposal): Promise<Result> {
-  if (command.version !== undefined && command.version !== snapshot.revision) return { text: stale }
+  if (command.version !== undefined && command.version !== snapshot.revision) return { error: 'conflict', text: stale }
   const rows = matches(snapshot, command.selection)
   const { change, target, ordinal } = command
   const row = target ? rows.find(item => item.id === target.id && item.revision === target.revision)
     : ordinal ? rows[ordinal - 1] : rows.length === 1 && command.selection.keyword ? rows[0] : undefined
   if (!row) {
-    if (target || approved) return { text: stale }
+    if (target || approved) return { error: 'conflict', text: stale }
     return listing(owner, snapshot, command.selection, change)
   }
-  if (privateGlobalText(row.text)) return { text: hidden }
+  if (privateGlobalText(row.text)) return { error: 'denied', text: hidden }
   if (change.kind !== 'delete' && (change.kind === 'restore') !== !!row.recoveryUntil) {
-    return { text: '只能恢复「最近整理」里仍可恢复的记忆。其他修改请先选择有效条目。' }
+    return { error: 'conflict', text: '只能恢复「最近整理」里仍可恢复的记忆。其他修改请先选择有效条目。' }
   }
   if (change.kind === 'pin' && row.pinned || change.kind === 'unpin' && !row.pinned || change.kind === 'edit' && row.text === change.text) {
-    return { text: '这条全局记忆已是你指定的内容或状态。' }
+    return { choice: 'unchanged', text: '这条全局记忆已是你指定的内容或状态。' }
   }
   if (!approved) {
     const pinned = { ...command, target: { id: row.id, revision: row.revision }, version: snapshot.revision }
@@ -93,7 +94,7 @@ async function itemAction(db: Db, owner: string, command: Item, snapshot: Snapsh
       '准备' + verbs[change.kind] + '创作区全局记忆「' + row.text + '」。' + detail,
       { phase: 'change', version: snapshot.revision, epoch: snapshot.memoryEpoch })
   }
-  if (!target || approved.epoch !== snapshot.memoryEpoch || approved.version !== snapshot.revision) return { text: stale }
+  if (!target || approved.epoch !== snapshot.memoryEpoch || approved.version !== snapshot.revision) return { error: 'conflict', text: stale }
   await applyItem(db, owner, row, change)
   return { text: '已' + verbs[change.kind] + '这条创作区全局记忆。', changed: true }
 }
@@ -111,28 +112,28 @@ async function execute(db: Db, owner: string, request: GlobalMemoryRequest, now:
   const { decision } = request
   const command = decision?.proposal.command ?? request.command
   const { hasAgentPersonalizationCapability } = await import('../app-releases.js')
-  if (!await hasAgentPersonalizationCapability(owner, db)) return { text: '这个版本尚未开放创作区个性化设置。' }
+  if (!await hasAgentPersonalizationCapability(owner, db)) return { error: 'unavailable', text: '这个版本尚未开放创作区个性化设置。' }
   const { read, write } = permissions(command)
   const approval = decision?.proposal
   const approved = approval?.phase === 'change' ? approval : undefined
   const mayWrite = approved || command.action === 'save' || command.action === 'toggle' && command.enabled
   const rules = await readPersonalizationRules(owner, db, mayWrite ? 'update' : 'share')
   const rule = (tool?: string) => rules.find(r => r.toolName === tool)?.permission
-  if (rule(read) === 'deny' || rule(write) === 'deny') return { text: denied }
+  if (rule(read) === 'deny' || rule(write) === 'deny') return { error: 'denied', text: denied }
   if (!approval && rule(read) === 'ask') {
     return propose(owner, command, now, '确认查看全局记忆', '创作区权限要求本人确认后才能读取本次操作涉及的全局记忆或开关。', { phase: 'read' })
   }
   if (command.action === 'toggle' || command.action === 'status' || command.action === 'save') {
     const { settings, revision } = await getAgentPersonalization(owner, db)
     const enabled = settings.memoryEnabled
-    if (approved && approved.version !== revision) return { text: stale }
+    if (approved && approved.version !== revision) return { error: 'conflict', text: stale }
     if (command.action === 'status' || command.action === 'toggle' && enabled === command.enabled) {
-      return { text: '创作区全局记忆当前已' + (enabled ? '开启。' : '关闭。') }
+      return { text: '创作区全局记忆当前已' + (enabled ? '开启。' : '关闭。'), enabled }
     }
     if (command.action === 'save') {
-      if (!enabled) return { text: '创作区全局记忆已关闭，这条没有保存。' }
+      if (!enabled) return { error: 'denied', text: '创作区全局记忆已关闭，这条没有保存。' }
       const epoch = await getPersonalizationMemoryEpoch(owner, db)
-      if (approved && epoch !== approved.epoch) return { text: stale }
+      if (approved && epoch !== approved.epoch) return { error: 'conflict', text: stale }
       if (!approved && rule(write) === 'ask') {
         return propose(owner, command, now, '确认保存全局记忆', '要把「' + command.text + '」保存到创作区全局记忆吗？',
           { phase: 'change', version: revision, epoch })
@@ -158,15 +159,15 @@ async function execute(db: Db, owner: string, request: GlobalMemoryRequest, now:
       approved: approval?.phase === 'read' && rule(read) === 'ask' }
     return result
   }
-  if (command.action !== 'clear') return { text: stale }
+  if (command.action !== 'clear') return { error: 'conflict', text: stale }
   if (!approved) {
-    if (!snapshot.memories.length && !snapshot.archived.length) return { text: '创作区没有可清空的全局记忆。' }
+    if (!snapshot.memories.length && !snapshot.archived.length) return { choice: 'unchanged', text: '创作区没有可清空的全局记忆。' }
     return propose(owner, command, now, '确认清空全部全局记忆',
       '将永久清空创作区全局记忆，包括 ' + snapshot.memories.length + ' 条有效记忆和「最近整理」中 ' +
       snapshot.archived.length + ' 条可恢复记忆。清空后无法恢复，不影响小墨的聊天记忆。',
       { phase: 'change', version: snapshot.revision, epoch: snapshot.memoryEpoch })
   }
-  if (approved.version !== snapshot.revision || approved.epoch !== snapshot.memoryEpoch) return { text: stale }
+  if (approved.version !== snapshot.revision || approved.epoch !== snapshot.memoryEpoch) return { error: 'conflict', text: stale }
   await clearPersonalizationMemories(owner, snapshot.revision, db)
   return { text: '已清空创作区的全部全局记忆。', changed: true }
 }
@@ -187,10 +188,10 @@ export async function memoryAccess(db: Db, owner: string) {
 export async function globalMemoryAction(db: Db, owner: string, request: GlobalMemoryRequest, now = Date.now()): Promise<Result> {
   const { decision } = request
   const command = decision?.proposal.command ?? request.command
-  if (!owner || request.owner !== undefined && request.owner !== owner) return { text: stale }
+  if (!owner || request.owner !== undefined && request.owner !== owner) return { error: 'conflict', text: stale }
   if (decision) {
-    if (!decision.accept) return { text: '已取消。' }
-    if (now < decision.proposal.at || now - decision.proposal.at >= lifetime) return { text: stale }
+    if (!decision.accept) return { choice: 'cancelled', text: '已取消。' }
+    if (now < decision.proposal.at || now - decision.proposal.at >= lifetime) return { error: 'conflict', text: stale }
   }
   if (command.action === 'invalid') return { text: {
     sensitive: hidden, target: '请先查看全局记忆，再按本页序号选定一条。',
@@ -199,10 +200,10 @@ export async function globalMemoryAction(db: Db, owner: string, request: GlobalM
   try { return await execute(db, owner, request, now) }
   catch (error) {
     if (!(error instanceof DataAccessError)) throw error
-    if (error.code === 'PERSONALIZATION_MEMORY_RECOVERABLE') return { text: '这条记忆还在「最近整理」中，可以直接恢复。' }
-    if (error.code === 'PERSONALIZATION_MEMORY_FULL') return { text: '全局记忆已满，请先腾出位置。' }
-    if (error.code === 'PERSONALIZATION_MEMORY_CONFLICT') return { text: '目标内容已经存在，请重新查看全局记忆。' }
-    if (error.code.startsWith('PERSONALIZATION_')) return { text: stale }
+    if (error.code === 'PERSONALIZATION_MEMORY_RECOVERABLE') return { error: 'conflict', text: '这条记忆还在「最近整理」中，可以直接恢复。' }
+    if (error.code === 'PERSONALIZATION_MEMORY_FULL') return { error: 'unavailable', text: '全局记忆已满，请先腾出位置。' }
+    if (error.code === 'PERSONALIZATION_MEMORY_CONFLICT') return { error: 'conflict', text: '目标内容已经存在，请重新查看全局记忆。' }
+    if (error.code.startsWith('PERSONALIZATION_')) return { error: 'conflict', text: stale }
     throw error
   }
 }

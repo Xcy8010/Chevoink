@@ -7,6 +7,7 @@ afterEach(() => vi.clearAllMocks())
 
 function fixture(overrides: Partial<Parameters<typeof createCatalogActions>[0]> = {}) {
   const state: Parameters<typeof createCatalogActions>[0] = {
+    canDeleteChapter: () => true,
     activeNovelId: 'novel', volumes: [], chapters: [], chapterDirty: false, chapterDraft: null,
     selectedChapterId: null, savedPlanFiles: [], setVolumes: vi.fn(), setChapters: vi.fn(),
     setSelectedChapterId: vi.fn(), setServerPlanFiles: vi.fn(), setChapterSaveState: vi.fn(),
@@ -59,6 +60,20 @@ it('creates an empty volume and updates the local list without inventing chapter
   const update = vi.mocked(state.setVolumes).mock.calls[0][0]
   expect(typeof update === 'function' ? update([]) : update).toEqual([{ ...volume, chapterCount: 0, wordCount: 0 }])
   expect(state.setChapterSaveState).toHaveBeenLastCalledWith('saved')
+})
+
+it('rechecks recovery protection at delete dispatch, and ignores the response after an owner change', async () => {
+  const canDeleteChapter = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true).mockReturnValueOnce(false)
+  const { state, actions } = fixture({ chapters: [chapter], canDeleteChapter })
+  await actions.handleDeleteChapterById(chapter.id)
+  expect(api.deleteChapterDraft).not.toHaveBeenCalled()
+  await actions.handleDeleteChapterById(chapter.id)
+  expect(api.deleteChapterDraft).toHaveBeenCalledExactlyOnceWith('novel', 'chapter', 7)
+  expect(state.setChapters).not.toHaveBeenCalled()
+  expect(state.toast.success).not.toHaveBeenCalled()
+  const published = fixture({ chapters: [{ ...chapter, status: 'published' }] })
+  await published.actions.handleDeleteChapterById(chapter.id)
+  expect(api.deleteChapterDraft).toHaveBeenCalledTimes(1)
 })
 
 it('sorts only synchronized plans and reloads their server order', async () => {

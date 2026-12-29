@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { inheritAccess } from './history.js'
-import type { InkInbox, InkReply, InkSource } from '../../../shared/contracts/ink-assistant.js'
+import { finishTrace } from './run-trace.js'
+import { tracePublishedResult } from './trace-evidence.js'
+import type { InkInbox, InkReply, InkSource, InkTurn } from '../../../shared/contracts/ink-assistant.js'
 import type { ControlAccount, ControlJournal, RecordEntry } from './store.js'
 
 type Mailbox = Pick<ControlAccount, 'epoch' | 'inbox'>
+
+export function userBubble(turn: InkTurn) {
+  return Boolean(turn.message || turn.image || turn.attachmentNames?.length)
+}
 
 export function snapshot(account?: Mailbox): InkInbox {
   return { epoch: account?.epoch ?? 0, received: account?.inbox?.received ?? 0, seen: account?.inbox?.seen ?? 0 }
@@ -16,9 +22,50 @@ export function delivered(account: ControlAccount) {
   return ++inbox.received
 }
 
+// A late preview must have exactly one authoritative row. Only transfer
+// a newly delivered offer across ordinary chat, never across a newer
+// decision, cancellation, another card, or a missing history boundary.
+async function movePreview(tx: ControlJournal, origin: RecordEntry, next: RecordEntry, at: number) {
+  const card = next.turn.reply.component
+  if (!card || !['profileAvatar', 'communitySend', 'authorModel', 'global-memory', 'draftBook'].includes(card.kind)) return
+  const current = origin.version === tx.account.version && await tx.canMovePreview(origin.turn.id)
+  const id = next.turn.id
+  const avatar = origin.profileAvatarOffer
+  const community = origin.communitySendOffer
+  const model = origin.authorModelOffer
+  const memory = origin.globalMemory
+  const title = origin.confirmBookTitle
+  delete origin.profileAvatarOffer
+  delete origin.communitySendOffer
+  delete origin.authorModelOffer
+  delete origin.globalMemory
+  delete origin.confirmBookTitle
+  if (origin.tools) delete origin.tools.presentation
+  origin.turn.reply = { text: '' }
+  if (current && card.kind === 'profileAvatar' && avatar?.turnId === origin.turn.id && avatar.deadline > at) {
+    next.profileAvatarOffer = { ...avatar, turnId: id }
+    next.turn.reply = { ...next.turn.reply, component: { ...card, url: '/api/ink-assistant/avatar-previews/' + id } }
+  } else if (current && card.kind === 'communitySend' && community?.turnId === origin.turn.id && community.deadline > at) {
+    next.communitySendOffer = { ...community, turnId: id }
+  } else if (current && card.kind === 'authorModel' && model?.turnId === origin.turn.id && model.deadline > at) {
+    next.authorModelOffer = { ...model, turnId: id }
+  } else if (current && card.kind === 'global-memory' && memory?.pending?.id === card.id) {
+    next.globalMemory = memory
+    // The preview owns this stamp. Its decision replaces it with fresh
+    // evidence, while any independent ancestor must remain authoritative.
+    next.memoryAccess = origin.memoryAccess
+    next.inheritedMemory = origin.inheritedMemory
+  } else if (current && card.kind === 'draftBook' && title && at >= Date.parse(origin.turn.at) && at - Date.parse(origin.turn.at) <= 300000) {
+    next.confirmBookTitle = title
+    next.offerCreatedAt = Date.parse(origin.turn.at)
+  } else {
+    origin.turn.reply = next.turn.reply = { plain: true, text: '这条确认已过期，请重新发起预览。' }
+  }
+}
+
 // A result received after intervening messages belongs at the tail, even if
 // its request is outside this page. Effects and reconciliation stay solely
-// on the originating record. Neither quoted text nor capabilities are copied.
+// on the originating record. A private preview is moved, never duplicated.
 export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: InkReply, at: number,
   side: InkSource['side'] | null, sequence: number, notification?: 'attention') {
   const id = randomUUID()
@@ -27,36 +74,52 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
     ...(side === null && { context: true, memoryRevision: origin.memoryRevision }),
     replySequence: sequence, ...(notification && { notification }), fingerprint: 'reply:' + id,
     turn: {
-      id, at: new Date(at).toISOString(), reply,
+      id, at: new Date(at).toISOString(), replyAt: new Date(at).toISOString(), reply,
       ...(side && { replyTo: { turnId: origin.turn.id, side } }),
       ...(side && side !== 'ink' && { resultOf: origin.turn.id }),
     },
   }
   if (reply.component?.kind === 'passage' && origin.passage) next.passage = origin.passage
+  if (reply.component?.kind === 'action' && origin.actionOffer) next.actionOffer = origin.actionOffer
   if (reply.component?.kind === 'studio' && origin.studioOffer) next.studioOffer = origin.studioOffer
   if (origin.verifiedReward && reply === origin.turn.reply) next.verifiedReward = true
   inheritAccess(next, [origin])
+  if (next.turn.resultOf && reply === origin.turn.reply) await movePreview(tx, origin, next, at)
   await tx.save(next)
   if (notification) await tx.notify?.(id)
   return id
 }
 
-export async function publish(tx: ControlJournal, record: RecordEntry, finishedAt?: number) {
+export async function publish(tx: ControlJournal, record: RecordEntry, finishedAt?: number, createdAt?: number) {
   const { account } = tx
+  if (finishedAt !== undefined) finishTrace(record, finishedAt)
   let notify = false
   if (!record.hidden && account.profile && record.epoch === account.epoch) {
-    if (record.turn.acknowledgement && !record.ackSequence) record.ackSequence = delivered(account)
+    const at = finishedAt ?? createdAt
+    const instant = at === undefined ? record.turn.at : new Date(at).toISOString()
+    if (record.turn.acknowledgement && !record.ackSequence) {
+      record.ackSequence = delivered(account)
+      record.turn.ackAt = instant
+    }
+    // A visible status card changes in place. Polling it does not deliver
+    // another inbox item or replace the first display time with poll time.
+    if ((record.phase === 'queued' || record.phase === 'unknown') &&
+        !record.answeredBy && !record.turn.reply.delivery && record.turn.reply.component) {
+      record.turn.replyAt ??= instant
+    }
     if (record.phase === 'done' && !record.replySequence && !record.turn.reply.delivery &&
         (record.turn.reply.text.trim() || record.turn.reply.component)) {
       record.replySequence = delivered(account)
       notify = Boolean(record.notification)
-      if (finishedAt !== undefined && !record.observation && (record.turn.message || record.turn.acknowledgement)) {
-        const [latest] = await tx.recent(1)
-        if (latest && latest.turn.id !== record.turn.id) {
+      record.turn.replyAt ??= instant
+      if (finishedAt !== undefined && !record.observation && (userBubble(record.turn) || record.turn.acknowledgement)) {
+        const latest = await tx.latestVisibleId()
+        if (latest && latest !== record.turn.id) {
           record.answeredBy = await followUp(tx, record, record.turn.reply, finishedAt,
-            record.turn.message ? 'user' : 'ack', record.replySequence)
+            userBubble(record.turn) ? 'user' : 'ack', record.replySequence)
         }
       }
+      if (finishedAt !== undefined) tracePublishedResult(record, finishedAt)
     }
   }
   await tx.save(record)

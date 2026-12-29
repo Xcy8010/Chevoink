@@ -53,6 +53,8 @@ const groups: Array<[AgentAuthorPhase, string, readonly string[]]> = [
   ['other', '制作封面', ['cover_prompt_set', 'cover_generate', 'cover_apply']],
   ['other', '导出作品', ['novel_export']],
   ['other', '安装写作技能', ['skill_install_writing']],
+  ['save', '创建私有文笔', ['style_create']],
+  ['save', '启用所选文笔', ['style_apply']],
   ['other', '从附件学习文笔', ['style_learn']],
   ['other', '导入作品', ['novel_import']],
   ['other', '管理作品', ['novel_publish', 'novel_archive', 'novel_delete']],

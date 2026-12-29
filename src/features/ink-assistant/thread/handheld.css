@@ -1,0 +1,181 @@
+
+@media(max-width:767px){
+ .sheet.wide .thread{background:var(--ink-paper,#000)}
+ .sheet.wide .thread header{height:145px;padding:0;position:absolute;inset:0 0 auto;z-index:3;background:transparent;pointer-events:none}
+ .sheet.wide .thread header button,.sheet.wide .thread .tools{pointer-events:auto}
+ .sheet.wide .thread .identity{position:absolute;left:50%;top:max(14px,var(--safe-top,0px));transform:translateX(-50%);margin:0;gap:0}
+ .sheet.wide .thread .identity .landing{width:64px;height:64px;margin-bottom:-5px}
+ .sheet.wide .thread .identity .title{border-radius:40px;background:color-mix(in srgb,var(--ink-card,#303030) 94%,transparent);padding:9px 13px;font-size:17px;color:var(--text)}
+ .sheet.wide .thread .identity strong{font-size:17px;font-weight:530}
+ .sheet.wide .thread header #return-studio,.sheet.wide .thread .tools{position:absolute;top:max(15px,var(--safe-top,0px));display:flex;align-items:center;justify-content:center;height:var(--ink-hit,54px);border-radius:60px;box-sizing:border-box;background:var(--ink-card,#303030);border:1px solid var(--ink-frame,#454545);color:var(--text)}
+ .sheet.wide .thread header #return-studio{left:var(--gap-x,22px);width:var(--ink-hit,54px)}
+ .sheet.wide .thread .tools{right:var(--gap-x,22px);gap:0;padding:0 4px}
+ .sheet.wide .thread .tools .ib{width:44px;height:44px}
+ .sheet.wide .thread :is(.tools .ib,.pop button,#attach){
+   background:none!important;border-radius:0;box-shadow:none!important;transition:opacity .14s ease,transform .16s ease;
+   -webkit-tap-highlight-color:transparent
+ }
+ .sheet.wide .thread :is(.tools .ib,.pop button,#attach):active{opacity:.58;transform:scale(.955)}
+ .sheet.wide .thread :is(.tools .ib,.pop button,#attach):focus-visible{outline:2px solid currentColor;outline-offset:-4px}
+ .sheet.wide .thread .ib svg{width:22px;height:22px;stroke-width:1.8}
+ .sheet.wide .thread .pop{top:76px;right:var(--gap-x,22px);border-radius:22px;z-index:8;font-size:16px}
+ .sheet.wide .thread .pop button{min-height:44px}
+ .sheet.wide .thread .history{--ink-mid:calc(max(15px,var(--safe-top,0px)) + var(--ink-hit,54px) / 2);--ink-head-edge:calc(var(--ink-mid) + 94px);padding:0 14px;scroll-padding-top:calc(var(--ink-head-edge) + 16px)}
+ .sheet.wide .thread .history .paper{padding:calc(var(--ink-head-edge) + 16px) 0 21px}
+ .sheet.wide .thread .history .bubble{font-size:var(--type,18px);max-width:81%;line-height:1.46;border-radius:clamp(21px,6.8vw,30px);padding:13px 18px}
+ .sheet.wide .thread .history .bubble.ink{background:var(--ink-card,#303030)}
+ .sheet.wide[data-ink-phone]{--ink-outgoing:#00a4ee}
+ .sheet.wide .thread .history .bubble.user{background:var(--ink-outgoing,#009fe8);color:white}
+ .sheet.wide[data-ink-phone] .rx-stack>.bubble.user:not(.story-media){background:var(--ink-outgoing);color:white}
+ .sheet.wide .thread .history .bubble .content{font-size:inherit;line-height:inherit}
+ .sheet.wide .thread footer{padding:0 var(--gap-x,22px);margin:0;background:transparent}
+}
+
+@media(max-width:767px){
+  /* The thread stays the same height while the independent inspector passes
+     over the tab bar. This also keeps the original reading offset intact. */
+  :host([data-docked]) .sheet.wide[data-ink-phone]{
+    background:transparent;pointer-events:none;align-items:flex-start
+  }
+  :host([data-docked]) .sheet.wide[data-ink-phone] .thread{
+    height:calc(100% - var(--ink-nav));pointer-events:auto;
+  }
+  :host([data-docked]) .sheet.wide[data-ink-phone] .thread[data-ink-typing]{height:calc(100% - var(--ink-bottom))}
+  :host([data-docked]) .sheet.wide[data-ink-phone] .drawer{
+    inset:0;width:100%;height:100%;min-width:0;max-width:none;
+    padding:max(0px,var(--safe-top,0px)) max(0px,env(safe-area-inset-right)) max(16px,var(--sheet-spare,0px)) max(0px,env(safe-area-inset-left));
+    pointer-events:auto;background:var(--ink-paper,#000);border:0;box-shadow:none;
+  }
+  .sheet.wide[data-ink-phone] .drawer #fold{
+    display:flex;align-items:center;justify-content:center;position:absolute;z-index:4;
+    top:max(15px,var(--safe-top,0px));left:var(--gap-x,22px);right:auto;
+    width:var(--ink-hit,54px);height:var(--ink-hit,54px);border-radius:50%;
+    background:var(--ink-card,#303030);border:1px solid var(--ink-frame,#474747);
+    color:var(--ink-primary,currentColor);transition:transform .16s ease;
+  }
+  .sheet.wide[data-ink-phone] .drawer #fold svg,
+  .sheet.wide[data-ink-phone] .thread header #return-studio svg{width:26px;height:26px;stroke-width:1.86}
+  .sheet.wide[data-ink-phone] :is(#fold,#return-studio):active{transform:scale(.935)}
+  .sheet.wide[data-ink-phone] .drawer .person{padding-top:clamp(20px,4.2dvh,42px)}
+  .sheet.wide[data-ink-phone] .person .profilepic{width:76px;height:76px}
+  .sheet.wide[data-ink-phone] .drawer .tabs{gap:2px;justify-content:center;max-width:100%;margin-inline:10px}
+  .sheet.wide[data-ink-phone] .drawer .tabs button{min-height:44px;font-size:clamp(15px,4.2vw,17px)}
+  .sheet.wide[data-ink-phone] .drawer .rail{display:none}
+  @media(max-height:490px){
+    .sheet.wide[data-ink-phone] .drawer .person{padding-top:6px}
+    .sheet.wide[data-ink-phone] .person .profilepic{height:38px;width:38px}
+    .sheet.wide[data-ink-phone] .drawer .tabs{margin-block:3px}
+  }
+  @media(prefers-reduced-motion:reduce){
+    :host([data-docked]) .sheet.wide[data-ink-phone] .thread,.sheet.wide[data-ink-phone] .drawer #fold{transition:none}
+  }
+}
+
+@media (max-width:767px) {
+  .sheet.wide .thread :is(.history,.rx-stack) .bubble:not(.story-media,.waiting),
+  .sheet.wide .thread :is(.history,.rx-stack) .bubble:not(.story-media,.waiting) .content {
+    font-size:16.5px;
+    line-height:24px;
+    font-weight:415;
+  }
+  .sheet.wide .thread .bubble .rx-message-time {
+    position:absolute;
+    bottom:10px;
+    inset-inline-start:calc(100% + 8px);
+    font-family:inherit;
+    font-size:12px;
+    line-height:18px;
+    font-weight:450;
+    font-variant-numeric:tabular-nums;
+    color:var(--sub);
+    white-space:nowrap;
+    pointer-events:none;
+  }
+  .sheet.wide .thread .bubble.user .rx-message-time {
+    inset-inline-start:auto;
+    inset-inline-end:calc(100% + 8px);
+  }
+  .sheet.wide .thread .bubble[data-msg]:not(:focus-visible) .rx-tools:not(:focus-within) {
+    opacity:0;
+    pointer-events:none;
+  }
+  .sheet.wide .thread .bubble[data-msg] a { -webkit-touch-callout:default }
+  .sheet.wide .thread .rx-touch-actions {
+    display:flex;
+    border-top:1px solid var(--stroke);
+  }
+  .sheet.wide .thread .rx-touch-actions button {
+    display:flex;
+    width:50%;
+    height:44px;
+    gap:8px;
+    border:0;
+    border-radius:0 0 0 22px;
+    font-size:15px;
+    color:var(--text);
+  }
+  .sheet.wide .thread .rx-touch-actions .rx-touch-reply {
+    border-radius:0 0 22px 0;
+    border-inline-start:1px solid var(--stroke);
+  }
+  .sheet.wide .thread .rx-copy-icon {
+    position:relative;
+    width:11px;
+    height:12px;
+    margin:-3px 3px 0 0;
+    border:1.25px solid currentColor;
+    border-radius:3px;
+  }
+  .sheet.wide .thread .rx-copy-icon::after {
+    content:"";
+    position:absolute;
+    inset:3px -4px -4px 3px;
+    border:1.25px solid currentColor;
+    border-radius:3px;
+    background:var(--rx-surface);
+  }
+}
+
+@media(max-width:767px) {
+ .sheet.wide .thread{--bar-duration:var(--ink-focus-ms,275ms);--ease:cubic-bezier(.25,.62,.28,1)}
+ .sheet.wide .thread .composeLine{gap:2px;align-items:center}
+ .sheet.wide .thread #attach,.sheet.wide .thread #send{height:42px;width:42px;min-width:42px;max-height:42px;flex:0 0 42px;border-radius:50%;aspect-ratio:1}
+ .sheet.wide .thread .composeLine textarea{font-size:17px;line-height:26px;min-height:40px;padding:5px 6px 9px}
+
+ .sheet.wide .thread .composeLine #send{height:36px;width:36px;min-width:36px;flex-basis:36px;margin:4px 6px 4px 14px}
+ .sheet.wide .thread .composeLine #attach{width:44px;height:44px;max-height:44px;flex-basis:44px}
+ .sheet.wide .thread .composeLine #attach svg{width:30px;height:30px;stroke-width:1.85}
+ .sheet.wide .thread .composeLine #send svg{height:22px;width:22px}
+ .sheet.wide .thread .composer{min-height:58px;padding:6px 7px;border-radius:30px;background:var(--ink-card,#303030);border-color:var(--ink-frame,#454545)}
+ .sheet.wide .thread .composeLine #ink-mic{width:40px;height:44px;align-self:flex-end;flex-shrink:0;transition:margin-right .2s var(--ease)}
+ @media(hover:none){.sheet.wide .thread .composeLine .ib:hover:not(:active){background:transparent}}
+ .sheet.wide .thread .composeLine #ink-mic svg{width:28px;height:28px;stroke-width:1.85}
+ .sheet.wide .thread .composeLine[data-empty] #ink-mic{margin-right:-54px}
+ .sheet.wide .thread .composeLine #send:enabled{background:var(--ink-outgoing,#00a2ef);color:white}
+ .sheet.wide .thread .composeLine[data-empty] #send{opacity:0;visibility:hidden;transform:scale(.65);pointer-events:none}
+ .sheet.wide .thread .composeLine .ink-compose-hint[hidden]{max-width:calc(100% - 112px);text-overflow:ellipsis;overflow:hidden}
+ :host-context([data-studio-reduced-motion=true]) .sheet.wide .thread footer *{transition:none!important;animation:none!important}
+ .sheet.wide .thread footer{contain:layout;transition:padding-inline var(--bar-duration) var(--ease)}
+ .sheet.wide .thread footer:has(.composeLine :is(textarea,.ink-rich):focus){padding-inline:max(10px,calc(var(--gap-x,22px) - 7px))}
+ .sheet.wide .thread form.composer{transition:border-color .2s,border-radius var(--bar-duration) var(--ease),background-color .2s}
+ .sheet.wide .thread form.composer:has(:is(textarea,.ink-rich):focus){border-radius:25px;border-color:color-mix(in srgb,var(--text) 22%,transparent)}
+ .sheet.wide .thread .composeLine{position:relative}
+ .sheet.wide .thread .composeLine textarea{min-width:0;caret-color:var(--text);overflow:auto;scrollbar-width:none;text-align:left}
+ .sheet.wide .thread .composeLine[data-multiline] textarea{padding:2px 42px 2px 6px}
+ .sheet.wide .thread .composeLine textarea:placeholder-shown:focus{animation:ink-caret var(--bar-duration) ease}
+ .sheet.wide .thread .composeLine textarea:has(+.ink-compose-hint)::placeholder{opacity:0}
+ .sheet.wide .thread .composeLine .ink-compose-hint[hidden]{
+   display:block!important;pointer-events:none;position:absolute;left:50%;top:calc(50% - 2px);
+   transform:translate(-50%,-50%);white-space:nowrap;font-size:17px;line-height:26px;color:var(--ink-secondary,#b1b1b1);
+   transition:transform var(--bar-duration) var(--ease),opacity .135s
+ }
+ .sheet.wide .thread .composeLine textarea:is(:focus,:not(:placeholder-shown))+.ink-compose-hint[hidden]{/* The thread is the stable inline-size container. Keep the centre fixed while footer padding animates. */transform:translate(calc(max(10px,var(--gap-x,22px) - 7px) + 60px - 50cqw),-50%)}
+ .sheet.wide .thread .composeLine textarea:not(:placeholder-shown)+.ink-compose-hint[hidden]{opacity:0;transition-duration:0s}
+ .sheet.wide .thread .composeLine #send{align-self:flex-end;margin-bottom:4px;transition:opacity .15s,transform .2s var(--ease),visibility .15s,background-color .1s}
+ .sheet.wide .thread .composeLine #attach{align-self:flex-end}
+ .sheet.wide .thread .composeLine #send svg{transition:transform .235s var(--ease)}
+ .sheet.wide .thread .composeLine #send:disabled svg{transform:translateY(1.5px) scale(.9)}
+ .sheet.wide .thread .composeLine #send:active:not(:disabled){transform:scale(.93)}
+ @keyframes ink-caret{from{caret-color:transparent}65%{caret-color:transparent}to{caret-color:var(--text)}}
+ @media(prefers-reduced-motion:reduce){.sheet.wide .thread footer,.sheet.wide .thread footer *{transition:none!important;animation:none!important}}
+}

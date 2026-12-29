@@ -4,6 +4,13 @@ type SaveParticipant = () => boolean | Promise<boolean>
 const participants = new Set<SaveParticipant>()
 let installed = false
 let busy = false
+let chapterExitCheck: (() => boolean) | undefined
+
+// The recovery module owns the document's copies, even after leaving Studio.
+// Replace its check on module reload and keep Studio out of the startup bundle.
+export function setDesktopChapterExitCheck(check: () => boolean) {
+  chapterExitCheck = check
+}
 
 /** Only mounted Windows editors participate; no changes to Web/Android save semantics. */
 export function registerDesktopSave(participant: SaveParticipant): () => void {
@@ -33,7 +40,9 @@ export async function flushDesktopSaves(): Promise<boolean> {
       new Promise<boolean[]>((resolve) => { timer = setTimeout(() => resolve([false]), 7500) }),
     ])
     // A route change during the handshake invalidates the acknowledgement.
-    return !changed && owners.length === participants.size && owners.every((owner) => participants.has(owner)) && results.every(Boolean)
+    if (changed || owners.length !== participants.size || owners.some(owner => !participants.has(owner)) || !results.every(Boolean)) return false
+    // A mounted editor may have retired its last volatile copy during this flush.
+    try { return !chapterExitCheck || chapterExitCheck() === true } catch { return false }
   } finally {
     clearTimeout(timer)
     for (const type of changeEvents) document.removeEventListener(type, markChanged, true)

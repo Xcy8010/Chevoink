@@ -1,6 +1,8 @@
 import { Router, type Request } from 'express'
 import { z } from 'zod'
-import { getPublicSessionUserId, requireDeviceIdentity, requireSessionUserId } from '../auth-session.js'
+import { getPublicSessionUserId, isDeviceSessionActive, requireDeviceIdentity, requireSessionUserId } from '../auth-session.js'
+import { sessionBinding, type DeviceOrigin } from './device-control.js'
+import { deviceDecision } from '../../../shared/ink-device-plan.js'
 import { assertGovernanceAllowed } from '../governance-access.js'
 import { hasForegroundSession, notifyInkStudioCommitted } from '../live-configuration.js'
 import { buildSuccess, createRequestId } from '../http.js'
@@ -8,7 +10,9 @@ import { parseBody } from '../parse-body.js'
 import { sendRouteError } from '../route-error.js'
 import { DataAccessError } from '../prisma.js'
 import { inkStorageReady } from './availability.js'
-import { inkCommand, inkHistoryCheck, inkReaction, inkRetry, inkSeen } from '../../../shared/contracts/ink-assistant.js'
+import { inkApplied, inkCommand, inkHistoryCheck, inkReaction, inkReceived, inkRetry, inkSeen } from '../../../shared/contracts/ink-assistant.js'
+import { recordClientTrace } from './trace-store.js'
+import { syncTicket } from './run-trace.js'
 import { noticeWorker } from './worker.js'
 import { inkNotices, noticeClaim, noticeSetting } from './notices.js'
 import { snapshot } from './inbox.js'
@@ -96,20 +100,29 @@ export function inkAssistantModule(db: PrismaClient, policy: Policy, approvedMod
     })
   }
   const render = (req: Request, result: Parameters<typeof renderForClient>[0]) => renderForClient(result, req.get('X-Ink-Controls'))
+  function deviceOrigin(req: Request, owner: string): DeviceOrigin {
+    const identity = requireDeviceIdentity(req)
+    if (identity.userId !== owner) throw new DataAccessError(403, 'INK_SESSION_CHANGED', '登录状态已变化。')
+    return { session: sessionBinding(identity), active: () => isDeviceSessionActive(identity, db),
+      supportsClaim: req.get('X-Ink-Device') === '1' }
+  }
   routes('get', '/', async (owner, req) => {
     const query = parseBody(z.strictObject({ before: z.uuid().optional() }), req.query, '未找到这段对话。')
-    return render(req, await service.view(owner, query.before))
+    const session = !query.before && req.get('X-Ink-Device') === '1' ? deviceOrigin(req, owner).session : undefined
+    return render(req, await service.view(owner, query.before, session))
   })
   routes('get', '/memories', (owner, req) => {
     const query = parseBody(z.strictObject({ before: z.uuid().optional() }), req.query, '未找到这段记忆。')
     return service.memories(owner, query.before)
   })
   routes('get', '/identity', async owner => {
-    const [row] = await db.$queryRaw<Pick<Account, 'profile' | 'epoch' | 'version' | 'inbox' | 'silence' | 'quietOnce'>[]>`
+    const [row] = await db.$queryRaw<Pick<Account, 'profile' | 'epoch' | 'version' | 'inbox' | 'silence' | 'quietOnce' | 'syncReceipt'>[]>`
       SELECT data->'profile' AS profile, (data->>'epoch')::int AS epoch, (data->>'version')::int AS version,
+        data->'syncReceipt' AS "syncReceipt",
         data->'inbox' AS inbox, data->'silence' AS silence, data->'quietOnce' AS "quietOnce" FROM ink_assistant_accounts WHERE owner = ${owner}
     `
     return { profile: row?.profile ?? null, epoch: row?.epoch ?? 0, version: row?.version ?? 0, inbox: snapshot(row), silence: row?.silence ?? null,
+      profileTicket: row && syncTicket(row, 'profile', Date.now()),
       ...(row?.quietOnce && row.quietOnce.end > Date.now() && { quietOnce: row.quietOnce }) }
   })
   routes('get', '/access', async owner => {
@@ -126,19 +139,29 @@ export function inkAssistantModule(db: PrismaClient, policy: Policy, approvedMod
     render(req, await service.checkHistory(owner, parseBody(inkHistoryCheck, req.body, '未能核对会话。'))))
   routes('post', '/seen', (owner, req) =>
     service.seen(owner, parseBody(inkSeen, req.body, '未能更新已读状态。')))
+  routes('post', '/receipt', async (owner, req) => {
+    const receipt = parseBody(z.union([inkApplied, inkReceived]), req.body, '请检查回执。')
+    await recordClientTrace(db, owner, receipt, Date.now())
+    return { ok: true }
+  })
   routes('post', '/reactions', (owner, req) =>
     service.react(owner, parseBody(inkReaction, req.body, '表情没有送达，请再试一次。')))
   routes('post', '/reactions/review', (owner, req) =>
     service.reviewReaction(owner, parseBody(inkReaction, req.body, '请检查这条消息的表情。')))
-  routes('post', '/commands', async (owner, req) =>
-    render(req, await service.execute(owner, parseBody(inkCommand, req.body, '请检查消息内容后再试。'))))
+  routes('post', '/commands', async (owner, req) => {
+    const command = parseBody(inkCommand, req.body, '请检查消息内容后再试。')
+    const origin = command.action.kind === 'chat' && command.action.device ? deviceOrigin(req, owner) : undefined
+    return render(req, await service.execute(owner, command, origin))
+  })
+  routes('post', '/device', (owner, req) =>
+    service.deviceControl(owner, deviceOrigin(req, owner), parseBody(deviceDecision, req.body, '设备操作已变化。')))
   routes('post', '/retry', async (owner, req) =>
     render(req, await service.retry(owner, parseBody(inkRetry, req.body, '请确认要重试的消息。'))))
   routes('get', '/status/:request', async (owner, req) => {
     const request = parseBody(z.uuid(), req.params.request, '未找到这条消息。')
     const epoch = req.query.epoch === undefined ? undefined
       : parseBody(z.coerce.number().int().nonnegative(), req.query.epoch, '请检查当前会话。')
-    return render(req, await service.status(owner, request, epoch))
+    return render(req, await service.status(owner, request, epoch, deviceOrigin(req, owner).session))
   })
   return { router, service, notices }
 }

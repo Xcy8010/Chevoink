@@ -74,7 +74,7 @@ import { DataAccessError, prisma } from '../prisma.js'
 import { assertAdmittedModelVersion, assertQueuedModelVersion, assertRunModelNotArchived, freshSystemModelTier } from '../model-lifecycle.js'
 import { readBoundModelPrice, tokenPriceSchema } from '../billing/token-price.js'
 import { assertCreditAccess, getDefaultAgentModelTier, getModelTierRuntime } from '../credits.js'
-import { getRunEventBus, loadPersistedEvents, prepareRunEventResume, loadServerRunNotices, publicRunEvent } from './events.js'
+import { getRunEventBus, readPersistedEventBatches, readReplayFallback, replayUsage, prepareRunEventResume, loadServerRunNotices, publicRunEvent } from './events.js'
 import {
   countActiveRunsByUser,
   getActiveRun,
@@ -149,6 +149,10 @@ const persistedStartSchema = startAgentLoopRunSchema.extend({
   modelAssignments: frozenModelAssignmentsSchema.optional(),
 })
 
+function hasLibrarySelection(input: StartAgentLoopRunRequest) {
+  return Boolean(input.contextRefs?.some(ref => ['create_skill', 'create_style', 'style'].includes(ref.kind)))
+}
+
 function readAdmittedStart(run: AgentRunRecord): StartAgentLoopRunRequest | undefined {
   if (run.startRequest == null) return undefined
   const parsed = persistedStartSchema.safeParse(run.startRequest)
@@ -220,9 +224,9 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   const styleFiles = input.mode === 'build' && (!goalBinding || goalBinding.trigger === 'author') && !session.spawnedFromRunId
     ? eligibleStyleFiles(input.attachments) : []
   const skillAttachment = input.attachments?.find(file => file.kind === 'file')
-  const writingSkillSource = skillAttachment?.name ?? (/联网|网上|搜索|查找|外部|下载|https?:|GitHub|导入/iu.test(input.prompt) ? '外部写作模板' : undefined)
+  const writingSkillSource = skillAttachment?.name
   const scoped = getToolsForAgent(agent, input.mode, resolveAgent2FeatureFlags(userId), { goalOwned: Boolean(goalBinding) })
-    .filter(tool => tool.name !== 'skill_install_writing' || (!goalBinding || goalBinding.trigger === 'author')
+    .filter(tool => !['skill_install_writing', 'style_create', 'style_apply'].includes(tool.name) || (!goalBinding || goalBinding.trigger === 'author')
       && !session.spawnedFromSessionId)
     .filter(tool => tool.name !== 'style_learn' || styleFiles.length > 0)
     .filter(tool => !session.spawnedFromSessionId || !ORCHESTRATION_TOOL_NAMES.has(tool.name))
@@ -248,7 +252,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
   // Freeze the same task ceiling as the ordinary loop before applying the
   // session/goal ceilings. Existing saved configurations return above intact.
   const contextRead = executionContextReadForTask(spec.scope, Boolean(deviceLease))
-  const importFiles = input.mode === 'build' && (!goalBinding || goalBinding.trigger === 'author') && !session.spawnedFromRunId
+  const importFiles = !hasLibrarySelection(input) && input.mode === 'build' && (!goalBinding || goalBinding.trigger === 'author') && !session.spawnedFromRunId
     ? currentImportFiles(input.prompt, input.attachments) : []
   const initialImportUrl = importFiles[0]
   const sessionTools = applySessionToolPolicy(restrictToolsToTask([...scoped, contextRead], spec, input.mode), input.mode, session.toolPolicy,
@@ -288,7 +292,7 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
     modelTier: runtime.tier, modelName: runtime.modelName, modelProvider: runtime.provider, contextWindowTokens: runtime.contextWindowTokens,
     sessionMaterialReads: async () => allowedSessionMaterialReads(tools, input.mode),
     freezeEmptyChapter: tools.some(tool => tool.name === 'chapter_write' && tool.permission[input.mode] !== 'deny'),
-    maxOutputTokens, toolDefinitionTokens, pinnedSkillIds: input.pinnedSkillIds })
+    maxOutputTokens, toolDefinitionTokens, contextRefs: input.contextRefs, pinnedSkillIds: input.pinnedSkillIds })
   console.info('[agent-context-timing]', { runId, ...assembled.timings })
   console.info('[agent-context-input]', assembled.inputEstimates ?? {})
   if (agent.type === 'orchestrator') {
@@ -296,6 +300,14 @@ export async function initializePersistedLoopRun(userId: string, runId: string, 
     insertSubagentCatalog(assembled.messages, catalog, 'system')
   }
   const nextPromptMarker = predictNextPrompt ? addNextPromptInstruction(assembled.messages, env.appEnv !== 'production' || spec.scope.agentReviewReadback === 1) : undefined
+  if (assembled.styleChoice) {
+    if (['ask_user', 'style_apply'].every(name => toolAuthority.some(tool => tool.name === name && tool.permission !== 'deny'))) {
+      const { styleSelectionTurn } = await import('./style-selection.js')
+      assembled.messages.push(styleSelectionTurn({ sourceId: runId, candidate: assembled.styleChoice }))
+    } else {
+      assembled.messages.push({ role: 'system', content: '当前模式或会话权限不允许切换文笔。冲突引用未生效，不得使用未选规则。' })
+    }
+  }
   await initializeDurableTask({ userId, runId, sourceMessageId: original.id, tokenBudget: input.tokenBudget })
   const lease = deviceLease ?? await acquireRunLease({ userId, runId, ownerId: durableProcessOwner, claimId: randomUUID() })
   try {
@@ -538,7 +550,7 @@ export async function startLoopRunLocked(
     const source = await findOwnedLoopRun(userId, input.resumeRunId)
     if (!input.clientRequestId || input.sessionId !== source.sessionId || input.novelId !== source.novelId || source.runtimeProtocolVersion !== 1 || !source.taskRootId)
       throw new DataAccessError(409, 'STALE_RESUME_TARGET', '\u8fd9\u6761\u6d88\u606f\u4e0e\u5f53\u524d\u6682\u505c\u4efb\u52a1\u4e0d\u4e00\u81f4\uff0c\u8bf7\u5237\u65b0\u540e\u518d\u8bd5\u3002')
-    if (input.publicWebQuestion || input.pinnedSkillIds?.length || input.pinnedSubagentId)
+    if (input.contextRefs?.length || input.publicWebQuestion || input.pinnedSkillIds?.length || input.pinnedSubagentId)
       throw new DataAccessError(409, 'RESUME_SCOPE_CONFLICT', '\u72ec\u7acb\u8054\u7f51\u67e5\u8bc1\u6216\u6307\u5b9a\u65b0\u7684\u6280\u80fd\u3001\u5b50\u0020\u0041\u0067\u0065\u006e\u0074\u0020\u9700\u8981\u65b0\u4efb\u52a1\uff0c\u8bf7\u53e6\u884c\u53d1\u9001\uff0c\u539f\u6682\u505c\u4efb\u52a1\u53ca\u8fdb\u5ea6\u4ecd\u5728\u3002')
     await assertManagedAttachmentsAccess(input.attachments, userId)
     // A repeated network submission must return the previously admitted author
@@ -574,6 +586,11 @@ export async function startLoopRunLocked(
     const prior = await readAuthorRequest(prisma, userId, input, clientInputHash)
     if (prior) return replayAuthorRequest(prior)
   }
+  if (input.contextRefs?.length) {
+    const { validateSelection, checkedAgentRefs } = await import('./context-refs.js')
+    input = validateSelection(input)
+    await checkedAgentRefs(userId, input)
+  }
   const orphanedSelection = !input.chapterId?.trim() && !!input.selection
   if (orphanedSelection) input = { ...input, selection: null }
   let steering: StartAgentLoopRunRequest | undefined
@@ -585,6 +602,7 @@ export async function startLoopRunLocked(
     steering = resolved.steering
     if (resolved.admission) options = { ...options, goal: resolved.admission }
   }
+  if (steering?.contextRefs?.length) throw new DataAccessError(409, 'CONTEXT_REFERENCES_REQUIRE_NEW_RUN', '目标任务的补充不能改变原执行范围，请在独立任务里发送引用。')
   const session = await prisma.agentSession.findFirst({
     where: { id: input.sessionId, userId },
   })
@@ -892,12 +910,14 @@ export async function startLoopRunLocked(
       // Every fresh request keeps its original effect interpretation, including
       // chat and plans. Async bootstrap must not classify it as a legacy write.
       // The live import handoff requires a persisted, run-bound tool call.
-      const directImport = process.env.NOVEL_IMPORT_ENABLED === 'true' && input.mode === 'build'
+      const authorLibrary = input.mode === 'build' && !session.spawnedFromRunId && !session.spawnedFromSessionId
+        && hasLibrarySelection(input)
+      const directImport = !authorLibrary && process.env.NOVEL_IMPORT_ENABLED === 'true' && input.mode === 'build'
         && currentImportFiles(input.prompt, input.attachments).length > 0
-      const directStudy = input.mode === 'build' && studyFiles(input.prompt, input.attachments).length > 0
+      const directStudy = !authorLibrary && input.mode === 'build' && studyFiles(input.prompt, input.attachments).length > 0
       // Studio's author protocol needs the native catalog even for a question.
       // Older envelopes retain the original rollout and attachment handoff.
-      if (freshGoal || !options.goal && (placement || authorWritingScope && !orphanedSelection || options.humanOrigin === 'http' && (directImport || directStudy || input.mode === 'build' && requestsWritingSkill(input.prompt) || isFreshDurableAdmissionEnabled(userId)))) {
+      if (freshGoal || !options.goal && (authorLibrary || placement || authorWritingScope && !orphanedSelection || options.humanOrigin === 'http' && (directImport || directStudy || input.mode === 'build' && requestsWritingSkill(input.prompt) || isFreshDurableAdmissionEnabled(userId)))) {
         const { getAgentToolManifest } = await import('./tools/registry.js')
         frozen = freezeTaskCapabilities(frozen, input, getAgentToolManifest().map(tool => tool.name))
         const { getAgentDefinition, getToolsForAgent, applySessionToolPolicy } = await import('./agents.js')
@@ -909,7 +929,7 @@ export async function startLoopRunLocked(
         frozen = taskSpecSchema.parse(issueWritingCoordination(frozen, input.mode, new Set(available.map(tool => tool.name)), input.prompt))
         // Scope questions retain their current admission/answer contract until
         // the target is actually bound; never mint a marked whole-chapter task.
-        initializeFreshDurable = frozen.scope.agentWritingProtocol === 1 || frozen.scope.writingConfirmationPlan === 1
+        initializeFreshDurable = authorLibrary || frozen.scope.agentWritingProtocol === 1 || frozen.scope.writingConfirmationPlan === 1
           || frozen.scope.writing?.kind !== 'needs_input' && frozen.scope.localEditBoundary?.kind !== 'needs_input'
           && !isDeferredWritingRequest(input.prompt)
         if (initializeFreshDurable && placement?.executionLocation === 'device') {
@@ -1033,6 +1053,7 @@ export async function startLoopRunLocked(
     reasoningEffort: modelRuntime.reasoningEffort,
     agentType: input.agentProfile ?? 'orchestrator',
     tokenBudget: input.tokenBudget,
+    contextRefs: input.contextRefs,
     pinnedSkillIds: input.pinnedSkillIds ?? [],
     pinnedSubagentId: input.pinnedSubagentId,
     modelAssignments: input.modelAssignments,
@@ -1175,32 +1196,64 @@ export async function streamLoopRun(
   }
 
   // replay：run 已结束（或进程重启），从 DB 重放真实事件
-  const events = await loadPersistedEvents(runId, sinceSeq)
-  for (const event of events) {
-    if (syncing) collect(event)
-    else writeEvent(event)
+  const owner = { ...MAIN_RUN_FILTER, id: runId, userId, sessionId: run.sessionId, novelId: run.novelId, engine: 'loop',
+    runtimeProtocolVersion: 0, taskRootId: run.taskRootId, session: { userId, novelId: run.novelId }, novel: { authorId: userId } }
+  const closed = () => res.destroyed || res.writableEnded
+  let lastSeq = 0, hasTerminal = false
+  let acknowledged = sinceSeq
+  let latest: Pick<typeof run, 'status' | 'outputSummary' | 'usage'> | null = null
+  try {
+    for await (const batch of readPersistedEventBatches(runId, sinceSeq, owner, closed, seq => { lastSeq = seq })) {
+      for (const event of batch) {
+        if (closed()) return
+        if (event.type === 'run.started') {
+          acknowledged = 0
+          hasTerminal = false
+        }
+        if (event.type === 'run.finished' || event.type === 'run.paused' || (event.type === 'error' && !event.recoverable)) hasTerminal = true
+        if (syncing) collect(event)
+        else writeEvent(event)
+      }
+      if (!closed() && res.writableNeedDrain) await new Promise<void>(resolve => {
+        const ready = () => {
+          res.off('drain', ready)
+          res.off('close', ready)
+          resolve()
+        }
+        res.once('drain', ready)
+        res.once('close', ready)
+      })
+    }
+    if (closed()) return
+    // A real terminal committed after the replay boundary belongs to the next
+    // reconnect. Do not shadow its cursor with a synthetic status.
+    if (!hasTerminal && sinceSeq <= lastSeq) {
+      latest = await readReplayFallback(owner, acknowledged, lastSeq)
+    }
+    if (closed()) return
+    if (syncing) finishHistory()
+  } catch (error) {
+    if (!res.headersSent) throw error
+    console.error('[agent-events] 历史回放未完成，保留客户端已接收的游标。')
+    if (!closed()) res.destroy()
+    return
   }
-  if (syncing) finishHistory()
-
-  // 进程重启后的孤儿/已收尾 run：持久化事件里可能永远没有终态事件，
-  // 直播中的前端会无限重连并卡在“执行中”。按 DB 终态补发合成终态事件收尾。
-  const hasTerminal = events.some(
-    (event) => event.type === 'run.finished' || event.type === 'run.paused' || (event.type === 'error' && !event.recoverable),
-  )
   if (!hasTerminal) {
-    const latest = await prisma.agentRun.findUnique({ where: { id: runId }, select: { status: true, outputSummary: true, usage: true } })
-    const nextSeq = (events.length > 0 ? events[events.length - 1].seq : sinceSeq) + 1
+    const nextSeq = lastSeq + 1
     const base = { seq: nextSeq, runId, ts: new Date().toISOString() }
     if (latest?.status === 'paused') {
       writeEvent({ ...base, type: 'run.paused', reason: 'user_stop' })
     } else if (latest && ['completed', 'cancelled', 'failed'].includes(latest.status)) {
       const status = latest?.status === 'completed' ? 'succeeded' : latest?.status === 'cancelled' ? 'cancelled' : 'failed'
-      const savedUsage = z.object({ promptTokens: z.number().int().nonnegative(), completionTokens: z.number().int().nonnegative(), totalTokens: z.number().int().nonnegative() }).safeParse(latest.usage)
+      // The legacy terminal contract requires measured usage. Leave status to
+      // the owned run read path if this receipt is absent or corrupt.
+      const savedUsage = replayUsage.safeParse(latest.usage)
+      if (!savedUsage.success) { res.end(); return }
       writeEvent({
         ...base,
         type: 'run.finished',
         status,
-        usage: savedUsage.success ? savedUsage.data : { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        usage: savedUsage.data,
         artifacts: [],
         outputSummary: latest?.outputSummary ?? '',
         ...readRunOutcome(latest?.usage),
@@ -1819,6 +1872,7 @@ async function continueLoopRunLocked(
     selection: queuedInput?.selection,
     creativeFreedom: queuedInput?.creativeFreedom,
     qualityMode: queuedInput?.qualityMode,
+    contextRefs: queuedInput?.contextRefs,
     pinnedSkillIds: queuedInput?.pinnedSkillIds,
     pinnedSubagentId: queuedInput?.pinnedSubagentId,
     modelAssignments: queuedInput?.modelAssignments,

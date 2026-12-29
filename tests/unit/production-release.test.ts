@@ -48,7 +48,11 @@ describe('committed production source identity', () => {
     git('config', 'core.autocrlf', 'false'); git('config', 'tar.umask', '0002')
     mkdirSync(path.join(root, 'api', 'nested'), { recursive: true })
     writeFileSync(path.join(root, 'api', 'nested', 'server.ts'), 'export const fixture = true\n')
-    git('add', 'api'); git('commit', '--quiet', '-m', 'fixture')
+    for (const dir of ['plan/evidence', 'plan/evidence-extra', 'api/plan/evidence']) {
+      mkdirSync(path.join(root, dir), { recursive: true })
+      writeFileSync(path.join(root, dir, 'check.md'), 'fixture')
+    }
+    git('add', 'api', 'plan'); git('commit', '--quiet', '-m', 'fixture')
     const archive = path.join(root, 'release.tar.gz')
     archiveRevision(git('rev-parse', 'HEAD'), archive, root)
     const tar = gunzipSync(readFileSync(archive)), modes = new Map<string, number>()
@@ -63,6 +67,11 @@ describe('committed production source identity', () => {
     expect(modes.get('api/')).toBe(0o700)
     expect(modes.get('api/nested/')).toBe(0o700)
     expect(modes.get('api/nested/server.ts')).toBe(0o600)
+    expect([...modes.keys()].some(name => name.startsWith('plan/evidence/'))).toBe(false)
+    expect(modes.get('plan/evidence-extra/check.md')).toBe(0o600)
+    expect(modes.get('api/plan/evidence/check.md')).toBe(0o600)
+    expect(git('show', 'HEAD:plan/evidence/check.md')).toBe('fixture')
+    expect(sourceManifest(git('rev-parse', 'HEAD'), root).map(entry => entry.path)).toEqual(['api/nested/server.ts', 'api/plan/evidence/check.md'])
     expect(execFileSync('tar', ['-xOf', archive, 'api/nested/server.ts']).toString()).toBe('export const fixture = true\n')
   })
   it('runs old-copy cleanup after completed deployment and releasing the shared lock', () => {
@@ -71,7 +80,13 @@ describe('committed production source identity', () => {
     expect(completed).toBeGreaterThan(0)
     expect(unlock).toBeGreaterThan(completed)
     expect(cleanup).toBeGreaterThan(unlock)
+    expect(script.slice(cleanup)).toMatch(/^APP_ENV=production node scripts\/prune-application-copies\.mjs --apply; then/)
     expect(script.slice(cleanup)).toContain('cleanup needs review')
+    const proof = script.indexOf('recordRuntimeProof({')
+    expect(proof).toBeGreaterThan(script.indexOf('npm run build:client'))
+    expect(proof).toBeLessThan(script.indexOf('phase migrating'))
+    expect(proof).toBeLessThan(script.indexOf('phase stopping'))
+    expect(proof).toBeLessThan(script.indexOf('mv -T "$CURRENT" "$PREVIOUS"'))
   })
   it('compares canonical committed bytes, including removed-source baseline, without packaging local secrets/drafts', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'chevoink-package-test-'))

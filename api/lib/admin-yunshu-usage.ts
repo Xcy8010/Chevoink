@@ -30,6 +30,17 @@ class GatewayAccessError extends Error {
   }
 }
 
+function logReadFailure(error: unknown, signal: AbortSignal) {
+  if (signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) return '云枢日志读取超时。'
+  if (error instanceof z.ZodError || error instanceof SyntaxError) return '云枢日志返回格式无效。'
+  if (error instanceof Error) {
+    if (error.message === 'YUNSHU_SIZE_LIMIT') return '云枢日志超出单次读取大小限制。'
+    if (error.message === 'YUNSHU_INCOMPLETE_REFRESH' || error.message === 'YUNSHU_PAGE_INVALID') return '云枢日志分页不完整或发生变化。'
+    if (error.message === 'YUNSHU_SERVER_ERROR') return '云枢日志服务暂不可用。'
+  }
+  return '云枢日志读取失败。'
+}
+
 const ORIGIN = 'https://yunshu.chevolink.com'
 const count = z.number().int().nonnegative().safe()
 const wireLog = z.object({
@@ -195,6 +206,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     if (!response.ok || !response.body) {
       await response.body?.cancel().catch(() => {})
       if (response.status === 401 || response.status === 403) throw new GatewayAccessError(response.status, path)
+      if (response.status >= 500) throw new Error('YUNSHU_SERVER_ERROR')
       throw new Error('YUNSHU_READ_FAILED')
     }
     const reader = response.body.getReader()
@@ -340,7 +352,8 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
                 // Preserve same-page multiplicity; across offset pages only the
                 // maximum observed multiplicity is safe to count as new evidence.
                 if (occurrence <= (seen.get(dedupe) ?? 0)) { uncertain = true; continue }
-                if (!row.request_id) uncertain = true
+                const requestId = row.request_id && /^[A-Za-z0-9_.:-]{1,128}$/.test(row.request_id) ? row.request_id : null
+                if (!requestId) uncertain = true
                 let other: Record<string, unknown> = {}
                 try { const value: unknown = JSON.parse(row.other ?? '{}'); if (value && typeof value === 'object' && !Array.isArray(value)) other = value as Record<string, unknown> } catch { uncertain = true }
                 const stream = other.stream_status && typeof other.stream_status === 'object' && !Array.isArray(other.stream_status) ? other.stream_status as Record<string, unknown> : null
@@ -350,7 +363,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
                 const short = tokenCount(other.cache_creation_tokens_5m), long = tokenCount(other.cache_creation_tokens_1h)
                 const values = { requestTokens: row.prompt_tokens ?? null, responseTokens: row.completion_tokens ?? null, cacheHitTokens: tokenCount(other.cache_tokens), cacheWriteTokens: writes ?? (short !== null || long !== null ? (short ?? 0) + (long ?? 0) : null) }
                 records.push({ id: `${dedupe}:${occurrence}`, createdAt: new Date(row.created_at * 1000).toISOString(), modelName: row.model_name || '未知模型', group: row.group ?? null,
-                  kind: row.type === 2 ? 'consume' : row.type === 5 ? 'error' : 'refund', requestId: row.request_id && /^[A-Za-z0-9_.:-]{1,128}$/.test(row.request_id) ? row.request_id : null,
+                  kind: row.type === 2 ? 'consume' : row.type === 5 ? 'error' : 'refund', requestId,
                   requestTokens: row.type === 2 ? row.prompt_tokens ?? null : null, responseTokens: row.type === 2 ? row.completion_tokens ?? null : null,
                   ...(row.is_stream && stream?.status === 'error' ? { streamIssue: streamIssue(stream) } : {}),
                   durationMs: duration, streamOutcome: row.is_stream && (stream?.status === 'ok' || stream?.status === 'error') ? stream.status : 'unknown',
@@ -364,14 +377,19 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
           }
           records.sort((a,b) => b.createdAt.localeCompare(a.createdAt))
           if (records.length > 10000) { records.length = 10000; complete = false }
-          if (!complete && previous?.value.paginationComplete && cache.get(period) === previous &&
+          if ((!complete || uncertain) && previous?.value.paginationComplete && cache.get(period) === previous &&
             previous.value.window.from === empty.window.from) throw new Error('YUNSHU_INCOMPLETE_REFRESH')
           if (fresh) empty.window.to = (tail ?? base).value.window.to
           const value: AdminYunshuModelUsage = { ...empty, state: 'partial', observedAt: fresh ? (tail ?? base).value.observedAt : new Date(deps.now()).toISOString(), lastAttemptAt: new Date(attemptedAt).toISOString(), sources: status,
             paginationComplete: complete && !uncertain, models: aggregateModels(records),
             message: '来源为当前平台配置令牌的云枢实际日志；令牌可能共享，历史更换、日志保留及迟到退款覆盖未核实，不代表完整对账。' + (!complete || uncertain ? ' 本次分页或记录标识存在不完整情况。' : '') + (status.unresolved ? ' 部分配置来源未识别。' : '') }
           const currentIdentity = fingerprint([await deps.loadToken(), await deps.loadSources()])
-          if (scopeIdentity !== identity || currentIdentity !== identity) { cache.clear(); return { ...empty, state: 'error', message: '平台来源配置已变化，请刷新后重新查询。' } }
+          if (scopeIdentity !== identity || currentIdentity !== identity) throw new Error('YUNSHU_SCOPE_CHANGED')
+          // A request started just before a UTC+8 boundary may finish after
+          // the new period. Never overwrite a newer window or its subwindows.
+          if (analyticsWindow(period === 'today' ? 'day' : period, new Date(deps.now())).from > window.from) {
+            return { ...empty, state: 'error', message: '统计期间已切换，请重新读取当前期间。' }
+          }
           const entry = { identity, mappingId, baseline: base?.baseline ?? attemptedAt, at: fresh ? (tail ?? base).at : attemptedAt, value, records }
           cache.set(period, entry)
           // Keep covered subwindows usable even if the next gateway call is throttled.
@@ -404,8 +422,9 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
               accessFailure: error.status, message: '云枢' + source + reason + '，请核对' +
                 (source === '管理日志' ? '服务端只读凭据及 log:read 权限。' : '平台模型的令牌配置。') }
           }
-          if (scopeIdentity === identity && cache.get(period) === previous && previous?.identity === identity && previous.value.window.from === empty.window.from) return { ...structuredClone(previous.value), state: 'stale' as const, retryAt: empty.retryAt, lastAttemptAt: new Date(attemptedAt).toISOString(), message: retryAt > deps.now() ? rateLimitMessage() : '云枢只读查询失败或超时；保留上次成功快照，未重试。' }
-          return { ...empty, sources: status, state: 'error' as const, lastAttemptAt: new Date(attemptedAt).toISOString(), message: retryAt > deps.now() ? rateLimitMessage() : '云枢只读查询失败、权限不足或返回无效；未显示估算值，未重试。' }
+          const reason = logReadFailure(error, signal)
+          if (scopeIdentity === identity && cache.get(period) === previous && previous?.identity === identity && previous.value.window.from === empty.window.from) return { ...structuredClone(previous.value), state: 'stale' as const, retryAt: empty.retryAt, lastAttemptAt: new Date(attemptedAt).toISOString(), message: retryAt > deps.now() ? rateLimitMessage() : reason + '保留上次成功快照，未重试。' }
+          return { ...empty, sources: status, state: 'error' as const, lastAttemptAt: new Date(attemptedAt).toISOString(), message: retryAt > deps.now() ? rateLimitMessage() : reason + '未显示估算值，未重试。' }
         }
       })()
       const entry = { identity, windowFrom: empty.window.from, promise: operation }
@@ -478,7 +497,15 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     const usage = await read(query.period, signal)
     const operationIdentity = scopeIdentity
     const snapshot = cache.get(query.period)
-    const rows = snapshot?.identity === scopeIdentity && snapshot.value.observedAt === usage.observedAt ? snapshot.records : []
+    const matched = snapshot?.identity === operationIdentity && snapshot.value.observedAt === usage.observedAt &&
+      snapshot.value.window.from === usage.window.from && snapshot.value.window.to === usage.window.to
+    if (usage.observedAt && !matched) {
+      usage.state = 'error'
+      usage.message = '日志快照已变化，请重新读取。'
+      usage.observedAt = null
+      usage.paginationComplete = false
+    }
+    const rows = matched ? snapshot.records : []
     const consumptionCounts = new Map<string, number>()
     for (const row of rows) {
       if (row.kind === 'consume' && row.requestId) consumptionCounts.set(row.requestId, (consumptionCounts.get(row.requestId) ?? 0) + 1)
@@ -488,7 +515,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
     const page = Math.min(query.page, totalPages)
     const consume = rows.filter(row => row.kind === 'consume'), refunds = rows.filter(row => row.kind === 'refund')
     const unknownDeductionCount = consume.filter(row => row.quota === null).length, unknownRefundCount = refunds.filter(row => row.quota === null).length
-    const available = usage.observedAt !== null
+    const available = usage.observedAt !== null && usage.paginationComplete
     const deduction = available && !unknownDeductionCount ? consume.reduce((sum, row) => sum + BigInt(row.quota!), 0n).toString() : null
     const refund = available && !unknownRefundCount ? refunds.reduce((sum, row) => sum + BigInt(row.quota!), 0n).toString() : null
     const net = deduction !== null && refund !== null ? (BigInt(deduction) - BigInt(refund)).toString() : null

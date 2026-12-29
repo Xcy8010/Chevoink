@@ -1,3 +1,4 @@
+import { project, queue } from '../unit/ink-assistant-personal.fixture.js'
 import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { expect, it } from 'vitest'
@@ -10,7 +11,7 @@ import { studioBridge } from '../../api/lib/ink-assistant/workspace.js'
 import { postgresInkStore } from '../../api/lib/ink-assistant/store.js'
 import { changePersonalizationRule, deletePersonalizationMemory, createPersonalizationMemory, getAgentPersonalization, listPersonalizationMemories,
   updatePersonalizationMemory } from '../../api/lib/agent/personalization.js'
-import { globalMemoryAction, globalMemoryDecision, globalMemoryRequest, type GlobalMemoryResult,
+import { globalMemoryAction, globalMemoryDecision, type GlobalMemoryRequest, type GlobalMemoryResult,
   type GlobalMemoryState } from '../../api/lib/ink-assistant/global-memory.js'
 
 it('rechecks the receipt on display, explicit quotes, permission changes, one-time approval and deletion', () =>
@@ -30,18 +31,20 @@ it('rechecks the receipt on display, explicit quotes, permission changes, one-ti
     const view = async () => JSON.stringify((await service.view(owner)).turns)
     await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
     const original = read()
+    queue(f, 'writing_memory_list')
     expect((await service.execute(owner, original)).text).toContain(text)
     expect(await view()).toContain(text)
     await quote(original.id)
-    expect(f.post).toHaveBeenCalledTimes(1)
+    expect(f.post).toHaveBeenCalledTimes(4)
     expect(JSON.stringify(f.model.prepare.mock.calls)).not.toContain(text)
     await rules('deny')
     expect(await view()).not.toContain(text)
     expect((await service.execute(owner, original)).text).not.toContain(text)
     await quote(original.id)
-    expect(f.post).toHaveBeenCalledTimes(1)
+    expect(f.post).toHaveBeenCalledTimes(4)
     await rules('ask')
     const request = read()
+    queue(f, 'writing_memory_list')
     const { component } = await service.execute(owner, request)
     if (component?.kind !== 'global-memory') throw Error('expected explicit permission request')
     expect(await view()).not.toContain(text)
@@ -54,7 +57,7 @@ it('rechecks the receipt on display, explicit quotes, permission changes, one-ti
     await rules('allow')
     expect(await view()).not.toContain(text)
     await quote(approve.id)
-    expect(f.post).toHaveBeenCalledTimes(1)
+    expect(f.post).toHaveBeenCalledTimes(7)
   })), 30_000)
 
 type Db = Prisma.TransactionClient
@@ -71,11 +74,13 @@ async function isolated(run: (tx: Db, owner: string, other: string) => Promise<v
 
 function client(tx: Db, owner: string) {
   const now = Date.now()
-  const ask = (text: string, previous?: GlobalMemoryState) => {
-    const request = globalMemoryRequest(text, previous)
-    if (!request) throw new Error('Missing global memory request')
-    return globalMemoryAction(tx, owner, request, now)
-  }
+  async function ask(text: string, name = 'list', args: object = {}, previous?: GlobalMemoryState) {
+  const prior = previous && { globalMemory: previous, memoryAccess: { version: previous.list!.version, epoch: 0, approved: true } }
+  const projection = await project(text, 'writing_memory_' + name, args, prior, owner)
+  const request = projection.request as GlobalMemoryRequest | undefined
+  if (!request) throw Error('missing memory projection')
+  return globalMemoryAction(tx, owner, request, now)
+}
   const confirm = (answer: GlobalMemoryResult, accept = true) => {
     const request = globalMemoryDecision(answer.state, answer.confirm!.id, accept)
     if (!request) throw new Error('Missing server proposal')
@@ -88,18 +93,18 @@ it('keeps Studio memory on the authenticated owner and compare-and-swaps selecti
   isolated(async (tx, owner, other) => {
     const app = client(tx, owner)
     await createPersonalizationMemory(other, '另一个合成用户的内容', tx)
-    expect((await app.ask('新增一条创作区全局记忆：我习惯先列结论')).changed).toBe(true)
+    expect((await app.ask('新增一条创作区全局记忆：我习惯先列结论', 'save', { text: '我习惯先列结论' })).changed).toBe(true)
     const list = await app.ask('查看我已保存的全局记忆')
     expect(list.text).toContain('我习惯先列结论')
     expect(list.text).not.toContain('另一个合成用户')
-    const draft = await app.ask('把第一条改成我习惯先讲结局', list.state)
+    const draft = await app.ask('把第一条改成我习惯先讲结局', 'item', { operation: 'edit', index: 1, text: '我习惯先讲结局' }, list.state)
     expect(draft.confirm).toBeDefined()
     expect((await app.read()).memories[0].text).toBe('我习惯先列结论')
     expect((await client(tx, other).confirm(draft)).changed).toBeUndefined()
     expect((await app.confirm(draft)).changed).toBe(true)
     expect((await app.read()).memories[0].text).toBe('我习惯先讲结局')
     expect((await app.confirm(draft)).changed).toBeUndefined()
-    const stale = await app.ask('删除创作区全局记忆第一条')
+    const stale = await app.ask('删除创作区全局记忆第一条', 'item', { operation: 'delete', index: 1 }, (await app.ask('查看全局记忆')).state)
     const row = (await app.read()).memories[0]
     await updatePersonalizationMemory(owner, row.id, { text: '人工已修改', expectedRevision: row.revision }, tx)
     expect((await app.confirm(stale)).changed).toBeUndefined()
@@ -114,22 +119,22 @@ it('distinguishes disabling from deletion, restores only recoverable rows and re
     const archived = await createPersonalizationMemory(owner, '不喜欢长句', tx)
     await tx.agentPersonalizationMemory.update({ where: { id: archived.id, userId: owner },
       data: { activeSlot: null, lastChange: 'capacity', recoveryUntil: new Date(Date.now() + 86400000) } })
-    const before = await app.ask('清空创作区的全部全局记忆')
+    const before = await app.ask('清空创作区的全部全局记忆', 'clear')
     expect(before.text).toContain('1 条有效记忆')
     expect(before.text).toContain('1 条可恢复记忆')
-    const recent = await app.ask('看看全局记忆里最近整理的内容')
+    const recent = await app.ask('看看全局记忆里最近整理的内容', 'list', { archived: true })
     expect(recent.text).toContain('不喜欢长句')
-    const restore = await app.ask('恢复第一条', recent.state)
+    const restore = await app.ask('恢复第一条', 'item', { operation: 'restore', index: 1 }, recent.state)
     expect((await app.confirm(restore)).changed).toBe(true)
     expect((await app.read()).memories).toHaveLength(2)
     expect((await app.confirm(before)).changed).toBeUndefined()
-    const disable = await app.ask('关闭创作区全局记忆')
+    const disable = await app.ask('关闭创作区全局记忆', 'toggle', { enabled: false })
     expect((await getAgentPersonalization(owner, tx)).settings.memoryEnabled).toBe(true)
     expect((await app.confirm(disable)).changed).toBe(true)
     expect((await getAgentPersonalization(owner, tx)).settings.memoryEnabled).toBe(false)
-    expect((await app.ask('新增全局记忆：不应该保存')).changed).toBeUndefined()
+    expect((await app.ask('新增全局记忆：不应该保存', 'save', { text: '不应该保存' })).changed).toBeUndefined()
     expect((await app.read()).memories).toHaveLength(2)
-    const proposal = await app.ask('清空全部全局记忆')
+    const proposal = await app.ask('清空全部全局记忆', 'clear')
     expect((await app.confirm(proposal)).changed).toBe(true)
     const after = await app.read()
     expect(after.memories).toHaveLength(0)
@@ -141,7 +146,7 @@ it('observes a rule change while confirmation is pending and never sets an allow
   isolated(async (tx, owner) => {
     const app = client(tx, owner)
     await createPersonalizationMemory(owner, '保留我写的短句', tx)
-    const deletion = await app.ask('删除全局记忆第1条')
+    const deletion = await app.ask('删除全局记忆第1条', 'item', { operation: 'delete', index: 1 }, (await app.ask('查看全局记忆')).state)
     const rules = [{ toolName: 'account_memory_delete', permission: 'deny' }]
     await tx.agentPersonalization.update({ where: { userId: owner }, data: { toolRules: rules } })
     expect((await app.confirm(deletion)).text).toContain('权限')

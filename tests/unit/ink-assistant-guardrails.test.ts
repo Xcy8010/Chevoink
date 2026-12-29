@@ -1,3 +1,5 @@
+import { memoryReview, workNote } from './ink-assistant-memory.fixture.js'
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { describe, it, expect } from 'vitest'
 import { fixture, origin, address, receipt } from './ink-assistant.fixture.js'
 import { paidCaps, day, cost } from '../../api/lib/ink-assistant/allowance.js'
@@ -30,12 +32,19 @@ describe('real Studio and companion boundaries', () => {
     'cannot turn an explicit work decision into a personal memory %s', async text => {
       const f = fixture()
       await f.adopt()
+      memoryReview(f, workNote('人物关系', '陈伯是凶手'))
+      queueTools(f, [[discover('assistant_memory_save')], [nativeCall('assistant_memory_save', {
+        book: '雾港来信', label: '人物关系', value: '陈伯是凶手',
+      })]])
       await f.say(text, 'book')
       expect(f.store.read().account.notes).toMatchObject([{ scope: { kind: 'work', novelId: 'book' } }])
       await f.say('一起聊聊吧')
-      expect(JSON.stringify(f.model.prepare.mock.calls)).not.toContain('凶手')
+      expect(JSON.stringify(f.model.prepare.mock.calls.at(-1))).not.toContain('凶手')
       const g = fixture()
       await g.adopt()
+      queueTools(g, [[discover('assistant_memory_save')], [nativeCall('assistant_memory_save', {
+        book: '未指定', label: '人物关系', value: '陈伯是凶手',
+      })]], '是哪本书？')
       expect((await g.say(text)).text).toContain('哪本')
       expect(g.store.read().account.notes).toHaveLength(0)
     })
@@ -69,8 +78,11 @@ describe('real Studio and companion boundaries', () => {
   it('does not switch a lost explicit session to an unrelated search target', async () => {
     const f = fixture()
     await f.adopt()
+    queueTools(f, [[discover('web_search')], [nativeCall('web_search', { current: true, query: '潮汐' })]], '这个会话已经失效。')
     const reply = await f.act({ kind: 'chat', text: '联网查一下潮汐', novelId: 'book', sessionId: 'gone' })
     expect(reply.text).toContain('会话')
+    expect(reply.component).toBeUndefined()
+    expect(f.model.prepare.mock.calls.at(-1)?.[0].messages.at(-1)?.content).toContain('failed')
     expect(f.studio.send).not.toHaveBeenCalled()
   })
   it('keeps waiting for approval until the original run produces a result, with a single nudge', async () => {

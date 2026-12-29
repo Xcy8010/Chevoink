@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { createPortal } from 'react-dom'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Check, X, Copy, Ellipsis, Plus } from 'lucide-react'
@@ -138,8 +139,8 @@ export default function ViewerLines({ value, actions, children, className, onRev
 }) {
   const { onAdd, disabled, recoveryScope } = actions
   const bindings = useShortcuts()
-  const tip = (id:Command) => bindings.key(id) ? <kbd>{shortcutLabel(bindings.key(id))}</kbd> : null
-  const title = (label:string,id:Command) => bindings.key(id) ? label + "（" + shortcutLabel(bindings.key(id)) + "）" : label
+  const tip = (id:Command) => !isHandheldUI() && bindings.key(id) ? <kbd>{shortcutLabel(bindings.key(id))}</kbd> : null
+  const title = (label:string,id:Command) => !isHandheldUI() && bindings.key(id) ? label + "（" + shortcutLabel(bindings.key(id)) + "）" : label
   const [plainFocused, setPlainFocused] = useState(false)
   const pendingReview = actions.hideDiff || plainFocused ? undefined : actions.review
   // A pending document always shows the full actionable accumulated review.
@@ -1346,27 +1347,27 @@ export default function ViewerLines({ value, actions, children, className, onRev
     {(savingInline || notice) && <span className="vl-notice" role="status">{savingInline ? "正在保存修改…" : notice}</span>}
     {review && !actions.hideBar && <div className="vl-bar">
       {changes.length > 0 && <div className="vl-change-nav">
-        <button type="button" aria-label="上一处变更" title={title("上一处变更","reviewPrevChange")} aria-keyshortcuts={shortcutAria(bindings.key("reviewPrevChange"))} onClick={() => navigate(changes, -1, 'change')}><ArrowUp />{review && tip("reviewPrevChange")}</button>
+        <button type="button" aria-label="上一处变更" title={title("上一处变更","reviewPrevChange")} aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(bindings.key("reviewPrevChange"))} onClick={() => navigate(changes, -1, 'change')}><ArrowUp />{review && tip("reviewPrevChange")}</button>
         {counter(changes)}
-        <button type="button" aria-label="下一处变更" title={title("下一处变更","reviewNextChange")} aria-keyshortcuts={shortcutAria(bindings.key("reviewNextChange"))} onClick={() => navigate(changes, 1, 'change')}><ArrowDown />{review && tip("reviewNextChange")}</button>
+        <button type="button" aria-label="下一处变更" title={title("下一处变更","reviewNextChange")} aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(bindings.key("reviewNextChange"))} onClick={() => navigate(changes, 1, 'change')}><ArrowDown />{review && tip("reviewNextChange")}</button>
       </div>}
       {actionableReview && paragraphReview ? <>
         <div className="vl-unit-decisions">
-          <button type="button" title={title("拒绝当前段","reviewReject")} aria-keyshortcuts={shortcutAria(bindings.key("reviewReject"))} aria-label="拒绝当前段" disabled={!canDecideUnit} onMouseDown={e => e.preventDefault()} onClick={() => activeUnit !== null && decide(activeUnit, false)}>拒绝{tip("reviewReject")}</button>
-          <button type="button" title={title("采纳当前段","reviewAccept")} aria-keyshortcuts={shortcutAria(bindings.key("reviewAccept"))} aria-label="采纳当前段" disabled={!canDecideUnit} className="vl-accept" onMouseDown={e => e.preventDefault()} onClick={() => activeUnit !== null && decide(activeUnit, true)}>采纳{tip("reviewAccept")}</button>
+          <button type="button" title={title("拒绝当前段","reviewReject")} aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(bindings.key("reviewReject"))} aria-label="拒绝当前段" disabled={!canDecideUnit} onMouseDown={e => e.preventDefault()} onClick={() => activeUnit !== null && decide(activeUnit, false)}>拒绝{tip("reviewReject")}</button>
+          <button type="button" title={title("采纳当前段","reviewAccept")} aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(bindings.key("reviewAccept"))} aria-label="采纳当前段" disabled={!canDecideUnit} className="vl-accept" onMouseDown={e => e.preventDefault()} onClick={() => activeUnit !== null && decide(activeUnit, true)}>采纳{tip("reviewAccept")}</button>
         </div>
         <div className="vl-all-decisions">
-          <button type="button" title={title("拒绝当前文档全部待审修改","reviewRejectAll")} aria-keyshortcuts={shortcutAria(bindings.key("reviewRejectAll"))} disabled={!canDecideAll} onMouseDown={e => e.preventDefault()} onClick={() => decideAll(false)}>全部拒绝{tip("reviewRejectAll")}</button>
-          <button type="button" title={title("采纳当前文档全部待审修改","reviewAcceptAll")} aria-keyshortcuts={shortcutAria(bindings.key("reviewAcceptAll"))} disabled={!canDecideAll} onMouseDown={e => e.preventDefault()} onClick={() => decideAll(true)}>全部采纳{tip("reviewAcceptAll")}</button>
+          <button type="button" title={title("拒绝当前文档全部待审修改","reviewRejectAll")} aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(bindings.key("reviewRejectAll"))} disabled={!canDecideAll} onMouseDown={e => e.preventDefault()} onClick={() => decideAll(false)}>全部拒绝{tip("reviewRejectAll")}</button>
+          <button type="button" title={title("采纳当前文档全部待审修改","reviewAcceptAll")} aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(bindings.key("reviewAcceptAll"))} disabled={!canDecideAll} onMouseDown={e => e.preventDefault()} onClick={() => decideAll(true)}>全部采纳{tip("reviewAcceptAll")}</button>
         </div>
       </> : actionableReview && <div>
-        <button type="button" disabled={disabled || actionableReview.busy} onMouseDown={e => e.preventDefault()} onClick={() => decideAll(false)}>拒绝<kbd>Ctrl+Backspace</kbd></button>
-        <button type="button" disabled={disabled || actionableReview.busy} className="vl-accept" onMouseDown={e => e.preventDefault()} onClick={() => decideAll(true)}>采纳<kbd>Ctrl+Enter</kbd></button>
+        <button type="button" disabled={disabled || actionableReview.busy} onMouseDown={e => e.preventDefault()} onClick={() => decideAll(false)}>拒绝{!isHandheldUI() && <kbd>Ctrl+Backspace</kbd>}</button>
+        <button type="button" disabled={disabled || actionableReview.busy} className="vl-accept" onMouseDown={e => e.preventDefault()} onClick={() => decideAll(true)}>采纳{!isHandheldUI() && <kbd>Ctrl+Enter</kbd>}</button>
       </div>}
       {paragraphs.length > 0 && <div className="vl-paragraph-nav">
-        <button type="button" aria-label="上一段" title={title("上一段","reviewPrevParagraph")} aria-keyshortcuts={shortcutAria(bindings.key("reviewPrevParagraph"))} onClick={() => navigate(paragraphs, -1, 'paragraph')}><ChevronLeft />{review && tip("reviewPrevParagraph")}</button>
+        <button type="button" aria-label="上一段" title={title("上一段","reviewPrevParagraph")} aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(bindings.key("reviewPrevParagraph"))} onClick={() => navigate(paragraphs, -1, 'paragraph')}><ChevronLeft />{review && tip("reviewPrevParagraph")}</button>
         段落 {counter(paragraphs)}
-        <button type="button" aria-label="下一段" title={title("下一段","reviewNextParagraph")} aria-keyshortcuts={shortcutAria(bindings.key("reviewNextParagraph"))} onClick={() => navigate(paragraphs, 1, 'paragraph')}><ChevronRight />{review && tip("reviewNextParagraph")}</button>
+        <button type="button" aria-label="下一段" title={title("下一段","reviewNextParagraph")} aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(bindings.key("reviewNextParagraph"))} onClick={() => navigate(paragraphs, 1, 'paragraph')}><ChevronRight />{review && tip("reviewNextParagraph")}</button>
       </div>}
     </div>}
   </div>

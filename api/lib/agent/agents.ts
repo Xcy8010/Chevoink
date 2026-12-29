@@ -94,7 +94,7 @@ export function getToolsForAgent(
       ;['quality_analyze', 'quality_report_get', 'quality_findings_select', 'quality_revision_apply', 'quality_finding_feedback', 'character_voice_get', 'character_voice_save', 'experience_anchor_get', 'experience_anchor_save'].forEach((name) => disabled.add(name))
     }
     if (!featureFlags.craftLibrary) {
-      ;['craft_search', 'style_profile_get', 'style_profile_extract', 'style_learn', 'retrieval_trace_read', 'style_leakage_check'].forEach((name) => disabled.add(name))
+      ;['craft_search', 'style_profile_get', 'style_profile_extract', 'style_learn', 'style_create', 'style_apply', 'retrieval_trace_read', 'style_leakage_check'].forEach((name) => disabled.add(name))
     }
     if (!featureFlags.researchDossier) {
       ;['research_dossier_get', 'research_dossier_build', 'first_three_prototype_get', 'first_three_prototype_build'].forEach((name) => disabled.add(name))

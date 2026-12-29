@@ -1,5 +1,7 @@
+import palette from '../studio/composer-palette.css?inline'
+import mobile from './thread/handheld.css?inline'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, Ellipsis, Eraser, ListTodo, Maximize, Minimize, PencilLine, Settings, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Ellipsis, Eraser, Maximize, Minimize, PencilLine, Settings, Undo2, X } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useInk } from './ink-context'
 import { InkActivityPanel } from './InkActivityPanel'
@@ -11,6 +13,7 @@ import { dismissSheet, portraitJourney } from './motion/portrait-journey'
 import poses from './motion/player.css?inline'
 import { InkShadow } from './InkShadow'
 import { useInkThread } from './use-ink-thread'
+import { activityConversation } from './thread/activity-item'
 import { useThreadSurface } from './thread/use-thread-surface'
 import conversation from './thread/conversation.css?inline'
 import actions from './thread/chat-actions.css?inline'
@@ -23,21 +26,26 @@ const css = [
   '.landing,.profilepic{position:relative}',
   '.sheet.wide #return-studio{display:none}@media(max-width:1023px){.sheet.wide #return-studio{display:inline-flex;position:absolute;top:10px;left:10px;z-index:3}}',
   '.wide .identity .title{background:var(--bg);border:1px solid var(--line);border-radius:20px;padding:3px 9px}',
-  '.history{overflow-anchor:none}.event-row.running .event-mark{border-top-color:var(--text);animation:turn 1.15s linear infinite}',
-  '@keyframes turn{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.event-row.running .event-mark{animation:none}}',
+  '.history{overflow-anchor:none}',
   '.ink-custom button{display:flex;padding:11px 12px;justify-content:start;gap:12px;width:100%;border-radius:12px}',
   '.ink-custom button:hover{background:var(--button)}.notice button{color:var(--text);margin-left:8px}',
   '.jump{font:inherit;font-size:.94em}',
   '.bubble:has(> .picture){width:392px}.bubble .picture{width:100%;min-height:62px;min-width:0;max-width:100%}',
-  '.event-row .rowcopy b{white-space:normal;overflow-wrap:anywhere}',
 ].join('\n')
 
 function Status() {
   return <span className="work-line"><span className="work-status" role="status" aria-hidden="true"/></span>
 }
 
-type ChatProps = { closing?: () => void }
-function Chat({ closing }: ChatProps) {
+function backWithinInspector(sheet: HTMLElement | null) {
+  const button = sheet?.querySelector<HTMLButtonElement>('.event-stage[data-detail] .event-more[aria-expanded=true]') ??
+    sheet?.querySelector<HTMLButtonElement>('.event-stage[data-detail] .event-back')
+  button?.click()
+  return !!button
+}
+
+type ChatProps = { phone?:boolean; closing?: () => void }
+function Chat({ phone: handheld, closing }: ChatProps) {
   const ink = useInk()!
   const thread = useInkThread()
   const navigate = useNavigate()
@@ -48,6 +56,19 @@ function Chat({ closing }: ChatProps) {
   const [reset, setReset] = useState<number>()
   const [revision, setRevision] = useState<Revision>()
   const clearRevision = useCallback(() => setRevision(undefined), [])
+  const phone = !!handheld && ink.full
+  const [split, setSplit] = useState(() => innerWidth > 900)
+  useLayoutEffect(() => {
+    const resize = () => setSplit(innerWidth > 900)
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [])
+  const selected = drawer && inspector.selection.tab === '活动' ? inspector.selection.expanded : undefined
+  const activity = selected && thread.view?.profile && !thread.reconnect && ink.full && !phone && split
+    ? activityConversation(thread.turns, selected) : undefined
+  function closeActivity() {
+    sheetRef.current?.querySelector<HTMLButtonElement>('.event-stage[data-detail] .event-back')?.click()
+  }
   const destination = useRef<DOMRect>()
   const { sheetRef, surface } = useThreadSurface(thread, !!closing || reset !== undefined || pop || editor, drawer, on => {
     // rail() has committed the new layout and has yet to slide the drawer.
@@ -57,7 +78,31 @@ function Chat({ closing }: ChatProps) {
     if (thread.pending || thread.sending || thread.retry) return '等这条消息发完再改图吧。'
     setRevision({ text, file, reference })
     return undefined
-  })
+  }, selected, activity)
+  const restore=useRef(false)
+  useLayoutEffect(()=>{
+    if(!phone)return
+    const sheet=sheetRef.current
+    const thread=sheet?.querySelector<HTMLElement>('.thread')
+    if(!sheet||!thread)return
+    const bar=document.getElementById('ink-studio-outlet')?.parentElement?.querySelector<HTMLElement>('.ink-tabs')
+    if(!drawer){
+      if(restore.current){
+        restore.current=false
+        sheet.querySelector<HTMLButtonElement>('.identity')?.focus({preventScroll:true})
+      }
+      return
+    }
+    restore.current=true
+    if(bar)bar.inert=true
+    thread.inert=true
+    sheet.querySelector<HTMLButtonElement>('#fold')?.focus({preventScroll:true})
+    return ()=>{
+      thread.inert=false
+      if(bar)bar.inert=false
+    }
+  },[phone,drawer,sheetRef])
+
   function settings() {
     setPop(false)
     ink.changeMini(false)
@@ -73,7 +118,7 @@ function Chat({ closing }: ChatProps) {
     document.addEventListener('pointerdown', away, true)
     return () => document.removeEventListener('pointerdown', away, true)
   }, [pop])
-  const name = ink.identity?.profile?.name
+  const name = ink.identity?.profile?.name?.trim() || '小墨'
   const busy = !!thread.pending || thread.considering
   const { portrait, full } = ink
   useLayoutEffect(() => {
@@ -96,26 +141,34 @@ function Chat({ closing }: ChatProps) {
     else if (['walk', 'write', 'think'].includes(actor.action)) actor.base('idle')
   }, [portrait, ink.pet.quiet, busy, closing])
   return <>
-    <section className={'sheet' + (ink.full ? ' wide' : '')} ref={sheetRef} role="dialog" aria-label="伙伴对话"
+    <section data-ink-phone={phone||undefined} className={'sheet' + (ink.full ? ' wide' : '')} ref={sheetRef} role="dialog" aria-label="伙伴对话"
       onKeyDown={e => {
         if (e.key !== 'Escape' || e.defaultPrevented || reset !== undefined || editor || e.nativeEvent.isComposing ||
           (e.target as Element).closest('dialog')) return
         e.stopPropagation()
         if (pop) setPop(false)
+        else if (activity && surface.current?.escapeOverlay()) e.preventDefault()
+        else if (drawer && backWithinInspector(sheetRef.current)) e.preventDefault()
         else if (!surface.current?.escape() && !ink.full) ink.leave()
       }}>
-      <div className="thread">
+      <div className="thread" data-activity={activity ? true : undefined}>
         <header>
-          {ink.full && <button type="button" className="ib" id="return-studio" aria-label="返回创作区" onClick={() => ink.leave()}><ArrowLeft/></button>}
+          {activity && <>
+            <button className="ib event-close" aria-label="关闭活动对话" onClick={closeActivity}><X/></button>
+            <strong className="event-title" title={activity.title}>{activity.title}</strong>
+          </>}
+          {ink.full && !phone && !activity && <button type="button" className="ib" id="return-studio" aria-label="返回创作区"
+            onClick={() => { setPop(false); ink.leave() }}><ArrowLeft/></button>}
           <button className="identity" aria-label="查看伙伴资料" aria-expanded={drawer} onClick={() => toggle()}>
             <span className="landing"/>
             <span className="title"><span className="name-row"><strong>{name}</strong><ChevronRight/></span><Status/></span>
           </button>
           <div className="tools">
+            {thread.cancelDevice && <button className="ib" type="button" title="取消这次设置变更" aria-label="取消这次设置变更"
+              disabled={thread.deviceBusy} onClick={thread.cancelDevice}><Undo2/></button>}
             <button className="ib" id="more" aria-label="更多" aria-expanded={pop} onClick={() => setPop(!pop)}><Ellipsis/></button>
             {ink.full ? <button className="ib" id="compact" aria-label="返回小窗" onClick={() => { inspector.carry(); ink.leave(true) }}><Minimize/></button>
               : <button className="ib" id="expand" aria-label="展开全屏" onClick={() => { inspector.carry(); ink.open() }}><Maximize/></button>}
-            <button className="ib" id="inspector" aria-label="伙伴详情" aria-expanded={drawer} onClick={() => toggle()}><ListTodo/></button>
             {!ink.full && <button className="ib" id="leave" aria-label="关闭聊天" onClick={() => ink.leave()}><X/></button>}
           </div>
         </header>
@@ -127,20 +180,38 @@ function Chat({ closing }: ChatProps) {
         </div>
         <div className="history" role="log" aria-live="polite"><div className="paper"/></div>
         <InkComposer thread={thread} revision={revision} processed={clearRevision}
-          target={() => surface.current?.target()} latest={() => surface.current?.latest()}/>
+          target={() => surface.current?.target()} latest={() => {
+            if (activity && !surface.current?.target()) closeActivity()
+            surface.current?.latest(false)
+          }}/>
       </div>
-      <section className="drawer" aria-label="伙伴详情">
-        <div className="rail" tabIndex={0} role="separator" aria-orientation="vertical" aria-label="调整伙伴详情宽度" title="拖动调整，双击恢复默认"/>
-        <button className="ib" id="fold" aria-label="收起详情" onClick={() => toggle(false)}><X/></button>
-        <div className="person">
-          <span className="profilepic"/>
-          <div className="person-title"><strong>{name}</strong>
-            <button className="ib" id="rename" aria-label="编辑名字和形象" onClick={() => setEditor(true)}><PencilLine/></button>
+      {!phone && <button className="ib" id="inspector" aria-label={drawer ? '收起详情' : '伙伴详情'}
+        aria-expanded={drawer} onClick={() => toggle()}>
+        <svg viewBox="0 0 30 30" aria-hidden="true">
+          <circle cx="9" cy="10" r="3.25"/><circle cx="9" cy="20" r="3.25"/>
+          <path d="M16.5 10h7M16.5 20h7"/>
+        </svg>
+      </button>}
+      <section className="drawer"
+        onCompositionStart={e => { e.currentTarget.dataset.composing = '' }}
+        onCompositionEnd={e => { delete e.currentTarget.dataset.composing }}
+        onBlur={e => { delete e.currentTarget.dataset.composing }}
+        role={phone?'dialog':undefined} aria-modal={phone&&drawer||undefined} aria-label="伙伴详情">
+        <div className="rail" tabIndex={0} role="separator" aria-orientation="vertical" aria-label="调整伙伴详情宽度" title={phone?undefined:'拖动调整，双击恢复默认'}/>
+        {phone && <button className="ib" id="fold" aria-label={`返回${name}对话`} onClick={() => toggle(false)}><ArrowLeft/></button>}
+        <InkActivityPanel thread={thread} inspector={inspector} jump={(id, side) => {
+          if (activity) closeActivity()
+          surface.current?.jump(id, side)
+        }}
+          resume={() => { toggle(false); surface.current?.latest() }} edit={() => setEditor(true)} settings={settings} phone={phone}>
+          <div className="person">
+            <span className="profilepic"/>
+            <div className="person-title"><strong>{name}</strong>
+              <button className="ib" id="rename" aria-label="编辑名字和形象" onClick={() => setEditor(true)}><PencilLine/></button>
+            </div>
+            <Status/>
           </div>
-          <Status/>
-        </div>
-        <InkActivityPanel thread={thread} inspector={inspector} jump={(id, side) => surface.current?.jump(id, side)}
-          resume={() => { toggle(false); surface.current?.latest() }} edit={() => setEditor(true)} settings={settings}/>
+        </InkActivityPanel>
       </section>
     </section>
     {editor && <InkEditor close={() => setEditor(false)}/>}
@@ -149,9 +220,9 @@ function Chat({ closing }: ChatProps) {
   </>
 }
 
-export default function InkChat({ closing }: ChatProps) {
+export default function InkChat({ phone, closing }: ChatProps) {
   const ink = useInk()!
-  return <InkShadow id="ink-dialog-layer" css={css} docked={ink.full}>
-    <Chat key={ink.owner + ':' + ink.identity!.epoch} closing={closing}/>
+  return <InkShadow id="ink-dialog-layer" css={css+mobile+palette} docked={ink.full}>
+    <Chat phone={phone} key={ink.owner + ':' + ink.identity!.epoch} closing={closing}/>
   </InkShadow>
 }

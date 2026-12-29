@@ -3,19 +3,20 @@ import type { Prisma } from '@prisma/client'
 import type { CraftCommand, CraftOffer } from './craft-request.js'
 
 export type Book = { tx: Prisma.TransactionClient; owner: string; novelId: string; title: string }
+type Commit = { text: string; committed: true } | { text: string; error: 'conflict' | 'unavailable' }
 export type PreparedStudy = {
   offerId: string
   stamp: string
   // The ephemeral provider configuration is held only by this closure and
   // cannot become part of the JSON offer, turn, or receipt.
-  queue(tx: Prisma.TransactionClient, offer: CraftOffer): Promise<string>
+  queue(tx: Prisma.TransactionClient, offer: CraftOffer): Promise<Commit>
 }
 export type Plan = {
   text: string
   confirm?: {
     label: string
     stamp: string
-    commit(offer: CraftOffer, prepared?: PreparedStudy): Promise<string>
+    commit(offer: CraftOffer, prepared?: PreparedStudy): Promise<Commit>
   }
 }
 

@@ -1,0 +1,66 @@
+/* Original panels keep the release typography, controls and cards. */
+.studio-settings-page main:is(
+  [data-section="general"], [data-section="personalization"], [data-section="companion"],
+  [data-section="appearance"], [data-section="models"], [data-section="model-assignments"],
+  [data-section="shortcuts"], [data-section="language-packs"], [data-section="writing"],
+  [data-section="operations"], [data-section="archives"]
+) .studio-settings-main {
+  animation: studio-settings-enter .18s ease-out;
+  & > h1 { margin-bottom: 28px; }
+  & .studio-settings-groups > section + section { margin-top: 36px; }
+  & .studio-settings-group > h2 { margin-bottom: 14px; }
+  @media (max-width: 700px) {
+    & > h1 { margin-bottom: 24px; }
+    & .studio-settings-groups > section + section { margin-top: 30px; }
+    & .studio-settings-row { column-gap: 12px; }
+  }
+}
+.studio-settings-page main[data-section="notifications"] .studio-settings-main{animation:studio-settings-enter .18s ease-out}
+.studio-settings-page main[data-section="notifications"] .studio-settings-main>h1{font-size:24px;margin-bottom:5px}
+.sound-body>p{font-size:13px;color:var(--text-secondary)}
+.sound-body section{margin-top:42px}
+.sound-body h2{font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:space-between;line-height:22px;margin:0 0 13px}
+.sound-body h2 button{font-size:12px;font-weight:400;color:var(--text-secondary)}
+.sound-body .studio-settings-row{border:0;border-top:1px solid var(--studio-settings-line);min-height:67px;gap:12px;padding:12px 0;font-size:13px}
+.sound-body section:last-child .studio-settings-row{min-height:54px;padding:8px 0}
+.sound-body section:last-child .studio-settings-row-title{font-weight:500}
+.sound-select,.sound-controls,.sound-pick,.sound-play,.sound-list>div,.sound-choice{display:flex;align-items:center;gap:9px;flex-shrink:0}
+.sound-select{position:relative}
+.sound-select select,.sound-pick{background:var(--studio-settings-inset);border:1px solid var(--studio-settings-line);border-radius:10px;color:var(--text-primary);cursor:pointer}
+.sound-select select{appearance:none;width:132px;height:36px;font-size:13px;padding:0 34px 0 13px}
+.sound-select svg{position:absolute;right:12px;pointer-events:none;color:var(--text-secondary)}
+.sound-pick{font-size:12px;padding:0 10px 0 12px;min-width:68px;height:31px}
+.sound-play{width:30px;height:30px;justify-content:center;color:var(--text-secondary);border-radius:8px}
+.sound-play:hover,.sound-pick:hover,.sound-choice:hover{background:var(--studio-selection)}
+.sound-controls input{width:120px;accent-color:var(--text-primary)}
+.sound-controls output{font-size:12px;min-width:34px;text-align:right}
+.sound-list{position:fixed;z-index:300;overflow:auto;overscroll-behavior:contain;background:var(--studio-canvas,var(--surface-default));color:var(--text-primary);border-radius:14px;box-shadow:0 8px 26px #0003;padding:6px;border:1px solid var(--border-subtle);width:212px;animation:studio-settings-enter .14s ease-out}
+.sound-choice{flex:1;border-radius:8px;padding:6px 5px;text-align:left;font-size:13px}
+.sound-choice>span:first-child{width:14px}
+.sound-list small{display:block;font-size:11px;color:var(--text-secondary)}
+@keyframes studio-settings-enter{from{opacity:.4;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media(max-width:767px){
+.studio-settings-page .studio-settings-mobile-nav{animation:studio-settings-enter .17s ease-out;overscroll-behavior:contain}
+.studio-settings-page .studio-settings-mobile-nav .studio-settings-nav-item{min-height:44px}
+.sound-select select{width:121px;padding-left:10px;font-size:12px}
+.sound-controls input{width:82px}
+.sound-play,.sound-pick{height:38px}
+.sound-body section{margin-top:32px}
+.sound-body .studio-settings-row{gap:9px}
+}
+@media(prefers-reduced-motion:reduce){.studio-settings-page *,.sound-list{animation:none!important;transition:none!important}}
+
+.studio-settings-page .sound-select select{background-image:none!important;background-color:var(--studio-settings-inset);padding-right:33px}
+.studio-settings-page .sound-body .studio-settings-row-title{font-size:13px}
+.studio-settings-page .sound-body h2{font-size:14px}
+html[data-studio-reduced-motion=true] .studio-settings-page *,html[data-studio-reduced-motion=true] .sound-list{animation:none!important;transition:none!important}
+@media(max-width:700px){
+.studio-settings-page .studio-settings-mobile-nav{width:min(290px,calc(100vw - 36px));max-height:calc(100dvh - 132px - var(--safe-top));left:18px}
+}
+
+.sound-body .studio-settings-toggle::before{inset:-10px 0 -10px -4px}
+.sound-list.studio-settings-style{background:var(--studio-settings-card);color:var(--studio-settings-text)}
+@media(max-width:700px) {
+  .sound-controls .sound-play,.sound-play,.sound-pick{min-width:40px;min-height:42px}
+  .sound-list{max-width:calc(100vw - 16px)}
+}

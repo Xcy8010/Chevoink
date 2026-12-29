@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
-import type { InkMemory } from '../../../shared/contracts/ink-assistant'
+import type { InkAction, InkMemory } from '../../../shared/contracts/ink-assistant'
 import { command, inkApi } from './ink-client'
 import { useInk } from './ink-context'
+import { useAppliedReceipt } from './use-ink-receipts'
 import { accessLost } from './thread/history-checks'
 import type { InkThread } from './use-ink-thread'
 
@@ -69,21 +70,19 @@ function MemoryList({ thread, jump, epoch, version, denied }: ListProps) {
   })
   const pages = query.data?.pages
   const outdated = pages?.some(page => page.epoch !== epoch || page.version !== version)
+  useAppliedReceipt(owner, 'memory', !outdated && !query.isError ? pages?.[0] : undefined, pages?.[0]?.memoryTicket)
   useEffect(() => { if (outdated) refresh() }, [outdated, refresh])
   const disabled = busy || query.isFetching || thread.sending || !!thread.pending || !!thread.retry || thread.reconnect
-  async function save(item: InkMemory, value?: string) {
-    if (disabled || sending.current || change?.id !== item.id || change.version !== version) return
+  async function manage(action: InkAction, message: string) {
+    if (disabled || sending.current) return
     sending.current = true
     setBusy(true)
     setNotice('')
     try {
       // Management commands are independent of the composer. They do not
       // create a provisional chat turn or replace a pending message.
-      const response = await inkApi.execute(command(epoch, value === undefined
-        ? { kind: 'forget', manage: true, noteId: item.id, version }
-        : { kind: 'remember', noteId: item.id, scope: item.scope, label: item.label, value, version }))
-      setNotice(response.memoryChanged ? (value === undefined ? '已忘记这条记忆。' : '已更新这条记忆。')
-        : response.text || '记忆有变化，请重新核对。')
+      const response = await inkApi.execute(command(epoch, action))
+      setNotice(response.memoryChanged ? message : response.text || '记忆有变化，请重新核对。')
     } catch (error) {
       if (accessLost(error)) denied()
       else setNotice('还没确认修改结果，请核对最新记录。')
@@ -94,13 +93,27 @@ function MemoryList({ thread, jump, epoch, version, denied }: ListProps) {
       refresh(true)
     }
   }
+  function save(item: InkMemory, value?: string) {
+    if (change?.id !== item.id || change.version !== version) return
+    return value === undefined
+      ? manage({ kind: 'forget', manage: true, noteId: item.id, version }, '已忘记这条记忆。')
+      : manage({ kind: 'remember', noteId: item.id, scope: item.scope, label: item.label, value, version }, '已更新这条记忆。')
+  }
   if (query.isError || outdated) return <div role="status" className="memory-status">
     {outdated ? '记忆有变化，正在核对。' : '暂时读不到记忆。'}
     <button type="button" disabled={query.isFetching} onClick={() => refresh()}>重新读取</button>
   </div>
   if (!pages) return <p role="status" className="memory-status">正在读取记忆…</p>
   const items = pages.flatMap(page => page.items)
+  const enabled = !thread.view?.assistantMemoryDisabled
   return <div className="ink-memories">
+    <div className="memory-controls">
+      <button type="button" role="switch" aria-label="长期记忆" aria-checked={enabled}
+        disabled={disabled || !!change || thread.view?.version !== version}
+        onClick={() => void manage({ kind: 'assistantMemory', enabled: !enabled, version }, enabled ? '已关闭长期记忆。' : '已开启长期记忆。')}>
+        长期记忆 · {enabled ? '已开启' : '已关闭'}
+      </button>
+    </div>
     {notice && <p role="status" className="memory-status">{notice}</p>}
     {items.length === 0 && <p className="memory-status">还没有记忆。</p>}
     {items.map(item => {

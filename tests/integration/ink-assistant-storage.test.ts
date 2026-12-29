@@ -1,3 +1,5 @@
+import { memoryReview, workNote } from '../unit/ink-assistant-memory.fixture.js'
+import { discover, nativeCall, queueTools } from '../unit/ink-assistant-native.fixture.js'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -11,7 +13,8 @@ import { env } from '../../api/config/env.js'
 import { inkNotices } from '../../api/lib/ink-assistant/notices.js'
 import { prisma } from '../../api/lib/prisma.js'
 import type { AgentUIMessage } from '../../shared/contracts/agent-events.js'
-import { postgresInkStore } from '../../api/lib/ink-assistant/store.js'
+import { postgresInkStore, type RecordEntry } from '../../api/lib/ink-assistant/store.js'
+import { recordClientTrace } from '../../api/lib/ink-assistant/trace-store.js'
 import { createInkService } from '../../api/lib/ink-assistant/service.js'
 import { claimChecks, createInkDispatch } from '../../api/lib/ink-assistant/dispatch.js'
 import { inkStorageReady } from '../../api/lib/ink-assistant/availability.js'
@@ -81,6 +84,42 @@ it('verifies the exact new assistant catalog and rejects collisions or premature
   }, true)
 })
 
+it('projects latest visible id and preview ordering without following client time or another owner', async () => {
+  await temporaryJournal(async (tx, local) => {
+    const store = postgresInkStore(local)
+    const first = randomUUID(), second = randomUUID(), hidden = randomUUID(), other = randomUUID()
+    await store.control('b', async journal => { expect(await journal.latestVisibleId()).toBeUndefined() })
+    await store.control('a', async journal => {
+      expect(await journal.latestVisibleId()).toBeUndefined()
+      await tx.$executeRaw`INSERT INTO ink_assistant_turns (owner, id, data) VALUES
+        ('a', ${first}::uuid, '{"chatBubbles":true,"turn":{"at":"2026-01-02"}}'::jsonb),
+        ('a', ${second}::uuid, '{"chatBubbles":true,"turn":{"at":"2026-01-01"}}'::jsonb),
+        ('a', ${hidden}::uuid, '{"hidden":true,"tools":{}}'::jsonb),
+        ('b', ${other}::uuid, '{"tools":{}}'::jsonb)`
+      expect(await journal.latestVisibleId()).toBe(second)
+      expect(await journal.canMovePreview(first)).toBe(true)
+      expect(await journal.canMovePreview(hidden)).toBe(false)
+      expect(await journal.canMovePreview(other)).toBe(false)
+      for (const state of [{ chatBubbles: false }, { tools: { steps: [] } }, { accountContext: true },
+        { turn: { reply: { component: { kind: 'book' } } } }]) {
+        const data = JSON.stringify({ chatBubbles: true, ...state })
+        await tx.$executeRaw`UPDATE ink_assistant_turns SET data = ${data}::jsonb WHERE owner = 'a' AND id = ${second}::uuid`
+        expect(await journal.canMovePreview(first)).toBe(false)
+      }
+      await tx.$executeRaw`UPDATE ink_assistant_turns SET data = '{"chatBubbles":true}'::jsonb
+        WHERE owner = 'a' AND id = ${second}::uuid`
+      await tx.$executeRaw`INSERT INTO ink_assistant_turns (owner, id, data)
+        SELECT 'a', md5(i::text)::uuid, '{"chatBubbles":true}'::jsonb FROM generate_series(1,99) AS items(i)`
+      expect(await journal.canMovePreview(first)).toBe(true)
+      await tx.$executeRaw`INSERT INTO ink_assistant_turns (owner, id, data)
+        VALUES ('a', ${randomUUID()}::uuid, '{"chatBubbles":true}'::jsonb)`
+      expect(await journal.canMovePreview(first)).toBe(false)
+      expect(await journal.canMovePreview(second)).toBe(true)
+    })
+    expect(await store.history('b', reader => reader.latestVisibleId())).toBe(other)
+  })
+})
+
 it('binds adoption, unread receipts and reset to the verified browser account through the real router', async () => {
   const owner = randomUUID(), other = randomUUID()
   const path = '/api/ink-assistant'
@@ -118,7 +157,7 @@ it('binds adoption, unread receipts and reset to the verified browser account th
       const cursor = { epoch: 0, through: 1 }
       await post('/seen', cursor, second).expect(200)
       expect(await read('/inbox')).toEqual(first.inbox)
-      // The pinned model above is intentionally offline. A saved name must
+      // The pinned model above is intentionally offline. A request must
       // not create a counterfeit assistant reply or increment unread counts.
       const greeting = command({ kind: 'chat', text: '叫我小夏' })
       const status = '/status/' + greeting.id + '?epoch=0'
@@ -129,6 +168,7 @@ it('binds adoption, unread receipts and reset to the verified browser account th
       const name = await post('/commands', greeting).expect(200)
       expect(name.body.data).toEqual(unavailable)
       const failed = await read('/')
+      expect(failed.version).toBe(first.version)
       expect(failed.turns[1]).toMatchObject({ id: greeting.id, message: '叫我小夏',
         reply: { ...unavailable, retryAttempt: greeting.id } })
       expect(await read(status)).toEqual(failed.turns[1].reply)
@@ -210,6 +250,42 @@ it('revalidates a failed document question and commits just one in-place reply a
       .toEqual([{ retained: false }])
   }))
 
+it('moves only a consumed failure under the owner lock, then appends its late reply across workers', () =>
+  temporaryJournal(async (tx, local) => {
+    const f = fixture()
+    const boot = () => createInkService({ ...f, store: postgresInkStore(local), now: () => f.state.now })
+    const first = command({ kind: 'chat', text: '第一条' })
+    const second = command({ kind: 'chat', text: '第二条' })
+    const third = command({ kind: 'chat', text: '第三条' })
+    await boot().execute('a', command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+    f.model.prepare.mockResolvedValueOnce(null)
+    await boot().execute('a', first)
+    await boot().execute('a', second)
+    const click = { request: first.id, epoch: 0 }
+    f.state.now += 30
+    f.post.mockImplementationOnce(async () => {
+      const other = boot()
+      expect((await other.view('a')).turns.slice(-2).map(t => t.id)).toEqual([second.id, first.id])
+      expect((await other.view('a', first.id)).turns.at(-1)?.id).toBe(second.id)
+      expect((await other.view('b', first.id)).turns).toEqual([])
+      await other.retry('a', click)
+      await other.execute('a', third)
+      f.state.now += 50
+      return receipt('迟到的答复')
+    })
+    expect(await boot().retry('a', click)).toEqual({ text: '迟到的答复' })
+    const page = await boot().view('a')
+    const result = page.turns.at(-1)!
+    expect(page.latestUserTurnId).toBe(third.id)
+    expect(result).toMatchObject({ resultOf: first.id, at: iso(80), replyAt: iso(80) })
+    const prior = await boot().view('a', result.id)
+    expect(prior.turns.slice(-3).map(t => t.id)).toEqual([second.id, first.id, third.id])
+    expect(prior.turns.at(-2)).toMatchObject({ at: iso(0), resentAt: iso(30), modelReadAt: iso(80), answeredBy: result.id })
+    expect(prior.latestUserTurnId).toBeUndefined()
+    expect(await tx.$queryRaw`SELECT id FROM ink_assistant_turns WHERE owner = 'a' AND id = ${first.id}::uuid`).toEqual([{ id: first.id }])
+    expect(f.post).toHaveBeenCalledTimes(3)
+  }))
+
 it('reads only mailbox metadata when browsing and never provisions an account on view', () =>
   temporaryJournal(async (tx, local) => {
     const store = postgresInkStore(local)
@@ -273,7 +349,10 @@ it('admits an original spoken search through the same persisted check as the dis
       matched = matchesAuthor(stored, delivery)
       return matched ? 'queued' : 'attention'
     })
+    queueTools(f, [[discover('web_search')], [nativeCall('web_search', { current: true, query: '潮汐与月相有什么关系？' })]])
     await assistant.execute('a', msg)
+    expect(f.studio.send).not.toHaveBeenCalled()
+    await assistant.execute('a', command({ kind: 'actionConfirm', offerId: msg.id }))
     expect(matched).toBe(true)
     expect(f.studio.send).toHaveBeenCalledOnce()
   }))
@@ -325,6 +404,67 @@ it('saves and replays text without an attachment, commits one seen receipt and e
     expect(await tx.$queryRaw`SELECT COUNT(*)::int AS n FROM ink_assistant_charges WHERE owner = 'a'`).toEqual([{ n: 1 }])
   }))
 
+it('links native charges and owner/version-fenced client receipts to one original turn without waking the mailbox', () =>
+  temporaryJournal(async (tx, local) => {
+    const f = fixture(), notify = vi.fn(), store = postgresInkStore(local, notify)
+    const service = createInkService({ ...f, store, now: () => f.state.now })
+    for (const owner of ['a', 'b']) await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+    const input = command({ kind: 'chat', text: '以后你叫Nova，叫我阿夏。' })
+    for (const owner of ['a', 'b']) {
+      f.identity({ assistant_name: 'Nova', user_address: '阿夏' })
+      queueTools(f, [[nativeCall('assistant_profile_update', { name: 'Nova' }),
+        nativeCall('user_address_preference_update', { name: '阿夏' })]], '知道啦。')
+      await service.execute(owner, input)
+    }
+    await service.execute('a', input)
+    const read = (owner = 'a') => store.history(owner, async journal => (await journal.entries([input.id]))[0])
+    const original = await read()
+    expect(original.trace).toMatchObject({ v: 1, kind: 'chat', duplicates: 1, memorySync: 'pending' })
+    expect(original.tools?.steps).toMatchObject([{ commit: 'ok', subject: 'assistantName' }, { commit: 'ok', subject: 'userAddress' }])
+    const page = await service.view('a')
+    expect(page.profile).toMatchObject({ name: 'Nova' })
+    const { epoch, version, inbox } = page
+    const receipt = { epoch, version, ticket: page.profileTicket!, surface: 'profile' as const }
+    const memory = { epoch, version, ticket: (await service.memories('a')).memoryTicket!, surface: 'memory' as const }
+    const received = { epoch, version, items: page.deliveries!.filter(r => r.id === input.id) }
+    expect(received.items).toHaveLength(1)
+    expect(receipt.ticket).toBeTruthy()
+    expect(memory.ticket).toBeTruthy()
+    expect((await service.view('a', input.id)).deliveries).toBeUndefined()
+    notify.mockClear()
+    for (const invalid of [{ ...receipt, epoch: 1 }, { ...receipt, version: version + 1 },
+      { ...receipt, ticket: memory.ticket }]) await recordClientTrace(local, 'a', invalid, origin + 10)
+    await recordClientTrace(local, 'a', received, origin + 601_000)
+    await recordClientTrace(local, 'b', receipt, origin + 10)
+    await recordClientTrace(local, 'b', received, origin + 10)
+    expect((await read()).trace).toEqual(original.trace)
+    expect((await read('b')).trace?.appliedAt).toBeUndefined()
+    expect((await read('b')).trace?.receivedAt).toBeUndefined()
+    const priorPage = await service.view('b')
+    await service.execute('b', command({ kind: 'profile', name: '小墨', look: 'ink', version }))
+    await recordClientTrace(local, 'b', { epoch, version: version + 1, items: priorPage.deliveries! }, origin + 15)
+    await recordClientTrace(local, 'b', { ...receipt, version: version + 1, ticket: priorPage.profileTicket! }, origin + 15)
+    expect((await read('b')).trace?.receivedAt).toBeUndefined()
+    expect((await read('b')).trace?.appliedAt).toBeUndefined()
+    notify.mockClear()
+    await recordClientTrace(local, 'a', received, origin + 20)
+    expect((await read()).trace?.appliedAt).toBeUndefined()
+    await recordClientTrace(local, 'a', receipt, origin + 30)
+    await recordClientTrace(local, 'a', memory, origin + 40)
+    for (const action of [receipt, received, memory]) await recordClientTrace(local, 'a', action, origin + 50)
+    expect((await read()).trace).toMatchObject({ receivedAt: origin + 20, appliedAt: origin + 30, memorySync: 'ok' })
+    expect((await service.view('a')).deliveries?.some(d => d.id === input.id)).not.toBe(true)
+    expect(await store.inbox('a')).toEqual(inbox)
+    expect(notify).not.toHaveBeenCalled()
+    await service.execute('a', command({ kind: 'reset', version, agreements: 'keep', confirm: '确认重置' }))
+    await recordClientTrace(local, 'a', received, origin + 60)
+    await recordClientTrace(local, 'a', receipt, origin + 60)
+    expect(await read()).toBeUndefined()
+    expect(await tx.$queryRaw`SELECT count(*)::int AS n FROM ink_assistant_charges
+      WHERE owner='a' AND data->>'turnId'=${input.id} AND data->>'pool'='paid'`).toEqual([{ n: 2 }])
+    expect(f.post).toHaveBeenCalledTimes(4)
+  }))
+
 it('projects only the same author and work facts, including changes and loss of session access', () =>
   temporaryJournal(async (tx, local) => {
     await tx.$executeRaw`CREATE TEMP TABLE agent_sessions (id text, user_id text, novel_id text, status text, spawned_from_run_id text)`
@@ -347,10 +487,18 @@ it('projects only the same author and work facts, including changes and loss of 
     const result = await read('second')
     expect(result).toContain('外公的同事')
     expect(result).not.toMatch(/送信人|阿夏/)
+    await assistant.execute('a', command({ kind: 'assistantMemory', enabled: false, version: 4 }))
+    expect(await read('second')).toBeNull()
+    expect((await assistant.memories('a')).items.some(n => n.value === '外公的同事')).toBe(true)
+    await assistant.execute('a', command({ kind: 'assistantMemory', enabled: true, version: 5 }))
+    expect(await read('second')).toContain('外公的同事')
     await tx.$executeRaw`INSERT INTO volumes VALUES ('volume','book',null)`
     await tx.$executeRaw`INSERT INTO chapters VALUES ('chapter-2','a','book',${new Date(origin)},null,'volume')`
     const check = command({ kind: 'chat', text: '帮我看看第一章。', novelId: 'book' })
+    queueTools(f, [[discover('chapter_read')], [nativeCall('chapter_read', { current: true, index: 1 })]])
     await assistant.execute('a', check)
+    memoryReview(f, workNote('伏笔', '周五停航是伏笔'))
+    queueTools(f, [[discover('assistant_memory_save')], [nativeCall('assistant_memory_save', { book: target.novelTitle, label: '伏笔', value: '周五停航是伏笔' })]])
     await assistant.execute('a', command({ kind: 'chat', novelId: 'book', text: '记住这本书里，周五停航是伏笔。',
       replyTo: { turnId: check.id, side: 'ink' } }))
     expect(await read('second')).toContain('周五停航')
@@ -575,10 +723,13 @@ it('uses the private journal to recover distant details across ordinary addition
         'turn',jsonb_build_object('id',token,'at','2026-11-01T00:00:00Z','message','普通问题'||n||'，见面聊什么？',
           'reply', jsonb_build_object('text','简短答复')))
       FROM (SELECT n, md5(n::text)::uuid token FROM generate_series(1, 420) n) AS samples`
+    f.identity({ user_address: '阿夏' })
+    queueTools(f, [[nativeCall('user_address_preference_update', { name: '阿夏' })]])
     await say('以后叫我阿夏。')
     const ranked = await store.locked('a', j => j.recall({ terms: ['见面', '暗号'], epoch: 0, floor: 0 }))
     expect(ranked).toHaveLength(10)
     expect(ranked.at(-1)?.turn.message).toContain('折纸山雀')
+    queueTools(f, [[nativeCall('ink_find', { area: 'history', keyword: '暗号' })]])
     await say('你还记得我们上次定的暗号吗？')
     const context = JSON.stringify(f.model.prepare.mock.calls.at(-1)?.[0].messages)
     expect(context).toContain('折纸山雀')
@@ -608,4 +759,73 @@ it('settles an actual journal charge per inference while retaining one request a
     expect(row.n).toBe(2)
     expect((await assistant.view('a')).turns).toHaveLength(prior + 1)
     expect(f.post).toHaveBeenCalledTimes(2)
+  }))
+
+it('ranks original confirmation cards before chat, excludes stale menus, and returns a page boundary', () =>
+  temporaryJournal(async (_tx, local) => {
+    const store = postgresInkStore(local)
+    await store.locked('a', async tx => {
+      tx.account.assistantMemoryDisabled = true
+      const row = (): RecordEntry => ({ epoch: tx.account.epoch, version: tx.account.version,
+        fingerprint: 'test', phase: 'done', turn: { id: randomUUID(), at: iso(-1), reply: { text: '' } } })
+      const source = row()
+      const tail = row()
+      source.answeredBy = tail.turn.id
+      source.turn.reply.component = { kind: 'action', label: '画图', detail: '测试' }
+      source.actionOffer = { label: '画图', detail: '测试', deadline: origin + 20000,
+        action: { kind: 'draw', draw: { kind: 'draw', shape: 'wide', prompt: '云朵' } } }
+      tail.turn.resultOf = source.turn.id
+      tail.turn.reply = source.turn.reply
+      tail.actionOffer = source.actionOffer
+      await tx.save(source)
+      await tx.save(tail)
+      const cover = row()
+      cover.turn.reply.component = { kind: 'books', url: 'internal', options: [{ id: 'book', title: '云', public: false }] }
+      cover.choice = { source: randomUUID(), deadline: origin + 60000,
+        books: [{ id: 'book', title: '云', public: false, revision: '1', previous: null }] }
+      tx.account.coverQuestionId = cover.turn.id
+      await tx.save(cover)
+      const reset = row()
+      reset.turn.reply.component = { kind: 'studio-limit', next: ['confirm-card'] }
+      reset.offer = { cardId: 'private', cycle: iso(-2000), deadline: origin + 60000 }
+      await tx.save(reset)
+      const current = row()
+      await tx.save({ ...current, phase: 'pending', chatBubbles: true })
+      const ids = async () => (await tx.taskRows(origin, current.turn.id)).map(e => e.turn.id)
+      expect(await ids()).toEqual([reset.turn.id, cover.turn.id, source.turn.id])
+      reset.offer.usedBy = randomUUID()
+      await tx.save(reset)
+      expect(await ids()).toEqual([cover.turn.id, source.turn.id])
+      delete reset.offer.usedBy
+      await tx.save(reset)
+      await tx.save({ ...row(), redemption: reset.offer })
+      expect(await ids()).toEqual([cover.turn.id, source.turn.id])
+      for (let i = 0; i < 43; i++) await tx.save({ ...row(), phase: 'pending', chatBubbles: true })
+      const page = await ids()
+      expect(page).toHaveLength(41)
+      expect(page.slice(0, 2)).toEqual([cover.turn.id, source.turn.id])
+      expect(page).not.toContain(tail.turn.id)
+      expect((await tx.taskRows(origin + 60000, current.turn.id)).every(e => e.phase === 'pending')).toBe(true)
+    })
+  }))
+
+it('selects active work in the same owner and epoch before paging the journal', () =>
+  temporaryJournal(async (_tx, local) => {
+    const store = postgresInkStore(local)
+    const save = (owner: string, epoch: number) => store.locked(owner, async tx => {
+      const id = randomUUID()
+      await tx.save({ epoch, version: 0, fingerprint: 'test', phase: 'pending',
+        turn: { id, at: new Date().toISOString(), reply: { text: '' } } })
+      return id
+    })
+    const active = await save('a', 0)
+    await save('a', 1)
+    await save('b', 0)
+    await store.locked('a', async tx => {
+      for (let i = 0; i < 42; i++) {
+        await tx.save({ epoch: 0, version: 0, fingerprint: 'test', phase: 'done',
+          turn: { id: randomUUID(), at: new Date().toISOString(), reply: { text: '' } } })
+      }
+      expect((await tx.taskRows(Date.now())).map(e => e.turn.id)).toEqual([active])
+    })
   }))

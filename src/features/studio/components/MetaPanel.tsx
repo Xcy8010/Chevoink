@@ -1,3 +1,6 @@
+import {useState as useFieldState} from 'react'
+import {BookOpen as PBook,Type as PTitle,AlignLeft as PText,Tags as PTag,Eye as PEye,Image as PImage,LockKeyhole as PLock,Cloud as PCloud,ChevronRight as PRight,Trash2 as PTrash} from 'lucide-react'
+import { PocketEdit } from '@/features/studio/Handheld'
 import { useId, useRef } from 'react'
 import { ArrowUpRight, ChevronDown, Image, Upload, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
@@ -50,6 +53,7 @@ export default function MetaPanel({
   deleting = false,
   onClose,
 }: MetaPanelProps) {
+  const [field,setField]=useFieldState('')
   const titleId = useId()
   const summaryId = useId()
   const displayTitleId = useId()
@@ -109,6 +113,96 @@ export default function MetaPanel({
     </section>
   )
 
+  if(mobile && typeof window!=='undefined' && window.innerWidth<768){
+    const visibility={private:'仅自己可见',followers:'关注者可见',public:'公开可见'}[novelForm.visibility]
+    const state={draft:'草稿',published:'上架中',completed:'已完结',archived:'已下架'}[novelForm.status]
+    const groups=[
+      [['书名',novelForm.title,PTitle],['作品简介',novelForm.summary||'未填写',PText],['标签',parseTagsText(novelForm.tagsText).join('、')||'未添加',PTag]],
+      [['展示标题',novelForm.displayTitle||'使用书名',PEye],['作品封面',coverUrl?'已设置':'未设置',PImage]],
+      [['可见范围',visibility,PLock],['发布状态',state,PCloud]]
+    ] as const
+    const selected=groups.flat().find(([name])=>name===field)
+    return <section className="ink-meta" aria-label="作品设置">
+      <div className="ink-meta-scroll">
+       <button type="button" className="ink-meta-book" aria-label="编辑作品封面" onClick={()=>setField('作品封面')}>
+         {coverUrl?<img src={coverUrl} alt=""/>:<i><PBook size={31} strokeWidth={1.6}/></i>}
+         <strong>{novelForm.title||'未命名作品'}</strong>
+       </button>
+       {groups.map((items,i)=><div className="ink-prefblock" key={i}>
+         {items.map(([name,value,Icon])=><button key={name} type="button" aria-label={name} className="ink-prefrow"
+              onClick={()=>setField(name)}>
+           <Icon size={21} strokeWidth={1.74}/><span>{name}</span><span>{value}</span><PRight size={16}/>
+         </button>)}
+       </div>)}
+       <div className="ink-prefblock">
+          {detailPreviewHref&&<Link to={detailPreviewHref} className="ink-prefrow"><ArrowUpRight size={20}/><span>查看作品页</span><span/><PRight size={16}/></Link>}
+          {onRequestDelete&&<button type="button" disabled={saving||deleting} className="ink-prefrow" data-warn="" onClick={onRequestDelete}><PTrash size={20}/><span>删除作品</span></button>}
+       </div>
+       {message?<p role="status" className="ink-save-note">{message}</p>:null}
+       <button type="button" className="ink-done" disabled={saving||deleting} onClick={onSave}>{saving?'保存中…':'保存作品设置'}</button>
+      </div>
+      {selected&&<PocketEdit key={field} title={field} dismiss={()=>setField('')}>
+        {field==='书名'&&(<TextInput
+              id={titleId}
+              wrapperAs="span"
+              value={novelForm.title}
+              onChange={(event) => onChange({ ...novelForm, title: event.target.value })}
+              placeholder="输入作品名称"
+              className="rounded-lg px-3"
+            />)}
+        {field==='作品简介'&&(<textarea
+              id={summaryId}
+              value={novelForm.summary}
+              onChange={(event) => onChange({ ...novelForm, summary: event.target.value })}
+              rows={4}
+              className="studio-meta-summary block min-h-24 w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--surface-default)] px-3 py-2.5 text-sm leading-6 text-[var(--text-primary)] outline-none transition focus:border-[var(--accent-border)] focus:ring-2 focus:ring-[var(--focus-ring)]"
+              placeholder="用几句话说清故事冲突、人物和世界观。"
+            />)}
+        {field==='标签'&&(<TagPicker
+              value={parseTagsText(novelForm.tagsText)}
+              onChange={(tags) => onChange({ ...novelForm, tagsText: joinTags(tags) })}
+            />)}
+        {field==='展示标题'&&(<TextInput
+              id={displayTitleId}
+              wrapperAs="span"
+              value={novelForm.displayTitle}
+              onChange={(event) => onChange({ ...novelForm, displayTitle: event.target.value })}
+              placeholder="留空时使用书名"
+              className="mt-2 rounded-lg px-3"
+            />)}
+        {field==='作品封面'&&coverSection}
+        {field==='可见范围'&&(<SelectControl
+                id={visibilityId}
+                value={novelForm.visibility}
+                disabled={saving}
+                onChange={(event) => {
+                  const next = event.target.value as NovelFormState['visibility']
+                  if (next !== novelForm.visibility) onRequestVisibilityAction(next)
+                }}
+                className="w-full"
+              >
+                <option value="private">仅自己可见</option>
+                <option value="followers">关注者可见</option>
+                <option value="public">公开可见</option>
+              </SelectControl>)}
+        {field==='发布状态'&&(<SelectControl
+                id={statusId}
+                value={novelForm.status}
+                disabled={saving}
+                onChange={(event) => {
+                  const next = event.target.value as NovelFormState['status']
+                  if (next !== novelForm.status) onRequestStatusAction(next)
+                }}
+                className="w-full"
+              >
+                <option value="draft">草稿</option>
+                <option value="published">上架中</option>
+                <option value="completed">已完结</option>
+                <option value="archived">已下架</option>
+              </SelectControl>)}
+      </PocketEdit>}
+    </section>
+  }
   return (
     <section aria-label="作品设置" className={cn('flex h-full min-h-0 min-w-0 flex-col text-[var(--text-primary)]', !mobile && 'studio-meta-dialog-content')}>
       {!mobile ? (

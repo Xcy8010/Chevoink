@@ -19,7 +19,10 @@ function renderLayout(initialEntries = ['/admin'], title = '示例') {
   return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={initialEntries}><AdminLayout><h1>{title}</h1></AdminLayout></MemoryRouter></QueryClientProvider>)
 }
 it('maps management routes and searches only page/action definitions', () => {
-  expect(adminNavigation.flatMap(g=>g.items)).toHaveLength(13)
+  expect(adminNavigation.flatMap(g=>g.items)).toHaveLength(14)
+  expect(searchAdminPages('小墨', false).map(page => page.to)).toEqual(['/admin/ink-runs'])
+  expect(adminNavigation.find(group => group.label === '创作与模型')?.items.map(page => page.to).slice(0, 2))
+    .toEqual(['/admin/creation-records', '/admin/ink-runs'])
   expect(searchAdminPages('邮件',false).some(page=>page.to==='/admin/email')).toBe(false)
   expect(searchAdminPages('退款').map(page => page.to)).toEqual(['/admin/orders','/admin/orders?tab=refunds'])
   expect(new Set(adminPages.map(page => page.to)).size).toBe(adminPages.length)

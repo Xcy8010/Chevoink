@@ -1,10 +1,11 @@
+import { directReview } from './ink-assistant-direct.fixture.js'
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { randomUUID } from 'node:crypto'
 import { parseHTML } from 'linkedom'
 import { describe, expect, it } from 'vitest'
 import { inkReaction, type InkSource } from '../../shared/contracts/ink-assistant.js'
 import { activityName, activityCopy } from '../../shared/ink-activity.js'
-import { casualReaction } from '../../shared/ink-dialogue.js'
-import { imageRequest } from '../../shared/ink-image-request.js'
+import { imageApproval, noImagePurchase } from './ink-assistant-image.fixture.js'
 import { inkMessage } from '../../src/features/studio/agent/ink-message.js'
 import { address, command, fixture, iso, receipt, tariff } from './ink-assistant.fixture.js'
 
@@ -61,19 +62,27 @@ describe('plain chat, references and emoji', () => {
   it('accepts one emoji, never a line of text, markup or two reactions glued together', () => {
     for (const emoji of ['❤️', '👩🏽‍💻', '👨‍👩‍👧‍👦', '🇨🇳', '7️⃣', null]) expect(inkReaction.safeParse(request(randomUUID(), emoji)).success).toBe(true)
     for (const emoji of ['ok', '', '❤️❤️', '👍发给创作区', '<img>', '❓?']) expect(inkReaction.safeParse(request(randomUUID(), emoji)).success).toBe(false)
-    expect(casualReaction('谢谢啦！')).toBe('🩷')
-    expect(casualReaction('收到，记得给我发消息')).toBeNull()
-
   })
-  it('acknowledges without a model turn, but never treats a reaction as agreement', async () => {
+  it('uses the complete acknowledgement or compound request, never a local reaction shortcut', async () => {
+    const f = fixture()
+    await f.adopt()
+    f.post.mockResolvedValueOnce(receipt('🩷')).mockResolvedValueOnce(receipt('什么时候发？'))
+    expect((await f.say('谢谢啦！')).reaction).toBe('🩷')
+    expect((await f.say('收到，记得给我发消息')).reaction).toBeUndefined()
+    expect(f.model.prepare.mock.calls.map(([draft]) => draft.messages.at(-1)?.content)).toEqual(['谢谢啦！', '收到，记得给我发消息'])
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
+  it('renders a model-selected reaction, but never treats a reaction as agreement', async () => {
     const f = fixture()
     await f.adopt()
     await f.say('能不能让信笺留一点海边的味道？')
     const before = f.store.read().charges.length
+    f.post.mockResolvedValueOnce(receipt('👌'))
     expect(await f.say('收到')).toEqual({ text: '', reaction: '👌' })
-    expect(f.store.read().charges).toHaveLength(before)
-    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.store.read().charges).toHaveLength(before + 1)
+    expect(f.post).toHaveBeenCalledTimes(2)
     expect(f.studio.send).not.toHaveBeenCalled()
+    f.post.mockResolvedValueOnce(receipt('想画什么？'))
     const answer = await f.say('帮我画张图。')
     expect(answer.text).toContain('想画什么')
     const id = (await f.view()).turns.at(-1)!.id
@@ -120,27 +129,27 @@ describe('plain chat, references and emoji', () => {
     const message = '看一下我有几个作品？'
     const answer = '你的创作区里有四部作品。'
     f.studio.library.mockResolvedValueOnce({ facts: { 作品: { 总数: 4 } }, dependencies: [] })
-    f.post.mockResolvedValueOnce(receipt(answer))
+    queueTools(f, [[nativeCall('ink_find', { area: 'books' })]], answer)
     await f.say(message, 'book')
     expect(f.studio.library).toHaveBeenCalledWith('a', { page: 1, books: true })
-    expect(f.model.prepare.mock.calls[0][0].messages[1].content).toContain('"总数":4')
+    expect(f.model.prepare.mock.calls[1][0].messages.at(-1)?.content).toContain('"总数":4')
     const before = await f.view()
     const source = before.turns.at(-1)!
     expect(source.reply.text).toBe(answer)
     const dislike = request(source.id, '👎')
     expect(await f.service.react('a', dislike)).toMatchObject({ review: true })
     expect((await f.view()).inbox).toEqual(before.inbox)
-    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.post).toHaveBeenCalledTimes(2)
     if (decision === 'offline') f.post.mockRejectedValueOnce(new Error('offline'))
     else f.post.mockResolvedValueOnce(receipt(decision))
     await f.service.reviewReaction('a', { ...dislike, revision: 1 })
-    const context = f.model.prepare.mock.calls[1][0].messages.at(-1)!.content
+    const context = f.model.prepare.mock.calls[2][0].messages.at(-1)!.content
     expect(JSON.parse(context)).toMatchObject({ 对方之前说: message, 我的消息: answer, 对方贴的表情: '👎' })
     const after = await f.boot().view('a')
     const asked = decision.endsWith('？')
     expect(after.inbox.received).toBe(before.inbox.received + Number(asked))
     expect(after.turns.slice(before.turns.length).map(t => t.reply.text)).toEqual(asked ? [decision] : [])
-    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.post).toHaveBeenCalledTimes(3)
   })
   it.each([
     ['你用的是哪家的模型？', '你是想确认我用的是 Claude 还是 GPT 吗？', false],
@@ -215,6 +224,7 @@ describe('plain chat, references and emoji', () => {
     const target = request(before.turns.at(-1)!.id, '👎')
     expect(await f.service.react('a', target)).toMatchObject({ review: true })
     f.post.mockImplementationOnce(async () => {
+      f.post.mockResolvedValueOnce(receipt('👌'))
       await f.say('谢谢啦！')
       return receipt('你是指那个戴帽子的人吗？')
     })
@@ -245,13 +255,22 @@ describe('plain chat, references and emoji', () => {
     const f = fixture()
     await f.adopt()
     await f.say('今晚别打扰我')
+    directReview(f, { name: 'assistant_silence', args: { silence: null, once: { start: Date.parse('2026-12-18T14:00:00Z'), end: Date.parse('2026-12-19T00:00:00Z') } } })
+    queueTools(f, [[discover('assistant_silence')], [nativeCall('assistant_silence', {
+      silence: null, once: { start: Date.parse('2026-12-18T22:00:00+08:00'), end: Date.parse('2026-12-19T08:00:00+08:00') },
+    })]])
     await f.say('晚上十点到明早八点')
+    expect(f.store.read().account.silence).toBeNull()
+    expect(f.store.read().account.quietOnce).toBeUndefined()
+    const row = [...f.store.read().entries.values()].at(-1)!
+    expect(row.actionOffer?.action.kind).toBe('quiet')
+    await f.act({ kind: 'actionConfirm', offerId: row.turn.id })
     f.state.now = f.store.read().account.quietOnce!.start
     await f.say('今晚的船几点开？')
     const turn = (await f.view()).turns.at(-1)!
     expect(await f.service.react('a', request(turn.id, '👎'))).toEqual({ ok: true, tag: { revision: 1, emoji: '👎' } })
     await f.service.reviewReaction('a', request(turn.id, '👎', 1))
-    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.post).toHaveBeenCalledTimes(5)
   })
   it.each(['before', 'during', 'disabled', 'changed'] as const)('drops a stale reaction: %s', async stage => {
     const f = fixture()
@@ -279,7 +298,7 @@ describe('plain chat, references and emoji', () => {
     const f = fixture()
     await f.adopt()
     await f.adopt('b')
-    const msg = command({ kind: 'chat', text: '给我画一张水墨江景。' })
+    const msg = command({ kind: 'draw', prompt: '给我画一张水墨江景。', shape: 'wide' })
     await f.service.execute('a', msg)
     const quote = { kind: 'chat', text: '这句话有几种理解？', replyTo: { turnId: msg.id, side: 'user' } } as const
     await f.act(quote, 0, 'b')
@@ -296,11 +315,12 @@ describe('plain chat, references and emoji', () => {
   it.each(['quoted', 'recent', 'unrelated', 'revoked'] as const)('recalls a permitted handoff by its visible names only (%s)', async mode => {
     const f = fixture()
     await f.adopt()
-    const msg = command({ kind: 'chat', text: '交给当前创作会话，核对邮戳，先不要改正文。', ...address })
+    const msg = command({ kind: 'delegate', text: '交给当前创作会话，核对邮戳，先不要改正文。', ...address })
     await f.service.execute('a', msg)
     if (mode === 'revoked') f.studio.readable.mockResolvedValue(noSession)
     const question = command({ kind: 'chat', novelId: 'book', text: mode === 'unrelated' ? '给我打打气吧。' : '刚刚我把什么交给了哪个会话？',
       ...(mode === 'quoted' && { replyTo: { turnId: msg.id, side: 'user' as const } }) })
+    if (mode !== 'unrelated') queueTools(f, [[discover('assistant_tasks')], [nativeCall('assistant_tasks')]])
     await f.boot().execute('a', question)
     const payload = JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)
     expect(payload).not.toContain(msg.id)
@@ -350,27 +370,31 @@ describe('explicit illustration requests', () => {
     '帮我画一个时间表', '画风真好', '这张封面太贵了', '画一幅海景要多少钱', '画一张猫的插图，晚点再动手',
     '你会画灯塔吗？', '画一幅插图的提示词怎么写', '“给我画一只猫”', '提醒我明天去看小船', '先别画',
     '我不确定要不要画猫。', '画一只猫，先听我说完再画', '查一下灯塔', '把这句写成“画一幅水墨画”', '我更喜欢狗',
-  ])('does not buy an image for %s, including after a question', value => {
-    expect(imageRequest(value)?.kind).not.toBe('draw')
-    expect(imageRequest(value, clarify)?.kind).not.toBe('draw')
+  ])('does not buy an image for %s, including after a question', async value => {
+    await noImagePurchase(value, clarify)
   })
   it.each([
     ['给《雾港来信》画张扉页插图。水墨江面，远处有一叶红帆。', 'square'],
     ['帮我画一张横版水墨江景。', 'wide'], ['画一幅竖版灯塔插图，别画人物。', 'tall'],
     ['给《雾港来信》做个封面。雨后的海雾，雾蓝里带一点淡紫，不要人物。', 'jacket'],
-  ])('honors a direct request %s', (text, shape) => {
-    expect(imageRequest(text)).toMatchObject({ kind: 'draw', shape })
+  ])('honors a direct request %s', async (text, shape) => {
+    await imageApproval(text, shape)
   })
   it('asks once in chat and accepts a scoped, fresh visual brief', async () => {
     const f = fixture()
     await f.adopt()
+    f.post.mockResolvedValueOnce(receipt('想画什么？'))
     expect(await f.say('帮我画一张横版插画。', 'book')).toEqual({ text: '想画什么？' })
     expect((await f.view()).turns.at(-1)?.activity).toBeUndefined()
     expect(f.pictures.draw).not.toHaveBeenCalled()
-    await f.say('水墨江景，远处有条船。', 'book')
+    queueTools(f, [[discover('image_prepare')], [nativeCall('image_prepare', { source: 'new', shape: 'wide' })]])
+    const brief = command({ kind: 'chat', text: '水墨江景，远处有条船。', novelId: 'book' })
+    await f.service.execute('a', brief)
+    expect(f.pictures.draw).not.toHaveBeenCalled()
+    await f.act({ kind: 'actionConfirm', offerId: brief.id })
     expect(f.pictures.draw).toHaveBeenCalledOnce()
     expect(f.pictures.draw.mock.calls[0][1].shape).toBe('wide')
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledTimes(4)
     expect(f.studio.send).not.toHaveBeenCalled()
   })
   it.each(['age', 'scope', 'decline'])('does not carry over a drawing decision after %s changes', async which => {
@@ -426,7 +450,7 @@ describe('activity follows the originating conversation', () => {
   it('never treats an unknown result as completion and does not issue a second drawing', async () => {
     const f = fixture()
     await f.adopt()
-    const msg = command({ kind: 'chat', text: '画一张横版水墨江景。' })
+    const msg = command({ kind: 'draw', prompt: '画一张横版水墨江景。', shape: 'wide' })
     const draw = f.pictures.draw.getMockImplementation()!
     f.pictures.draw.mockResolvedValueOnce({ state: 'pending' })
     await f.service.execute('a', msg)

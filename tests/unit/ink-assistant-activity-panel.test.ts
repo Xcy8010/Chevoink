@@ -4,8 +4,9 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useShellStore } from '@/store/useShellStore'
+import { activityConversation } from '@/features/ink-assistant/thread/activity-item'
 import { InkActivityPanel } from '@/features/ink-assistant/InkActivityPanel'
-import { useInspector, useInspectorSession } from '@/features/ink-assistant/thread/use-activity-panel'
+import { dismissInkInspector, useInspector, useInspectorSession } from '@/features/ink-assistant/thread/use-activity-panel'
 import { useInkDraftScope } from '@/features/ink-assistant/thread/use-ink-draft'
 import { InkNoticeSettings } from '@/features/ink-assistant/InkNoticeSettings'
 import { InkResetDialog } from '@/features/ink-assistant/InkResetDialog'
@@ -52,21 +53,146 @@ function activity(turns: InkTurn[], state: Partial<InkThread> = {}) {
   function Panel() {
     const scope = useInkDraftScope('writer', 3)
     const inspector = useInspector({ draft: scope, full: true, mini: false, owner: 'writer', identity: view })
-    return createElement(InkActivityPanel, { thread, inspector, jump, resume, edit: vi.fn(), settings: vi.fn() })
+    return createElement(InkActivityPanel, { thread, inspector: { ...inspector, drawer: true }, jump, resume, edit: vi.fn(), settings: vi.fn() })
   }
   const ui = render(createElement(Panel))
-  return { ...ui, jump, resume, send }
+  return { ...ui, jump, resume, send, update(next: Partial<InkThread>) { Object.assign(thread, next); ui.rerender(createElement(Panel)) } }
+}
+
+function openOptions(index = 0) {
+  fireEvent.click(document.querySelectorAll('.event-row')[index])
+  fireEvent.click(screen.getByLabelText('更多活动操作'))
 }
 
 describe('activity navigation', () => {
+  it('follows authorized result and quote links only, with no sibling activities or stale descendants', () => {
+    const original = { ...first, replyTo: { turnId: queued.id, side: 'user' as const } }
+    const follow = { ...reply, id: 'explicit', resultOf: undefined, replyTo: { turnId: answer, side: 'ink' as const } }
+    const sibling = { ...follow, id: 'unrelated', replyTo: original.replyTo }
+    const independent = { ...original, id: 'separate', replyTo: follow.replyTo }
+    const rows = [queued, original, sibling, reply, follow, independent]
+    const quote = { id: queued.id, at: queued.at, message: queued.message, reply: { text: '' } }
+    expect(activityConversation(rows, id)?.turns).toEqual([quote, original, reply, follow])
+    expect(activityConversation(rows.filter(row => row !== reply), id)?.turns).toEqual([quote, original])
+    const quotedReply = { ...original, replyTo: { turnId: queued.id, side: 'ink' as const } }
+    expect(activityConversation([queued, quotedReply], id)?.turns[0]).toEqual({ id: queued.id, at: queued.at, reply: queued.reply })
+    expect(activityConversation([{ ...queued, pending: true }, quotedReply], id)?.turns).toEqual([quotedReply])
+    expect(activityConversation([original, { ...reply, id: 'orphan' }], id)?.turns).toEqual([original])
+    expect(activityConversation(rows.filter(row => row !== original), id)).toBeUndefined()
+    expect(activityConversation([reply], answer)?.turns).toEqual([reply])
+    expect(activityConversation([first, reply], answer)).toBeUndefined()
+    expect(activityConversation(rows, sibling.id)).toBeUndefined()
+  })
+
+  it('only offers navigation on a real attention message and never completes the task', () => {
+    const { container, send, jump } = activity([{ ...first, activity: { ...first.activity!, state: 'attention', steps: [
+      { side: 'user', title: '收到委托', state: 'done' },
+      { side: 'ack', title: '等待', state: 'attention', ...{ nonNavigable: true } },
+      { side: 'ink', title: '需关注', state: 'attention' },
+    ] } }, reply])
+    fireEvent.click(container.querySelector('.event-row')!)
+    const buttons = container.querySelectorAll<HTMLButtonElement>('.event-step')
+    expect(buttons[1].disabled).toBe(true)
+    expect(buttons[1].dataset.hint).toBeUndefined()
+    expect(buttons[2].dataset.hint).toBe('查看需关注的回复')
+    fireEvent.click(buttons[2])
+    expect(jump).toHaveBeenCalledWith(answer, 'ink')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('gives foreground dialogs and IME priority before native back reaches an open phone drawer', () => {
+    const host = document.createElement('div')
+    host.id = 'ink-dialog-layer'
+    const root = host.attachShadow({ mode: 'open' })
+    root.innerHTML = '<div data-ink-phone><div class="drawer"><textarea></textarea></div></div><dialog open></dialog>'
+    const drawer = root.querySelector<HTMLElement>('.drawer')!
+    const dialog = root.querySelector('dialog')!
+    const input = root.querySelector('textarea')!
+    const escape = vi.fn(), cancel = vi.fn()
+    input.addEventListener('keydown', escape)
+    dialog.addEventListener('cancel', cancel)
+    document.body.append(host)
+    try {
+      input.focus()
+      expect(dismissInkInspector()).toBe(true)
+      expect(cancel).toHaveBeenCalledOnce()
+      dialog.remove()
+      drawer.dataset.composing = ''
+      expect(dismissInkInspector()).toBe(true)
+      expect(escape).not.toHaveBeenCalled()
+      delete drawer.dataset.composing
+      expect(dismissInkInspector()).toBe(true)
+      expect(escape.mock.calls[0][0].key).toBe('Escape')
+      drawer.hidden = true
+      expect(dismissInkInspector()).toBe(false)
+    } finally { host.remove() }
+  })
+
+  it('removes memory from the tabs and migrates legacy navigation without exposing saved content', () => {
+    const key = 'chevoink:ink:inspector:writer:3'
+    sessionStorage.setItem(key, JSON.stringify({ tab: '记忆', expanded: id, open: true, full: true }))
+    const { container } = activity([first])
+    expect(screen.getAllByRole('tab').map(el => el.textContent)).toEqual(['活动', '文件', '自定义'])
+    expect(screen.getByText('管理记忆')).toBeTruthy()
+    expect(container.querySelector('.ink-memories')).toBeNull()
+    expect(JSON.parse(sessionStorage.getItem(key)!)).toEqual({ tab: '自定义', open: true, full: true })
+  })
+
+  it('clears the detail and menu when a row is no longer available', () => {
+    const { update, container } = activity([first])
+    openOptions()
+    expect(screen.getByText('查看结果')).toBeTruthy()
+    update({ turns: [] })
+    expect(container.querySelector('.event-menu,.event-scroll')).toBeNull()
+    expect(screen.queryByText(first.message!)).toBeNull()
+    update({ turns: [first] })
+    expect(container.querySelector('.event-scroll')).toBeNull()
+    openOptions()
+    update({ view: undefined, reconnect: true })
+    expect(container.querySelector('.event-menu,.event-row,.event-scroll')).toBeNull()
+    expect(screen.getByText('重试')).toBeTruthy()
+  })
+
+  it('drops stale detail on a failed refresh and never reopens it on reconnect', () => {
+    const { update, container } = activity([first])
+    openOptions()
+    update({ reconnect: true })
+    expect(container.querySelector('.event-menu,.event-scroll')).toBeNull()
+    update({ reconnect: false })
+    expect(container.querySelector('.event-scroll')).toBeNull()
+  })
+
+  it('shows only the first step and last five updates until expanded, with no jump for public updates', () => {
+    const events = Array.from({ length: 7 }, (_, i) => ({
+      title: '核对进度' + i, state: 'done' as const, side: 'ack' as const, nonNavigable: true as const, summary: '公开摘要' + i,
+    }))
+    const { jump, container } = activity([{ ...first, activity: { ...first.activity!, steps: [first.activity!.steps[0], ...events] } }])
+    fireEvent.click(container.querySelector('.event-row')!)
+    expect(container.querySelectorAll('.event-step')).toHaveLength(6)
+    expect(screen.queryByText('核对进度0')).toBeNull()
+    fireEvent.click(screen.getByText('显示更早的更新'))
+    expect(container.querySelectorAll('.event-step')).toHaveLength(8)
+    fireEvent.click(screen.getByText('公开摘要0'))
+    expect(jump).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('进度'))
+    expect(container.querySelector('.event-step')).toBeNull()
+  })
+
   it('distinguishes same-name requests by date and source, and locates each step and the later result', () => {
     const { jump, container } = activity([first, reply, queued])
     expect(screen.getAllByText('交给「第一稿」')).toHaveLength(2)
-    expect(Array.from(container.querySelectorAll('time'), el => el.dateTime)).toEqual([queued.at, first.at])
-    fireEvent.click(screen.getByText(queued.message!))
+    const rows = container.querySelectorAll('.event-row')
+    expect(rows[0].getAttribute('aria-label')).toContain('3月6日')
+    expect(rows[1].getAttribute('aria-label')).toContain('3月2日')
+    openOptions()
+    expect(jump).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('回到委托'))
+    fireEvent.click(screen.getByLabelText('返回活动'))
+    expect(document.activeElement).toBe(rows[0])
+    fireEvent.click(rows[1])
     fireEvent.click(screen.getByText(first.message!))
+    fireEvent.click(screen.getByLabelText('更多活动操作'))
     fireEvent.click(screen.getByText('查看结果'))
-    fireEvent.click(screen.getByText('3 步'))
     fireEvent.click(screen.getByText('查找记录'))
     fireEvent.click(screen.getByText('已找到记录'))
     expect(jump.mock.calls).toEqual([[queued.id, 'user'], [id, 'user'], [answer, 'ink'], [id, 'ack'], [answer, 'ink']])
@@ -74,19 +200,23 @@ describe('activity navigation', () => {
 
   it('keeps a late result navigable while its request is on an older page', () => {
     const { jump } = activity([reply])
+    openOptions()
     fireEvent.click(screen.getByText('回到委托'))
+    fireEvent.click(screen.getByLabelText('更多活动操作'))
     fireEvent.click(screen.getByText('查看结果'))
     expect(jump.mock.calls).toEqual([[id, 'user'], [answer, 'ink']])
   })
 
   it('locates the assistant side even when the result shares the original turn', () => {
     const { jump } = activity([{ ...first, answeredBy: undefined, reply: reply.reply }])
+    openOptions()
     fireEvent.click(screen.getByText('查看结果'))
     expect(jump).toHaveBeenCalledWith(id, 'ink')
   })
 
   it('withdraws only the queued delivery and resumes this conversation', () => {
     const { send, resume } = activity([first, reply, queued])
+    openOptions()
     fireEvent.click(screen.getByText('撤回委托'))
     expect(send.mock.calls).toEqual([[{ kind: 'withdraw', deliveryId: queued.id }]])
     expect(resume).toHaveBeenCalledTimes(1)
@@ -94,17 +224,20 @@ describe('activity navigation', () => {
 
   it.each(['done', 'running', 'attention', 'pending', 'withdrawn'] as const)('hides withdrawal for %s', status => {
     activity([{ ...queued, reply: { text: '', component: { kind: 'task', target, by: '小墨', status } } }])
+    openOptions()
     expect(screen.queryByText('撤回委托')).toBeNull()
   })
 
   it.each([{ sending: true }, { reconnect: true }, { pending: queued }, { retry: vi.fn() }])('blocks another request while busy or offline', state => {
     const { send } = activity([queued], state)
+    openOptions()
     fireEvent.click(screen.getByText('撤回委托'))
     expect(send).not.toHaveBeenCalled()
   })
 
   it('does not repeat a withdrawal already accepted on another device', () => {
     const { send } = activity([{ ...queued, withdrawing: true }])
+    openOptions()
     fireEvent.click(screen.getByText('撤回中…'))
     expect(send).not.toHaveBeenCalled()
   })
@@ -209,9 +342,9 @@ describe('activity navigation', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(denied)
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(denied)
     const restricted = load()
-    act(() => { restricted.result.current.show(true); restricted.result.current.select({ tab: '记忆' }) })
+    act(() => { restricted.result.current.show(true); restricted.result.current.select({ tab: '自定义', memory: true }) })
     expect(restricted.result.current.drawer).toBe(true)
-    expect(restricted.result.current.selection.tab).toBe('记忆')
+    expect(restricted.result.current.selection).toEqual({ tab: '自定义', memory: true })
   })
 })
 

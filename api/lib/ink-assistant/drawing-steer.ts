@@ -1,9 +1,10 @@
+import { visibleContext } from './history.js'
+import { finishTrace } from './run-trace.js'
 import type { InkDirection, InkReply } from '../../../shared/contracts/ink-assistant.js'
-import { drawingStop, imageDirection } from '../../../shared/ink-image-request.js'
 import { publish } from './inbox.js'
 import { newPicture, type Picture } from './pictures.js'
 import type { Plan } from './allowance.js'
-import type { ControlJournal, Journal, RecordEntry } from './store.js'
+import type { ControlJournal, HistoryReader, Journal, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
 
 export type PictureJob = { id: string; epoch: number; picture: Picture; plan?: Plan }
@@ -14,12 +15,14 @@ export function prepareDrawing(tx: ControlJournal, entry: RecordEntry, picture: 
   tx.account.drawing = { request: entry.turn.id, direction, operation: picture.operation, stamp: picture.stamp, preparing: true }
 }
 
-async function retire(tx: ControlJournal, entry: RecordEntry) {
+async function retire(tx: ControlJournal, entry: RecordEntry, at: number) {
   // No provider dispatch took place. Keep the message and any acknowledgement
   // the author already saw, without inventing a new completion.
   delete entry.waitingForPicture
   entry.phase = 'done'
   entry.turn.reply = { text: '' }
+  entry.outcome = 'cancelled'
+  finishTrace(entry, at)
   await tx.save(entry)
 }
 
@@ -28,25 +31,51 @@ function currentPicture(source: RecordEntry | null, epoch: number, scope: string
     source.phase === 'pending' && !source.hidden && source.picture.operation === operation
 }
 
+// A consumed confirmation never becomes actionable again. The separate
+// cancellation capability exists only while its exact successor is waiting
+// for the in-flight image. Promotion and cancellation share the owner lock.
+export async function pendingReplacement(tx: HistoryReader, studio: StudioBridge, owner: string) {
+  const { drawing: active, epoch } = tx.account
+  if (!active?.replacement || active.preparing || !active.direction) return
+  const rows = await tx.entries([active.request, active.replacement])
+  const parent = rows.find(row => row.turn.id === active.request)
+  const next = rows.find(row => row.turn.id === active.replacement)
+  const waiting = next?.waitingForPicture
+  if (!next?.picture || !waiting?.source || !waiting.offerId || next.epoch !== epoch || next.hidden ||
+      next.phase !== 'pending' || waiting.parent !== active.request || !parent ||
+      !currentPicture(parent, epoch, next.scope, active.operation) ||
+      next.turn.drawing?.root !== active.direction.root || next.turn.drawing.rank !== active.direction.rank) return
+  const cards = await tx.entries([waiting.source, waiting.offerId])
+  const source = cards.find(row => row.turn.id === waiting.source)
+  const action = source?.actionOffer?.action
+  if (!source || !cards.some(row => row.turn.id === waiting.offerId) ||
+      cards.some(row => row.epoch !== epoch || row.hidden || row.phase !== 'done') ||
+      source.actionConsumedBy !== next.turn.id || source.scope !== next.scope ||
+      (source.answeredBy ?? source.turn.id) !== waiting.offerId || action?.kind !== 'draw' ||
+      action.direction?.root !== active.direction.root || action.direction.rank !== active.direction.rank) return
+  const required = [...rows, ...cards]
+  if ((await visibleContext(studio, owner, required)).length !== required.length) return
+  return { turnId: next.turn.id, offerId: waiting.offerId }
+}
+
 // A stop concerns already accepted work. It does not require a new budget or
 // another model call and can name the drawing after an unrelated conversation.
-export async function stopDrawing(tx: Journal, text: string, prior: RecordEntry | null | undefined,
-  scope: string | undefined, direction?: InkDirection): Promise<InkReply | undefined> {
+export async function stopDrawing(tx: Journal,
+  scope: string | undefined, direction?: InkDirection, at = Date.now()): Promise<InkReply | undefined> {
   const active = tx.account.drawing
   if (!active) return
-  const immediate = prior?.turn.id === (active.replacement ?? active.request)
-  if (!drawingStop(text, immediate) || direction && (!active.direction || direction.root !== active.direction.root ||
+  if (direction && (!active.direction || direction.root !== active.direction.root ||
       direction.rank <= active.direction.rank)) return
   const source = await tx.entry(active.request)
   if (!source || !currentPicture(source, tx.account.epoch, scope, active.operation)) return
   if (active.replacement) {
     const next = await tx.entry(active.replacement)
     if (!next || next.waitingForPicture?.parent !== active.request || next.epoch !== source.epoch) return
-    await retire(tx, next)
+    await retire(tx, next, at)
     delete active.replacement
   }
   if (active.preparing) {
-    await retire(tx, source)
+    await retire(tx, source, at)
     delete tx.account.drawing
     return { text: '好，先不画了。' }
   }
@@ -55,26 +84,26 @@ export async function stopDrawing(tx: Journal, text: string, prior: RecordEntry 
 }
 
 export async function steerDrawing(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
-  text: string, prior: RecordEntry | null | undefined, plan: Plan, direction: InkDirection) {
+  text: string, prior: RecordEntry | null | undefined, plan: Plan, direction: InkDirection, selected: import('./pictures.js').Draw,
+  receipt: { source: string; offerId: string }) {
   const active = tx.account.drawing
   if (!active?.direction || direction.root !== active.direction.root || direction.rank <= active.direction.rank ||
       prior?.turn.id !== (active.replacement ?? active.request)) return
   const source = active.replacement ? await tx.entry(active.request) : prior
   if (!source?.picture || !currentPicture(source, entry.epoch, entry.scope, active.operation)) return
-  const changeRequest = imageDirection(text, prior.picture?.shape ?? source.picture.shape)
-  if (changeRequest?.kind !== 'draw') return
+  if (selected.prompt !== text) return
   const denied = await studio.access(owner)
   if (denied) return { reply: denied }
   if (active.replacement) {
     if (prior.waitingForPicture?.parent !== active.request) return
-    await retire(tx, prior)
+    await retire(tx, prior, Date.parse(entry.turn.at))
     delete active.replacement
   }
   entry.turn.drawing = direction
   active.direction = direction
-  const picture = newPicture(changeRequest)
+  const picture = newPicture(selected)
   if (active.preparing) {
-    await retire(tx, source)
+    await retire(tx, source, Date.parse(entry.turn.at))
     prepareDrawing(tx, entry, picture)
     return { send: picture }
   }
@@ -83,7 +112,7 @@ export async function steerDrawing(tx: Journal, studio: StudioBridge, owner: str
   // latest explicit instruction; it has no ticket or charge at this point.
   active.replacement = entry.turn.id
   entry.picture = picture
-  entry.waitingForPicture = { parent: active.request, plan }
+  entry.waitingForPicture = { parent: active.request, plan, ...receipt }
   entry.phase = 'pending'
   const topic = picture.prompt.replace(/^(?:给我|帮我)?(?:画|生成|绘制)(?:一[幅张])?/u, '').replace(/(?:的?(?:图片|照片|插画|图像))?吧?[。！!]?$/u, '').trim()
   const change = /^[\p{L}\p{N} ]{1,16}$/u.test(topic) ? '改画' + topic : '按这次的要求画'
@@ -108,6 +137,7 @@ export async function settleDrawing(tx: ControlJournal, request: string, termina
   delete next.waitingForPicture
   if (!terminal || !allowNext) {
     next.phase = 'done'
+    if (next.trace) next.trace.error = 'interrupted'
     next.turn.reply = { text: '上一张的结果没能确认，新图还没提交。' }
     await publish(tx, next, at)
     return

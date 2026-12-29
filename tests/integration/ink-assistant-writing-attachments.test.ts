@@ -1,3 +1,4 @@
+import { discover, nativeCall, queueTools } from '../unit/ink-assistant-native.fixture.js'
 import { randomUUID } from 'node:crypto'
 import { readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -57,16 +58,24 @@ async function actor(db: PrismaClient, owner: string, beforeSend?: () => Promise
   await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
   const execute = (input: ReturnType<typeof command>) => service.execute(owner, input)
   const entry = (id: string) => store.locked(owner, journal => journal.entry(id))
-  const delivery = async (input: ReturnType<typeof command>) => {
-    const reply = await execute(input)
-    const saved = await entry(input.id)
+  const submit = async (input: ReturnType<typeof command>, name: string, args: object) => {
+    queueTools(f, [[discover(name)], [nativeCall(name, args)]], '请确认。')
+    expect((await execute(input)).component?.kind).toBe('action')
+    expect(send).not.toHaveBeenCalled()
+    const accept = command({ kind: 'actionConfirm', offerId: input.id })
+    const reply = await execute(accept)
+    expect(await execute(accept)).toEqual(reply)
+    return { reply, saved: await entry(accept.id) }
+  }
+  const delivery = async (input: ReturnType<typeof command>, name: string, args: object) => {
+    const { reply, saved } = await submit(input, name, args)
     if (!saved?.delivery) throw new Error(reply.text)
     expect(saved.phase, reply.text).toBe('queued')
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledTimes(3)
     expect(JSON.stringify(saved)).not.toContain('附件独有的汽笛声')
     return saved.delivery
   }
-  return { execute, delivery, send, entry, f }
+  return { execute, submit, delivery, send, entry, f }
 }
 
 afterEach(() => { vi.unstubAllEnvs() })
@@ -80,7 +89,7 @@ describe.runIf(available)('小墨本人交办写作附件 → 原生任务', () 
     const work = await temporaryJournal(owner, async db => {
       const { delivery, execute, send } = await actor(db, owner)
       const input = command({ kind: 'chat', novelId, sessionId, text: '请把这张图和这个文件交给当前写作会话，参照图片和文件写一章', attachments })
-      const saved = await delivery(input)
+      const saved = await delivery(input, 'studio_delegate', { current: true })
       expect(saved).toMatchObject({ target: { novelId, sessionId }, protocol: 1, mode: 'delegate',
         attachments: attachments.map(item => ({ ...item, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) })) })
       await execute(input)
@@ -116,7 +125,7 @@ describe.runIf(available)('小墨本人交办写作附件 → 原生任务', () 
     const file = await upload('汽笛.md')
     const work = await temporaryJournal(owner, async db => {
       const { delivery } = await actor(db, owner)
-      return delivery(command({ kind: 'chat', text: '新建作品《雨声》，按附件写第一章，并学习附件的文笔', attachments: [file] }))
+      return delivery(command({ kind: 'chat', text: '新建作品《雨声》，按附件写第一章，并学习附件的文笔', attachments: [file] }), 'novel_initialize', { title: '雨声' })
     })
     expect(work).toMatchObject({ initialize: true, newSession: true })
     const run = await startWriting(owner, work)
@@ -135,7 +144,7 @@ describe.runIf(available)('小墨本人交办写作附件 → 原生任务', () 
     const { novelId } = await manuscript(owner)
     const work = await temporaryJournal(owner, async db => {
       const { delivery } = await actor(db, owner)
-      return delivery(command({ kind: 'chat', text: '把附件导入《雾港来信》', attachments: [file] }))
+      return delivery(command({ kind: 'chat', text: '把附件导入《雾港来信》', attachments: [file] }), 'studio_delegate', { book: '雾港来信', fresh: true })
     })
     const run = await startWriting(owner, work)
     const scope = { userId: owner, novelId, sessionId: work.target.sessionId }
@@ -150,13 +159,13 @@ describe.runIf(available)('小墨本人交办写作附件 → 原生任务', () 
   it.each(['withdrawn', 'replaced'] as const)('refuses a %s original between chat and admission before creating a book', scenario => isolated(async (owner, upload) => {
     const file = await upload('原稿.txt')
     await temporaryJournal(owner, async db => {
-      const { execute, send, f } = await actor(db, owner, async () => {
+      const { submit, send, f } = await actor(db, owner, async () => {
         if (scenario === 'withdrawn') await unlink(disk(file))
         else await writeFile(disk(file), Buffer.alloc(file.size!, 65))
       })
-      await execute(command({ kind: 'chat', text: '新建作品《雨声》，按附件写第一章', attachments: [file] }))
+      await submit(command({ kind: 'chat', text: '新建作品《雨声》，按附件写第一章', attachments: [file] }), 'novel_initialize', { title: '雨声' })
       expect(send).toHaveBeenCalledTimes(1)
-      expect(f.post).not.toHaveBeenCalled()
+      expect(f.post).toHaveBeenCalledTimes(3)
       expect(await db.novel.count({ where: { authorId: owner } })).toBe(0)
       expect(await db.agentQueuedRequest.count({ where: { userId: owner } })).toBe(0)
     })
@@ -175,7 +184,8 @@ describe.runIf(available)('小墨本人交办写作附件 → 原生任务', () 
         expect(JSON.stringify(reply)).not.toContain(item.url)
       }
       expect(send).not.toHaveBeenCalled()
-      expect(f.post).not.toHaveBeenCalled()
+      expect(JSON.stringify(f.model.prepare.mock.calls.map(([draft]) => draft.messages))).not.toContain(own.url)
+      expect(f.post).toHaveBeenCalledTimes(3)
       expect(await db.novel.count({ where: { authorId: owner } })).toBe(0)
       expect(await db.agentQueuedRequest.count({ where: { userId: owner } })).toBe(0)
     })

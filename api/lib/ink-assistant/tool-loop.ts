@@ -1,0 +1,963 @@
+import { createHash } from 'node:crypto'
+import { confirmedIdentity, usageLines } from './visible-receipt.js'
+import { addressValue, liveChanges, taskRead, type AddressProof, type ReplyFacts, type ReplyProjection } from './reply-facts.js'
+import { assignment, conflictsWithName, exceedsTaskHistory, liveResume, matchesReschedule, matchesSave, memoryStatus, resumeNotice } from './reply-claims.js'
+import { reviewDraft, evidenceFor, matchesRequest, validReview, type Review, type Evidence } from './identity-review.js'
+import { checkMemoryEffects, closedResult, currentMemoryState, recordMemoryEffect, stillClosed, withdrawMemory, type MemoryTurn } from './memory-state.js'
+import { suppliedText } from './personal-common.js'
+import { agreementOrder, authorizedOperation, changesData, directContext, directTools, eligibleReminderQuestion } from './direct-review.js'
+import { ianaZone } from './schedule-clock.js'
+import { activityFacts, liveDiscussion, recentActivity, undoFacts, type DiscussionBinding } from './context-facts.js'
+import { disclosureScope } from './reading.js'
+import { deviceTools, type DeviceCall } from './device-tools.js'
+import { actionTools } from './action-tools.js'
+import { z } from 'zod'
+import type { InkReply } from '../../../shared/contracts/ink-assistant.js'
+import type { OpenAIToolDefinition } from '../ai-service.js'
+import { containsCredential } from './disclosure.js'
+import { bindRemoval, identityTools } from './identity-tools.js'
+import { needsDocumentReview, read, search } from './lookup-tools.js'
+import { compactDirectory, fit, type Draft, type Message, type ToolCall } from './model.js'
+import { personalTools } from './personal-tools.js'
+import { studioDiscovery, studioLookup } from './studio-tools.js'
+import { inkTool, permitsProjection, type ChatInput, type InkTool, type ToolContext, type ToolResult } from './tool-contract.js'
+import type { RecordEntry } from './store.js'
+import { bindSync, memoryRead, stepError, toolSubject } from './run-trace.js'
+
+export type ToolRuntime = {
+  active?: string[]
+  discussion?: DiscussionBinding
+  discussionWithdrawn?: true
+  memory?: MemoryTurn
+  projection?: ReplyProjection
+  addressProof?: AddressProof
+  introducing?: boolean
+  review?: Review
+  evidence?: Evidence
+  device?: DeviceCall
+  deviceBound?: true
+  deviceTarget?: string
+  privateOnly?: true
+  action: ChatInput
+  version: number
+  prior?: string
+  pendingQuestion?: string
+  originals?: import('./store.js').Delivery['attachments']
+  loaded?: string[]
+  writes?: Map<string, { result: ToolResult; version: number }>
+  latestWrite?: Map<string, string>
+  protectedFamilies?: Set<string>
+  targets?: Map<string, number>
+  observations?: Map<string, string>
+  repeats?: number
+}
+
+export const toolRegistry: InkTool[] = [...identityTools, ...personalTools, ...actionTools, ...deviceTools]
+const byName = new Map(toolRegistry.map(tool => [tool.definition.function.name, tool]))
+const groups = [...new Set(toolRegistry.map(t => t.group))]
+const core = ['assistant_profile_get', 'assistant_profile_update', 'assistant_look_update', 'user_address_preference_update']
+const taskModes = { watch: 'write', pause: 'confirm', resume: 'confirm', supplement: 'confirm' }
+function capability(name: string, ctx: ToolContext) {
+  if (name === 'studio_task_manage') return [name, taskModes, '核验本人指令和会话权限',
+    '按小墨聊天计量。watch、pause 不派发；resume、supplement 确认后可能消耗创作额度。', '不保证可撤销']
+  const kind = byName.get(name)?.kind ?? (name === 'ink_find' ? 'read' : 'confirm')
+  const studioCost = ['ink_studio', 'studio_delegate', 'web_search', 'image_prepare', 'novel_initialize', 'studio_target_choose'].includes(name)
+  const access = name === 'assistant_memory_find' || name === 'assistant_memory_save'
+    ? ctx.tx.account.assistantMemoryDisabled ? '长期记忆已关闭' : '按范围核验'
+    : name === 'device_settings_cancel' && !ctx.runtime?.deviceTarget ? '无本机可撤回操作'
+    : name === 'device_settings_apply' && !ctx.action.deviceCheck ? '本轮无设备授权' : '调用时核验'
+  const undo = name === 'writing_preferences_update' ? '十分钟内按版本撤销' :
+    name === 'device_settings_apply' ? '按设备回执复核撤销' : '不保证可撤销'
+  return [name, kind, access, studioCost ? '确认后可能消耗创作额度' : '按聊天计量', ...(kind === 'read' ? [] : [undo])]
+}
+
+const catalog = inkTool('ink_tools', '目录',
+  '只加载工具，不会执行。空参数列目录，names 传英文工具名，groups 传中文组名。下轮直接调用已加载的函数，勿重复加载。read 查询、write 直接写入、confirm 只发起本人确认。' +
+  groups.map(group => group + ' ' + toolRegistry.filter(t => t.group === group).map(t => t.definition.function.name).join(' ')).join('；'),
+  z.strictObject({ groups: z.array(z.enum(['创作', ...groups])).max(3).optional(), names: z.array(z.string().max(64)).max(8).optional() }),
+  'read', (ctx, input) => {
+    const { runtime } = ctx
+    const selected = toolRegistry.filter(tool => input.groups?.includes(tool.group) || input.names?.includes(tool.definition.function.name))
+    const names = [...new Set([...(input.names ?? []).filter(n => byName.has(n)), ...selected.map(t => t.definition.function.name)])]
+    for (const name of ['ink_find', 'ink_studio']) if (input.names?.includes(name) || input.groups?.includes('创作')) names.push(name)
+    const missing = input.names?.filter(name => !names.includes(name)) ?? []
+    if (missing.length && !names.length) return { status: 'failed', data: { error: 'unknown_tool', missing, groups: [...groups, '创作'] } }
+    if (runtime && names.length) runtime.loaded = [...new Set([...names, ...(runtime.loaded ?? [])])].slice(0, 16)
+    return { data: names.length ? { executed: false, ...(missing.length && { missing }), loaded: names.slice(0, 16).map(n => capability(n, ctx)),
+      ...(names.length > 16 && { loadByName: names.slice(16) }) } :
+      [...toolRegistry.map(t => [t.group, t.definition.function.name, t.definition.function.name === 'studio_task_manage' ? taskModes : t.kind]),
+        ['创作', 'ink_find', 'read'], ['创作', 'ink_studio', 'confirm']] }
+  })
+
+export function knownDiscovery(call: ToolCall) {
+  if (call.function.name !== 'ink_tools') return false
+  try {
+    const args = JSON.parse(call.function.arguments)
+    return Object.keys(args).every(k => k === 'names' || k === 'groups') &&
+      (args.names ?? []).every((name: string) => byName.has(name) || name === 'ink_find' || name === 'ink_studio') &&
+      (args.groups ?? []).every((group: string) => groups.includes(group) || group === '创作')
+  } catch { return false }
+}
+
+export function nativeTools(loaded: string[] = [], privateOnly = false): OpenAIToolDefinition[] {
+  if (privateOnly) return identityTools.filter(t => core.includes(t.definition.function.name)).map(t => t.definition)
+  return [catalog.definition, search, studioDiscovery, ...[...new Set([...core, 'account_profile_update', 'account_books_count', ...loaded])].flatMap(name => {
+    const tool = byName.get(name)
+    return tool ? [tool.definition] : []
+  })]
+}
+
+function combine(a: InkReply | undefined, b: InkReply): InkReply {
+  const links = [...(a?.links ?? []), ...(b.links ?? [])]
+  return { ...a, ...b, text: [a?.text, b.text].filter(Boolean).join('\n\n'),
+    ...(links.length && { links }), ...(a?.component && { component: a.component }) }
+}
+
+// This checks model output only. A pending preview, unknown result or
+// denied operation is never evidence that the assistant made a change.
+function claimsEffect(text: string) {
+  const copy = text.normalize('NFKC').replace(/[\s*_]/gu, '')
+  if (/^(?:如果|假如|假设|倘若|要是|若是|例如|比如|是否|一旦)|[?？]$/u.test(copy)) return false
+  if (/完成了[^，。！？]{1,30}/u.test(copy) && !receiptSubjects.some(([pattern]) => pattern.test(copy)) && !/任务|操作|请求|修改|设置|更新|提交|生成|写入|保存/u.test(copy)) return false
+  if (/^(?:他|她|它|他们|她们|那人|主人公|主角|故事里|小说中|文中|“|「|《)/u.test(copy)) return false
+  if (/^(?:暂时|还|并|我)?(?:没有|没能|无法|未能|尚未|不能|还没)/u.test(copy)) return false
+  if (/(?:已|刚|帮你|为您|给你).{0,24}(?:调[大高低小宽窄松紧亮暗]|放大|缩小|切换|增[大加]|减[少小]|加宽|放宽|放松|生效)|(?:调[大高低小宽窄松紧亮暗]|切换|生效|调节好)了/u.test(copy)) {
+    return receiptSubjects.some(([pattern]) => pattern.test(copy))
+  }
+  return /(?:已经?|刚刚|刚才|成功|都给你|帮你).{0,15}(?:改成|改为|改回|更改|设为|换成|修改|更名|改好|调好|调整|撤销|恢复|准备好|设置|打开|关闭|执行|保存|添加|新建|创建|提交|交办|生成|派发|发送|发出|发布|完成|更新|记下|记住|删除|取消)|(?:改好|改完|改名|办好|设置好|搞定|完成|保存好|发好|弄好|成功|记住|改成|改为|提交|发出|更改|安排好)了|\b(?:done|completed|saved|updated|sent)\b/iu.test(copy)
+}
+
+// Only inspect generated claims. These checks never authorize an action
+// or choose a tool. A successful write is evidence only for its own subject.
+const receiptSubjects: [RegExp, string[]][] = [
+  [/重置卡|用卡/u, ['reset_card_preview']],
+  [/公开(?:资料|昵称|头像)|账号(?:昵称|头像|名字)|个人简介/u, ['account_profile_update', 'account_avatar_preview']],
+  [/(?:你|您|用户)的?(?:名字|昵称|显示名|姓名)|(?:你|您)在墨域中的?显示名/u, ['account_profile_update']],
+  [/我的(?:名字|显示名)|我自己(?:的名字)?|伙伴名|助理昵称|小墨(?:的名字|改名)/u, ['assistant_profile_update']],
+  [/形象|墨滴|小鱼/u, ['assistant_look_update']],
+  [/对你的称呼|私人称呼/u, ['user_address_preference_update']],
+  [/记住|记下/u, ['assistant_memory_save', 'user_address_preference_update']],
+  [/提醒|闹钟/u, ['reminder_create', 'reminder_reschedule', 'agreement_cancel']],
+  [/字号|行距|字体|主题|全屏|撤销设置/u, ['device_settings_apply']],
+  [/封面|插图|图片|图像|画图/u, ['image_prepare', 'cover_preview']],
+  [/私信|评论|帖子|回复给/u, ['community_send_preview']],
+  [/小说|作品|章节|正文|会话|角色名|交办|创作任务/u, ['ink_studio', 'studio_delegate', 'novel_blank_create', 'novel_initialize']],
+  [/长期记忆|记忆开关/u, ['assistant_memory_toggle', 'assistant_memory_save', 'assistant_memory_forget']],
+]
+const subjects: Record<string, string> = {
+  device_settings_apply: '设备设置',
+  assistant_profile_update: '伙伴名字和形象', assistant_look_update: '伙伴形象', user_address_preference_update: '私人称呼',
+  assistant_memory_toggle: '小墨记忆开关', assistant_memory_save: '小墨记忆', assistant_memory_forget: '删除记忆',
+  account_profile_update: '公开资料', account_avatar_preview: '头像预览', community_send_preview: '发送预览',
+  ink_studio: '创作会话', ink_find: '作品与历史查询', account_usage_get: '创作额度查询',
+  reset_card_preview: '重置卡使用预览', assistant_usage_get: '小墨额度查询', account_profile_get: '公开资料查询',
+  studio_progress: '进度与归档查询', assistant_profile_get: '伙伴资料查询', ink_tools: '加载工具目录',
+  reminder_create: '提醒', reminder_reschedule: '更改提醒', agreement_cancel: '取消约定', book_watch: '作品关注',
+}
+const states = { ok: '已生效', pending: '等待确认', unknown: '结果待核对', failed: '未完成' }
+
+function pendingConfirmations(entry: RecordEntry, now: number) {
+  const pending = new Set<string>()
+  const card = entry.tools?.presentation?.component
+  const actions = [...(entry.tools?.additional ?? []), ...(card?.kind === 'action' && entry.actionOffer ? [entry.actionOffer] : [])]
+  for (const [index, step] of (entry.tools?.steps ?? []).entries()) {
+    if (step.state !== 'pending') continue
+    const name = step.name
+    if (actions.some(action => action.traceIndex === index && action.deadline > now)) pending.add(name)
+    else if (name === 'ink_studio' && entry.studioOffer && entry.studioOffer.deadline > now) pending.add(name)
+    else if (name === 'reset_card_preview' && card?.kind === 'studio-limit' && card.next.includes('confirm-card') &&
+        entry.offer?.requested && !entry.offer.usedBy && entry.offer.deadline > now) pending.add(name)
+    else if (name === 'cover_preview' && card?.kind === 'books' && entry.choice?.books.length === 1 &&
+        !entry.choice.used && entry.choice.deadline > now) pending.add(name)
+    else if (name === 'novel_blank_create' && card?.kind === 'draftBook' && entry.confirmBookTitle &&
+        now - Date.parse(entry.turn.at) <= 300000) pending.add(name)
+    else if (card?.kind === 'global-memory' && name.startsWith('writing_memory_')) {
+      const proposal = entry.globalMemory?.pending
+      if (proposal?.id === card.id && proposal.at <= now && now - proposal.at < 300000) pending.add(name)
+    } else {
+      const offer = name === 'community_send_preview' && card?.kind === 'communitySend' ? entry.communitySendOffer :
+        name === 'account_avatar_preview' && card?.kind === 'profileAvatar' ? entry.profileAvatarOffer :
+        byName.get(name)?.group === '写作模型' && card?.kind === 'authorModel' ? entry.authorModelOffer :
+        byName.get(name)?.group === '文笔技能' && card?.kind === 'craft' ? entry.craftOffer : undefined
+      if (offer && offer.turnId === entry.turn.id && offer.deadline > now) pending.add(name)
+    }
+  }
+  return pending
+}
+
+export function verifiedResponse(entry: RecordEntry, text: string, identity?: { name: string; look: 'ink' | 'fish' },
+  address?: string, now = Date.now(), books?: number, facts?: ReplyFacts) {
+  const profileFields = new Set<'name' | 'look'>()
+  const results = new Map<string, keyof typeof states>()
+  const steps = entry.tools?.steps ?? []
+  const memory = facts?.memory
+  const memoryWrites = steps.some(s => ['assistant_memory_toggle', 'assistant_memory_forget', 'assistant_memory_save'].includes(s.name))
+  const withdrawn = memoryWrites && (!memory?.enabled || !!memory.removed.length || !!memory.superseded.length)
+  const resume = liveResume(entry, now)
+  const rescheduled = steps.some(s => s.name === 'reminder_reschedule')
+  const attemptedWrite = steps.some(s => !s.readOnly)
+  for (const [index, step] of steps.entries()) {
+    const tool = byName.get(step.name)
+    // A correction to one scalar field supersedes a prior failed value.
+    // Multi-object commands retain distinct outcomes for every target.
+    const key = step.name + ':' + (step.name === 'user_address_preference_update' ? 0 : step.target ?? 0)
+    if (results.get(key) === 'unknown') continue
+    if (step.state === 'ok' && !step.readOnly && (core.includes(step.name) || step.name.startsWith('assistant_memory_'))) {
+      const personal = step.name === 'user_address_preference_update' || step.name.startsWith('assistant_memory_')
+      if (personal && memory?.superseded.includes(index)) continue
+      const live = personal ? facts?.live?.notes.includes(index) : facts?.live?.fields.some(item => item.index === index)
+      if (step.commit !== 'ok' || !live || personal && !memory ||
+          step.name === 'assistant_memory_forget' && !memory?.removed.includes(index) ||
+          step.name === 'assistant_memory_save' && !memory?.enabled ||
+          step.name === 'user_address_preference_update' && !address) {
+        results.set(key, 'unknown')
+        continue
+      }
+    }
+    if (step.name === 'reminder_reschedule' && step.state === 'ok' && !facts?.reminder) {
+      results.set(key, 'unknown')
+      continue
+    }
+    if (step.state === 'ok') for (const field of step.profileFields ?? []) profileFields.add(field)
+    if (tool?.kind === 'write' && !step.readOnly || step.state !== 'ok') results.set(key, step.state)
+    else if (results.get(key) !== 'ok') results.delete(key)
+  }
+  const succeeded = new Set([...results].filter(([, state]) => state === 'ok').map(([id]) => id.split(':')[0]))
+  const unresolvedTools = new Set([...results].filter(([, state]) => state !== 'ok').map(([id]) => id.split(':')[0]))
+  const unresolved = unresolvedTools.size > 0
+  const paired = succeeded.has('assistant_profile_update') && profileFields.has('name') &&
+    succeeded.has('user_address_preference_update')
+  const pending = pendingConfirmations(entry, now)
+  const tracking = steps.some(step => step.name === 'studio_task_manage' && step.source === 'model' &&
+    step.state === 'ok' && (step.commit === 'ok' || step.readOnly))
+  const history = steps.filter(step => step.name === 'ink_find' && step.subject === 'memory')
+  const historyFailed = history.some(step => results.has('ink_find:' + (step.target ?? 0)))
+  const historyPartial = historyFailed && history.some(step => step.state === 'ok')
+  const taskReads = facts?.taskReads ?? []
+  const taskTargets = new Set(taskReads.map(({ index }) => steps[index].target))
+  const hasTaskHistory = !!taskReads.length || entry.historyQuery !== undefined || !!entry.library?.taskHistory
+  const taskPage = taskReads.some(r => r.page)
+  const taskGap = taskReads.some(r => !r.page && (steps[r.index].state === 'ok' || results.has('ink_find:' + steps[r.index].target)))
+  const pendingEmpty = taskReads.some(r => r.pendingEmpty)
+  const taskLimit = !taskPage ? '这次未能核实创作任务历史。' : taskGap ?
+    '只核实了部分创作任务历史，其他记录还没查清。' : '本次查询只覆盖所选范围内的任务记录。'
+  let correctedTaskHistory = false
+  const privateProgress = entry.tools?.private && entry.tools.steps.some(step => step.name === 'studio_progress')
+  const normalize = (value: string) => value.normalize('NFKC').replace(/[\s*「」“”『』_]/gu, '')
+  const sentences = text.split(/(?<=[。！？!?\n；;])/u)
+  let incorrectCount = false
+  let savedBody = false
+  let correctedMemory = false
+  let disputedRemoval = false
+  let correctedReminder = false
+  let correctedName = false
+  const safe = sentences.filter(sentence => {
+    const copy = normalize(sentence)
+    if (!copy) return true
+    if (attemptedWrite && /\bcommit["']?[:=]["']?(?:ok|unknown|unchanged|superseded|failed)\b/iu.test(copy)) {
+      if (memoryWrites) correctedMemory = true
+      return false
+    }
+    if (resumeNotice(sentence, resume)) return true
+    if (hasTaskHistory && exceedsTaskHistory(copy, pendingEmpty)) {
+      correctedTaskHistory = true
+      return false
+    }
+    if (resume && /(?:已|正在|开始).{0,8}(?:续写|继续执行|恢复执行|继续运行)|(?:没有|不存在|没找到).{0,6}(?:任务|检查点)|(?:正文|章节).{0,8}(?:未改|没改|没有修改)/u.test(copy)) return false
+    if (rescheduled && /提醒|改期|改到|调到|调整到|改好了|\d{1,2}[:点]\d/u.test(copy)) {
+      if (matchesReschedule(sentence, facts?.reminder, now)) return true
+      correctedReminder = true
+      return false
+    }
+    if (memoryWrites) {
+      if (memoryStatus(sentence, facts, succeeded.has('assistant_memory_toggle'))) return true
+      if (succeeded.has('assistant_memory_save') && !unresolved && matchesSave(sentence, facts?.saved)) {
+        savedBody = true
+        return true
+      }
+      const correction = /(?:替换|覆盖|更正|纠正|改正)/u.test(copy)
+      if (correction && savedBody && facts?.saved?.replaced &&
+          /^(?:之前|原来|先前|记错|记反|的|那条|旧|记录|记忆|已经|已|被|我|把)+(?:替换|覆盖|更正|纠正|改正)(?:掉|好)?了[。!！]?$/u.test(copy)) return true
+      const unsupported = correction || /重开|开启|打开|启用|关闭|关掉|删除|删掉|忘记|移除|清空|记住|记下|保存|改好|写入|生效|commit|记忆/iu.test(copy)
+      if (unsupported || withdrawn && !(books !== undefined && /^(?:你|的|全库|共有|一共|目前|有)*\d+(?:本|部)(?:书|作品|小说)[。!！]?$/u.test(copy))) {
+        correctedMemory = true
+        if (/删|清空|移除|忘记/u.test(copy)) disputedRemoval = true
+        return false
+      }
+    }
+    if (!memoryWrites && /(?:已|刚|成功).{0,12}(?:开启|打开|关掉|关闭|删除|清空|重开|保存).{0,6}(?:小墨|长期)?记忆/u.test(copy)) return false
+    if (books !== undefined && /全库|共有|一共|作品总数|^\d+本作品/u.test(copy) &&
+        [...copy.matchAll(/(\d+)(?:本|部)(?:书|作品|小说)/gu)].some(match => Number(match[1]) !== books)) {
+      incorrectCount = true
+      return false
+    }
+    // In a mixed identity receipt, a pronoun cannot prove which of the
+    // two committed values is assigned to whom. Keep independent prose.
+    if (paired && /(?:这么|这样|同样|这个名字|一样).{0,4}(?:叫你|称呼你)|(?:叫你|称呼你).{0,4}(?:这个名字|一样)/u.test(copy)) return false
+    // Validate only claims about this response's UI and private results.
+    // A question requesting clarification is not itself a confirmation card.
+    const confirmation = /(?:点(?:击)?|按(?:下)?|勾选)(?:下方|这里|按钮|卡片|一下)?确认|(?:你|您)?确认(?:一下|后|了)?(?:就|才|即可|便).{0,6}(?:生效|修改|改名|提交)|(?:发起|给你发|弹出)改名预览|确认卡|卡上有|已发.{0,5}预览/u.test(copy)
+    if (entry.tools?.steps.length && confirmation && !/^(?:他|她|文中|小说中|“|「|《)/u.test(sentence.trim()) &&
+        (!pending.size || receiptSubjects.some(([pattern, names]) => pattern.test(copy) && !names.some(n => pending.has(n))))) return false
+    if (historyFailed && /(?:翻了|查了|搜了|查过|历史|记录|对话).{0,25}(?:没有|没找到|没查到|没搜到|为空)|(?:没有|没找到|没查到).{0,10}(?:对话|历史|记录)|(?:我就|我会)直接(?:动手|执行|修改)|(?:都|全部|所有|全).{0,10}(?:搜|查|翻|检索|看)(?:过|完|了)|(?:搜|查|翻|检索|看)完|从未|从没|没写过|没有记录/u.test(copy)) return false
+    if (privateProgress && /(?:清单|列表|进度|任务).{0,8}(?:为空|是空的|没有记录|一条也没有)|(?:需要|先过|通过|等待).{0,6}隐私确认/u.test(copy)) return false
+    if (/^(?:如果|假如|假设|倘若|要是|若是|例如|比如|是否|一旦|“|「|《)|[?？]$/u.test(sentence.trim())) return true
+    if (tracking && /^(?:我|已经|已|帮你|为你|开始|设置|了)*(?:跟踪|任务完成提醒|完成通知)(?:这个任务|该任务|这项任务|了|啦|哦)*[。!！]?$/u.test(copy)) return true
+    if (/我(?:将|会|要)(?:继续|重新)(?:搜索|查找|查询|尝试|生成|执行|处理|接手)|我正在(?:帮你|为您)?(?:查找|搜索|生成|执行|处理)/u.test(copy) &&
+        !entry.tools?.presentation?.component && !entry.delivery) return false
+    if (/(?:你|您)(?:私下)?(?:称呼我|叫我)(?:为|作)?/u.test(copy) && succeeded.has('user_address_preference_update') &&
+        (!identity || !copy.includes(normalize(identity.name))) && !/(?:称呼我|叫我)小墨/u.test(copy)) return false
+    if (/(?:作为|是)(?:你的|您的|用户的)?私人称呼|(?:以后|今后|将|会)(?:直接)?(?:叫你|称呼你)/u.test(copy) &&
+        !succeeded.has('user_address_preference_update') && succeeded.has('assistant_profile_update')) return false
+    const parts = sentence.split(/[,，]|(?<=了)[:：]|[—–]{1,2}/u)
+    const clauses = parts.map(normalize)
+    const assignments = parts.map(part => assignment(part, identity?.name, address, facts?.beforeName))
+    for (const [index, clause] of clauses.entries()) {
+      const field = assignments[index]
+      if (conflictsWithName(parts[index], identity?.name)) {
+        correctedName = true
+        return false
+      }
+      if (field === false && (succeeded.size || unresolved)) return false
+      if (field && succeeded.has(field) && !unresolvedTools.has(field)) continue
+      if (field && (claimsEffect(clause) || field === 'assistant_profile_update' && /改成|改为|改回|换成|更名为/u.test(clause))) return false
+      if (succeeded.has('assistant_profile_update') && /(?:我|我的(?:名字|显示名)).{0,6}(?:没有|没能|未能|无法|还没|不能)(?:改|换)|(?:改名|修改名字)(?:失败|未成功)/u.test(clause)) return false
+      const addressClaim = /^(?:我|以后|从此|今后|就|会|私下|直接)*(?:叫你|称呼你)(?:为)?([^。！？!；;]+?)(?:了|啦|哦|呀|呢)?[。！？!；;]*$/u.exec(clause)
+      if (addressClaim && (succeeded.size || unresolved) &&
+          (!succeeded.has('user_address_preference_update') || !address || addressClaim[1] !== normalize(address))) return false
+      if (!claimsEffect(clause)) continue
+      // An elliptical acknowledgement may refer to its adjacent assertion.
+      // Bind the entire pair to one committed field, never a substring or a
+      // generic success elsewhere in the turn.
+      if (!unresolved && succeeded.size && /^(?:我|这)?(两件事|两项|都)?(?:都|已|已经)?(?:改好|改完|设置好|办好|弄好)了[。！？!；;]*$/u.test(clause)) {
+        const plural = /两|都/u.test(clause)
+        const adjacent = [assignments.slice(index + 1, index + 1 + succeeded.size),
+          assignments.slice(Math.max(0, index - succeeded.size), index)]
+        if (succeeded.size === (plural ? 2 : 1) && adjacent.some(group => new Set(group).size === succeeded.size &&
+            group.every(name => name && succeeded.has(name)))) continue
+      }
+      const matches = receiptSubjects.filter(([pattern]) => pattern.test(clause))
+      if (!succeeded.size || matches.some(([, names]) => !names.some(name => succeeded.has(name)))) return false
+      if (matches.some(([, names]) => names.some(name => unresolvedTools.has(name)))) return false
+      if (matches.some(([, names]) => names.includes('assistant_profile_update') || names.includes('assistant_look_update'))) {
+        const name = /名字|昵称|改名|伙伴名/u.test(clause)
+        const look = /形象|墨滴|小鱼/u.test(clause)
+        if (name && !profileFields.has('name') || look && !profileFields.has('look')) return false
+        const value = /(?:改成|改为|换成|更名为)(?:了)?([^。！？!；;]+?)(?:了|啦|哦|呀|呢)?[。！？!；;]*$/u.exec(clause)?.[1]
+        if (value && name && (!identity || value !== normalize(identity.name))) return false
+        if (value && look && value !== (identity?.look === 'fish' ? '小鱼' : '墨滴')) return false
+      }
+      if (!matches.length) {
+        const value = /^(?:我|已|已经|刚刚)*(?:改成|改为|改回|换成|更名为)(?:了)?([^。！？!；;]+?)(?:了|啦|哦|呀|呢)?[。！？!；;]*$/u.exec(clause)?.[1]
+        if (unresolved || !profileFields.has('name') || !succeeded.has('assistant_profile_update') ||
+          !identity?.name || value !== normalize(identity.name)) return false
+      }
+    }
+    return true
+  })
+  if (safe.length === sentences.length) return text
+  const identityLines = paired && address && identity && !unresolved ? confirmedIdentity(identity.name, address) : []
+  const reported = new Set<string>(safe.flatMap(sentence => sentence.split(/[,，]|(?<=了)[:：]|[—–]{1,2}/u)
+    .map(part => assignment(part, identity?.name, address, facts?.beforeName)).flatMap(field => field ? [field] : [])))
+  const lines = [...results].flatMap(([key, state]) => {
+    const [name, target] = key.split(':')
+    if (state === 'ok' && reported.has(name) && !paired) return []
+    if (name === 'assistant_memory_toggle' && correctedMemory && memory && state !== 'unknown') {
+      if (safe.some(s => memoryStatus(s, facts, succeeded.has(name)) && /关闭|关掉|开启|打开|启用/u.test(s))) return []
+      return [memory.enabled ? '小墨记忆目前开启。' : '小墨记忆目前已关闭。']
+    }
+    if (name === 'assistant_memory_forget' && state === 'ok') {
+      if (safe.some(s => memoryStatus(s, facts, succeeded.has('assistant_memory_toggle')) && /删|移除|忘记/u.test(s))) return []
+      return ['已核实删除一条记忆。']
+    }
+    if (name === 'assistant_memory_save' && state === 'ok' && facts?.saved && !unresolved) {
+      return savedBody ? [] : [facts.saved.replaced ? '已更正原来的那条记忆。' : '已保存一条新记忆。']
+    }
+    if (name === 'reminder_reschedule' && state === 'ok' && correctedReminder && facts?.reminder) {
+      return ['提醒已改期，时间以这张提醒卡为准。']
+    }
+    if (identityLines.length && (name === 'assistant_profile_update' || name === 'user_address_preference_update')) return []
+    const fields = name === 'assistant_profile_update' && state === 'ok' ? profileFields : undefined
+    const label = fields?.size === 1 && fields.has('look') ? '伙伴形象' :
+      name === 'assistant_profile_update' && state !== 'ok' ? '伙伴名字' : subjects[name] ?? byName.get(name)?.group
+    const source = steps.find(s => s.name === name && s.state === state && (s.target ?? 0) === Number(target))
+    if (name === 'ink_find' && historyFailed && source?.subject === 'memory' && state === 'failed') {
+      return [historyPartial ? '只核实了部分对话，其他记录暂时没能查清。' : '这次没能核实之前的对话。']
+    }
+    if (state === 'failed' && (name === 'ink_find' || name === 'ink_studio')) {
+      if (name === 'ink_find' && taskTargets.has(Number(target)) && source?.error !== 'denied') return [taskLimit]
+      return [source?.error === 'denied' ? '有些资料未获准查看。' : '部分查询没能完成。']
+    }
+    // Keep a private card's own explanation. It is not proof of approval.
+    if (!label || state === 'pending' && (pending.has(name) || entry.tools?.presentation?.component?.kind === 'target' ||
+        entry.tools?.private && entry.tools.presentation?.text)) return []
+    if (state === 'pending') return [label + ' · 暂无有效确认']
+    if (name === 'user_address_preference_update' && state === 'ok' && !address) return ['现在无法核实私人称呼。']
+    if (name === 'assistant_profile_update' && fields?.has('name') && identity && results.size === 1) return ['我的名字现在是「' + identity.name + '」。']
+    const scoped = [...results.keys()].filter(id => id.startsWith(name + ':')).length > 1
+    const detail = fields?.size === 1 && fields.has('name') ? '（仅名字）' + (identity?.name ?? '') : ''
+    return [label + (scoped && !fields ? ' ' + target : '') + ' · ' + states[state] + detail]
+  })
+  if (correctedTaskHistory) lines.push(taskLimit)
+  if (correctedName && identity && !reported.has('assistant_profile_update') && !succeeded.has('assistant_profile_update') &&
+      !unresolvedTools.has('assistant_profile_update')) lines.push('当前伙伴显示名：' + identity.name)
+  if (correctedMemory && memory && ![...results.keys()].some(k => k.startsWith('assistant_memory_toggle:')) &&
+      (withdrawn || steps.some(s => s.name === 'assistant_memory_toggle'))) {
+    lines.push(memory.enabled ? '小墨记忆目前开启。' : '小墨记忆目前已关闭。')
+  }
+  if (disputedRemoval && !memory?.removed.length && !steps.some(s => s.name === 'assistant_memory_forget')) {
+    lines.push('这次没有删除记忆的回执。')
+  }
+  const answer = [...identityLines, safe.join('').trim(), incorrectCount && '全库作品 ' + books + ' 本',
+    ...new Set(lines)].filter(Boolean).join('\n')
+  return answer || (entry.tools?.presentation?.component || entry.tools?.presentation?.text ? '' : '这次操作没有可核实的成功回执。')
+}
+
+export function presentTools(entry: RecordEntry, generated: InkReply, transportFailure = false): InkReply {
+  const effects = entry.tools?.presentation
+  if (!effects) return generated
+  if (transportFailure) return { ...generated,
+    ...(effects.memoryChanged && { memoryChanged: true }),
+    ...(!entry.tools?.private && effects.component?.kind === 'action' && entry.actionOffer && { component: effects.component }),
+  }
+  if (generated.delivery && (effects.text || effects.component)) return effects
+  return combine(generated, effects)
+}
+
+function operationKey(name: string, args: unknown) {
+  return JSON.stringify([name, args], (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v)
+}
+
+const invalid = (error: string): ToolResult => ({ status: 'failed', data: { error } })
+async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permitted: boolean): Promise<ToolResult & { reused?: true }> {
+  const { name, arguments: args } = call.function
+  const { tx, studio, owner, entry, now, runtime } = ctx
+  if (!allowed.has(name)) return invalid('tool_not_loaded')
+  if (containsCredential(args)) return invalid('private_arguments')
+  if (!permitted) return invalid('private_scope')
+  let raw: unknown
+  try { raw = JSON.parse(args) } catch { return invalid('invalid_json') }
+  if (name === 'ink_find') {
+    if (raw && typeof raw === 'object' && 'area' in raw && raw.area === 'history' &&
+        (stillClosed(ctx) || entry.tools?.steps.some(step => step.state === 'unknown'))) {
+      return { status: 'failed', data: { error: 'access_denied', 提示: '本轮不能检索对话内容，不能推断有无记录。' } }
+    }
+    const previous = entry.actionOffer
+    const data = await read(tx, studio, owner, entry, call, ctx, validReview(ctx)?.direct)
+    const pending = entry.actionOffer
+    if (pending && pending !== previous && pending.action.kind === 'historyDocument') {
+      if (previous || entry.studioOffer || entry.tools?.presentation?.component) {
+        ;(entry.tools!.additional ??= []).push(pending)
+        entry.actionOffer = previous
+        return { data, status: 'pending' }
+      }
+      return { data, status: 'pending', reply: { text: '', component: {
+        kind: 'action', label: pending.label, detail: pending.detail,
+      } } }
+    }
+    return { data, status: data && typeof data === 'object' && '提示' in data ? 'failed' : 'ok' }
+  }
+  if (name === 'ink_studio') {
+    if (entry.tools?.presentation?.component) return invalid('pending_confirmation')
+    const data = await studioLookup(studio, owner, entry, raw, tx.account.profile!.name, now)
+    return { data, status: '提示' in data ? 'failed' : '状态' in data ? 'pending' : 'ok' }
+  }
+  const tool = name === 'ink_tools' ? catalog : byName.get(name)
+  if (!tool || !runtime) return invalid('tool_unavailable')
+  // A single journal entry owns one preview and one snapshot per private
+  // family. Replacing a snapshot would orphan its original access checks.
+  // Usage projections are independently authorized and only append links
+  // and read guards. They never overwrite a card or a snapshot.
+  if (runtime.protectedFamilies?.has(tool.group) && name !== 'account_usage_get' ||
+      (entry.studioOffer || entry.tools?.presentation?.component) && personalTools.includes(tool) &&
+        !['账号资料', '账号用量', '创作偏好'].includes(tool.group)) {
+    return { status: 'failed', data: { error: 'protected_receipt_pending', executed: false,
+      reason: '本条消息需保留原回执或确认卡，不能覆盖。新查询请另发消息。不是权限变化或清单为空，不要要求额外隐私确认。' } }
+  }
+  if (tool.group === '伙伴记忆' || name === 'user_address_preference_update') {
+    if (entry.tools?.steps.some(step => step.state === 'unknown')) return invalid('reconcile_original_first')
+    if (entry.epoch !== tx.account.epoch || entry.version !== tx.account.version || runtime.version !== tx.account.version) return invalid('version_changed')
+    if (stillClosed(ctx) && !['assistant_memory_forget', 'assistant_memory_toggle'].includes(name)) return closedResult(ctx)
+  }
+  if (tool.kind === 'read') {
+    const result = await tool.run(ctx, raw)
+    if (name === 'assistant_agreements' && !result.status && result.data && typeof result.data === 'object' &&
+        'items' in result.data && Array.isArray(result.data.items)) {
+      entry.agreementOrder = agreementOrder(result.data.items, tx.account.agreements)
+      entry.agreementZone = ianaZone(ctx.action.zone)
+    }
+    return result
+  }
+  if (entry.tools?.steps.some(step => step.state === 'unknown')) return invalid('reconcile_original_first')
+  const additional = !!(entry.studioOffer || entry.tools?.presentation?.component)
+  const independent = ['account_profile_update', 'studio_delegate', 'web_search', 'image_prepare', 'novel_initialize', 'studio_task_manage', 'studio_withdraw'].includes(name)
+  if (additional && !independent && (tool.kind === 'confirm' || name === 'novel_blank_create')) return invalid('pending_confirmation')
+  if (tx.account.version !== runtime.version) return invalid('version_changed')
+  const writes = runtime.writes ??= new Map()
+  const normalized = tool.normalize(raw)
+  if (normalized === undefined) return tool.run(ctx, raw)
+  const key = operationKey(name, normalized)
+  const latest = runtime.latestWrite ??= new Map()
+  // Read the switch under the current account lock, even for an identical
+  // argument. Cached writes must never reopen a withdrawn grant.
+  const cached = name === 'assistant_memory_toggle' ? undefined : writes.get(key)
+  if (cached) {
+    const { result, version } = cached
+    if (name === 'assistant_memory_forget' && version === tx.account.version && !result.status) {
+      return { data: { removed: false, alreadyRemoved: true }, reused: true, unchanged: true }
+    }
+    if (version === tx.account.version && latest.get(tool.group) === key || result.status === 'pending' || result.status === 'unknown') {
+      return { ...result, reply: undefined, reused: true }
+    }
+    // Only a local, validated scalar assignment can be safely reapplied.
+    // Never replay an expired receipt for an external or non-idempotent write.
+    if (name !== 'assistant_profile_update' && name !== 'user_address_preference_update') return invalid('receipt_version_changed')
+  }
+  const direct = changesData(name, normalized)
+  const approved = direct ? await authorizedOperation(ctx, tool, normalized, raw, validReview(ctx)?.direct) : undefined
+  if (direct && !approved) {
+    return { status: 'failed', data: { error: 'access_denied', executed: false,
+      reason: '没有核实当前本人要求的操作、对象或参数，未执行。保留用户的限制，缺少必要信息时只询问缺项。' } }
+  }
+  const previous = entry.actionOffer
+  const timing = approved?.grant.decision.basis
+  const executed = await tool.run(timing ? { ...ctx, timing } : ctx, approved ? approved.input : raw)
+  if (approved && (!executed.status || executed.status === 'ok')) approved.grant.state = 'succeeded'
+  if (additional && entry.actionOffer && entry.actionOffer !== previous) {
+    ;(entry.tools!.additional ??= []).push(entry.actionOffer)
+    entry.actionOffer = previous
+    delete executed.reply
+  } else if (additional && executed.reply?.component) {
+    ;(entry.tools!.cards ??= []).push(executed.reply)
+    delete executed.reply
+  }
+  if (!executed.unchanged && executed.status !== 'failed') {
+    // A service-owned setting may change without bumping the companion's
+    // version. Its earlier successful receipt is no longer current.
+    if (!executed.status || executed.status === 'ok') latest.set(tool.group, key)
+    writes.set(key, { result: executed, version: tx.account.version })
+    entry.tools!.committed = true
+    runtime.version = entry.version = tx.account.version
+  }
+  return executed
+}
+
+function workFor(name: string, raw: string, state: string): RecordEntry['work'] {
+  if (state === 'failed' || state === 'unknown' || state === 'pending') return 'confirming'
+  if (name === 'ink_tools') return
+  if (name === 'ink_find') {
+    const area = JSON.parse(raw)?.area
+    if (area === 'books') return 'books'
+    if (area === 'chapters') return 'reading'
+    if (area === 'history') return 'recalling'
+    if (area === 'task_history' || area === 'sessions') return 'tasks'
+    return 'information'
+  }
+  if (name === 'chapter_read') return 'reading'
+  if (name === 'assistant_tasks' || name === 'studio_progress' || name === 'studio_task_status' || name === 'studio_task_manage') return 'tasks'
+  if (name === 'workspace_context' || name === 'account_books_count') return 'books'
+  if (name === 'assistant_memory_find') return 'recalling'
+  const tool = byName.get(name)
+  if (tool?.kind === 'write') return 'confirming'
+  if (tool?.source === 'personal' || tool?.group === '设备设置') return 'preferences'
+  return 'information'
+}
+
+// A withdrawn book reference cannot justify a workspace operation or
+// re-export an earlier lookup through the provider's call/result pairs.
+// Discovery and independently checked current identity fields need no book.
+function independentOfDiscussion(call: ToolCall, text: string) {
+  if (knownDiscovery(call)) return true
+  const { name, arguments: raw } = call.function
+  if (!core.includes(name)) return false
+  let args: unknown
+  try { args = byName.get(name)?.normalize(JSON.parse(raw)) } catch { return false }
+  if (!args || typeof args !== 'object') return false
+  return !('name' in args) || typeof args.name === 'string' &&
+    (name === 'assistant_profile_update' && args.name === '小墨' || suppliedText(text, args.name))
+}
+
+// Every call is made under the original owner lock and a settled provider
+// receipt. The next request can leave only after the transaction commits.
+export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' | 'runtime' | 'upload'>,
+  draft: Draft, calls: ToolCall[], available: number): Promise<Draft | null> {
+  const { entry, tx, now } = base
+  const review = draft.runtime?.review
+  if (review) {
+    if (!review.draft.runtime || review.owner !== base.owner || review.epoch !== tx.account.epoch ||
+        review.epoch !== entry.epoch || review.turn !== entry.turn.id ||
+        review.scope && review.scope.version !== tx.account.version) return null
+    review.draft.runtime.evidence = evidenceFor(review, calls)
+    // Settlement reads this draft's runtime after execution (notably the
+    // device grant). Restore the original runtime on both references.
+    draft.runtime = review.draft.runtime
+    draft = review.draft
+    calls = review.calls
+  }
+  const { runtime } = draft
+  const round = draft.messages.filter(m => m.tool_calls?.length).length + 1
+  if (!runtime?.action.text || !available || round > 8 || !calls.length || calls.length > 8) return null
+  if (runtime.deviceBound && (!base.deviceDispatch || base.deviceDispatch.owner !== base.owner ||
+      base.deviceDispatch.epoch !== entry.epoch || base.deviceDispatch.turn !== entry.turn.id)) return null
+  const scope = disclosureScope(runtime.action.text)
+  if (scope !== 'normal' && runtime.discussion) return null
+  // This also runs after restoring a nested review's original draft. A
+  // provider can have been in flight when the source changed or expired.
+  if (runtime.discussion && !await liveDiscussion(tx, base.studio, base.owner, runtime.discussion, now)) {
+    runtime.discussionWithdrawn = true
+    if (runtime.prior === runtime.discussion.id) delete runtime.prior
+    delete runtime.discussion
+  }
+  if (runtime.discussionWithdrawn && ![...draft.messages.flatMap(m => m.tool_calls ?? []), ...calls]
+    .every(call => independentOfDiscussion(call, runtime.action.text))) return null
+  const ids = new Set(draft.messages.flatMap(m => m.tool_calls?.map(c => c.id) ?? []))
+  for (const call of calls) {
+    if (ids.has(call.id)) return null
+    ids.add(call.id)
+  }
+  const allowed = new Set(draft.tools?.map(t => t.function.name))
+  const messages: Message[] = structuredClone([...draft.messages, { role: 'assistant', content: '', tool_calls: calls }])
+  if (runtime.memory && (runtime.memory.owner !== base.owner || runtime.memory.epoch !== tx.account.epoch ||
+      runtime.memory.epoch !== entry.epoch || runtime.memory.turn !== entry.turn.id)) return null
+  const prior = scope === 'normal' && runtime.prior && !entry.tools?.memoryState?.closed ? await tx.entry(runtime.prior) : undefined
+  const ctx: ToolContext = { ...base, runtime, action: runtime.action, prior: prior ?? undefined, upload: draft.image }
+  // Never drop a model proposal from the ledger. Only eligible calls can
+  // resolve prior objects, trigger a reviewer or reach an executor.
+  const permitted = scope === 'normal' ? calls : calls.filter(({ function: { name, arguments: raw } }) => {
+    const tool = name === 'ink_tools' ? catalog : byName.get(name)
+    let args: unknown
+    try { args = tool?.normalize(JSON.parse(raw)) } catch { return false }
+    return permitsProjection(scope, name, tool?.source ?? 'workspace', args)
+  })
+  if (scope !== 'normal') {
+    const current = messages.at(-1)!.tool_calls!
+    for (const [index, call] of calls.entries()) if (!permitted.includes(call)) current[index].function.arguments = '{}'
+  }
+  const memoryBatch = permitted.flatMap(({ function: { name, arguments: raw } }) => {
+    if (!allowed.has(name) || containsCredential(raw) ||
+        byName.get(name)?.group !== '伙伴记忆' && name !== 'user_address_preference_update') return []
+    try {
+      const args = byName.get(name)!.normalize(JSON.parse(raw))
+      return args && typeof args === 'object' ? [{ name, args }] : []
+    } catch { return [] }
+  })
+  let checkMemory = false
+  if (memoryBatch.length && entry.version === tx.account.version && entry.epoch === tx.account.epoch &&
+      runtime.version === tx.account.version && !entry.tools?.steps.some(s => s.state === 'unknown')) {
+    const memory: MemoryTurn = runtime.memory ??= { owner: base.owner, epoch: entry.epoch, turn: entry.turn.id,
+      closing: !!entry.tools?.memoryState?.closed, effects: new Map() }
+    checkMemory = memoryBatch.some(({ name, args }) => {
+      if (name === 'assistant_memory_toggle' && 'enabled' in args) {
+        return !memory.closing && args.enabled !== !tx.account.assistantMemoryDisabled
+      }
+      if (stillClosed(ctx)) return false
+      if (name === 'assistant_memory_forget') return Object.keys(args).length === 1 &&
+        (!('id' in args) || tx.account.notes.some(n => n.id === args.id))
+      return name === 'assistant_memory_save' && 'label' in args && args.label !== '称呼' &&
+        'value' in args && typeof args.value === 'string' && suppliedText(runtime.action.text, args.value)
+    })
+    if (runtime.evidence && memoryBatch.some(({ name, args }) => name === 'assistant_memory_forget' ||
+        'enabled' in args && args.enabled === false)) {
+      if (scope === 'normal') await bindRemoval(ctx)
+      if (memoryBatch.some(({ args }) => 'enabled' in args && args.enabled === false) &&
+          matchesRequest(ctx, 'memory_consent', 'disable')) memory.closing = true
+    }
+  }
+  if (!review && runtime.version === tx.account.version && !entry.tools?.steps.some(s => s.state === 'unknown')) {
+    const direct = directTools(ctx, permitted, allowed, byName)
+    const document = scope === 'normal' && allowed.has('ink_find') &&
+      !runtime.evidence?.direct?.checked.includes('ink_find') && permitted.some(needsDocumentReview)
+    const identity = !runtime.evidence && (checkMemory || permitted.some(({ function: { name, arguments: raw } }) => {
+        if (!allowed.has(name) || !core.includes(name) || containsCredential(raw)) return false
+        let args: unknown
+        try { args = byName.get(name)?.normalize(JSON.parse(raw)) } catch { return false }
+        if (!args || typeof args !== 'object') return false
+        if ('look' in args) return args.look !== tx.account.profile?.look
+        if (!('name' in args) || typeof args.name !== 'string') return false
+        if (name === 'assistant_profile_update') return args.name !== tx.account.profile?.name &&
+          (args.name === '小墨' || suppliedText(runtime.action.text, args.name))
+        return !stillClosed(ctx) &&
+          suppliedText(runtime.action.text, args.name) && !tx.account.notes.some(n => n.scope.kind === 'personal' && n.label === '称呼' && n.value === args.name)
+      }))
+    if (identity || (direct.length || document) && (!runtime.evidence || validReview(ctx))) {
+      const check = reviewDraft(ctx, draft, calls, available, direct.length || document ? await directContext(ctx, direct, document) : undefined)
+      if (check) return check
+    }
+  }
+  const ledger = entry.tools ??= { steps: [] }
+  const sourceVersion = tx.account.version
+  const priorChanges = runtime.version === sourceVersion && runtime.projection?.owner === base.owner
+    ? liveChanges(entry, tx.account, now, runtime.projection) : undefined
+  const priorAddress = runtime.addressProof
+  const inheritedAddress = priorAddress && priorAddress.owner === base.owner && priorAddress.turn === entry.turn.id &&
+    priorAddress.epoch === entry.epoch && priorAddress.version === sourceVersion &&
+    priorAddress.ticket === tx.account.syncReceipt?.memory && priorChanges?.notes.includes(priorAddress.index) &&
+    addressValue(tx.account, entry, runtime.memory, priorAddress.index) === priorAddress.value ? priorAddress : undefined
+  let figures = draft.studioFigures
+  const reads = new Map<string, ToolResult>()
+  const writes: { call: string; step: typeof ledger.steps[number]; surface: 'profile' | 'memory'; matches: () => boolean }[] = []
+  const observations = new Map<string, string>()
+  let changedAt: string | undefined
+  for (const call of calls) {
+    const name = call.function.name
+    const key = call.function.arguments
+    const revision = tx.account.memoryRevision ?? tx.account.version
+    const priorVersion = tx.account.version
+    const eligible = permitted.includes(call)
+    const previousNotes = eligible && name === 'assistant_memory_save' && !stillClosed(ctx) ? new Set(tx.account.notes.map(n => n.id)) : undefined
+    const beforeHistory = entry.historyQuery
+    const cached = name === 'ink_find' && reads.has(key)
+    const started = performance.now()
+    const result = cached ? { ...reads.get(key)!, reused: true } : await run(ctx, call, allowed, eligible)
+    const durationMs = Math.round(performance.now() - started)
+    // A previously successful view or ordinal may no longer be eligible.
+    if (beforeHistory !== entry.historyQuery) reads.clear()
+    if (name === 'ink_find') reads.set(key, result)
+    else reads.clear()
+    if (revision !== (tx.account.memoryRevision ?? tx.account.version) ||
+        eligible && name === 'assistant_memory_forget' && result.status === 'failed') changedAt = call.id
+    if (result.device && !runtime.device) runtime.device = { plan: result.device, call: call.id }
+    const status = result.status ?? 'ok'
+    entry.work = workFor(name, call.function.arguments, status) ?? entry.work
+    const targets = runtime.targets ??= new Map()
+    let targetKey = name
+    let input: unknown
+    try {
+      const args = JSON.parse(call.function.arguments)
+      input = byName.get(name)?.normalize(args) ?? args
+      targetKey = operationKey(name, input)
+    } catch { /* Invalid JSON already has a failed tool receipt. */ }
+    if (!targets.has(targetKey)) targets.set(targetKey, targets.size + 1)
+    if (!result.reused) {
+      const tool = byName.get(name)
+      const safeName = allowed.has(name) && (tool || ['ink_find', 'ink_studio', 'ink_tools'].includes(name)) ? name : 'unavailable'
+      const history = safeName === 'ink_find' && input && typeof input === 'object' && 'area' in input && input.area === 'history'
+      const step: typeof ledger.steps[number] = { name: safeName, state: status, at: now, target: targets.get(targetKey),
+        durationMs, source: 'model', subject: history ? 'memory' : toolSubject(safeName, input),
+        error: history && status === 'failed' && result.data && typeof result.data === 'object' &&
+          !('error' in result.data) ? 'invalid' : stepError(status, result.data),
+        readOnly: safeName === 'unavailable' ? undefined : result.unchanged || tool?.kind === 'read' || name === 'ink_find' || name === 'ink_tools' ||
+          name === 'ink_studio' && status === 'ok',
+        ...(result.profileFields && { profileFields: result.profileFields }) }
+      // Classify the authorized projection actually returned. The model's
+      // arguments may have been narrowed (e.g. title-only disclosure).
+      if (safeName === 'chapter_read' && status === 'ok' && result.data && typeof result.data === 'object') {
+        const data = result.data
+        if ('selection' in data && typeof data.selection === 'string' && data.selection.length) step.reading = 'selection'
+        else if ('text' in data && typeof data.text === 'string' && data.text.length) step.reading = 'excerpt'
+        else if ('chapterTitle' in data && typeof data.chapterTitle === 'string') step.reading = 'title'
+      }
+      if (safeName === 'studio_task_manage' && status === 'ok' && changesData(safeName, input) &&
+          result.data && typeof result.data === 'object' && 'tracking' in result.data && result.data.tracking === true) {
+        if (tx.account.version > priorVersion) step.commit = 'ok'
+        else step.readOnly = true
+      }
+      ledger.steps.push(step)
+      if (safeName === 'ink_find' && input && typeof input === 'object' && 'area' in input && input.area === 'task_history') {
+        const projection = runtime.projection ??= { turn: entry.turn.id, owner: base.owner, epoch: entry.epoch, version: tx.account.version }
+        ;(projection.taskReads ??= []).push(taskRead(ledger.steps.length - 1, status === 'ok' ? result.data : undefined))
+      }
+      if (name === 'assistant_memory_find' && status === 'ok') memoryRead(entry, durationMs)
+      const changed = tx.account.version > priorVersion && status === 'ok'
+      if (changed && (previousNotes || result.profileFields || result.reply?.memoryChanged || runtime.projection)) {
+        // Never carry an earlier account read into a later revision. A
+        // following read in this batch must use its own post-write version.
+        const prior = runtime.projection?.version === priorVersion ? runtime.projection : undefined
+        runtime.projection = { turn: entry.turn.id, owner: base.owner, epoch: entry.epoch, version: tx.account.version,
+          ...(prior?.beforeName && { beforeName: prior.beforeName }), ...(prior?.savedNote && { savedNote: prior.savedNote }),
+          ...(prior?.taskReads && { taskReads: prior.taskReads }) }
+        if (name === 'assistant_profile_update' && result.data && typeof result.data === 'object' &&
+            'before' in result.data && typeof result.data.before === 'string') runtime.projection.beforeName = result.data.before
+        if (previousNotes && runtime.memory?.pendingId) {
+          const saved = tx.account.notes.find(n => n.id === runtime.memory?.pendingId && n.origin === entry.turn.id)
+          if (saved) runtime.projection.savedNote = { index: ledger.steps.length - 1, replaced: previousNotes.has(saved.id),
+            personal: saved.scope.kind === 'personal', value: saved.value }
+        }
+      }
+      if (changed && result.profileFields?.length && (name === 'assistant_profile_update' || name === 'assistant_look_update')) {
+        const profile = tx.account.profile
+        const fields = result.profileFields
+        writes.push({ call: call.id, step, surface: 'profile', matches: () => !!profile && fields.every(f => tx.account.profile?.[f] === profile[f]) })
+      }
+      if (['assistant_memory_save', 'assistant_memory_forget', 'assistant_memory_toggle', 'user_address_preference_update'].includes(name)) {
+        if (runtime.memory) recordMemoryEffect(runtime.memory, ledger, tx.account, changed && !!result.reply?.memoryChanged)
+        if (changed && result.reply?.memoryChanged && runtime.memory) {
+          const index = ledger.steps.length - 1
+          ;(runtime.memory.commits ??= new Map()).set(call.id, index)
+          writes.push({ call: call.id, step, surface: 'memory', matches: () =>
+            !!runtime.memory?.effects.has(index) && !entry.tools?.memoryState?.superseded.includes(index) })
+        } else if (entry.trace && status === 'failed') entry.trace.memoryWrite ??= 'failed'
+      }
+    }
+    if (result.private) {
+      ledger.private = true
+      entry.noArchive = true
+      const group = byName.get(name)?.group
+      if (group) (runtime.protectedFamilies ??= new Set()).add(group)
+    }
+    if (result.reply) ledger.presentation = combine(ledger.presentation, result.reply)
+    if (status === 'ok' && result.data && typeof result.data === 'object' && !result.private &&
+        (name === 'account_usage_get' || name === 'account_books_count')) {
+      const projection = runtime.projection ??= { turn: entry.turn.id, owner: base.owner, epoch: entry.epoch, version: tx.account.version }
+      if (name === 'account_usage_get' && entry.readTools?.includes('account_credits')) {
+        projection.usage = usageLines({ ...figures, ...result.data })
+      }
+      if (name === 'account_books_count' && '全库作品总数' in result.data) {
+        const count = result.data.全库作品总数
+        if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) projection.books = count
+      }
+    }
+    if ((name === 'account_usage_get' || name === 'assistant_usage_get') && result.data && typeof result.data === 'object') {
+      figures = { ...figures, ...result.data }
+    }
+    const disposition = name === 'ink_tools' ? '仅查询工具目录，未执行业务操作。' :
+      status === 'failed' && core.includes(name) ? '本次身份操作失败，没有生成确认卡。不得声称点击即可生效。' :
+        status === 'failed' && name === 'reset_card_preview' ? '仅使用重置卡的预览失败，未用卡。已有查询结果仍有效。' : undefined
+    let content = JSON.stringify({ status, data: result.data, ...(disposition && { disposition }),
+      ...(result.unchanged && { commit: 'unchanged' }) })
+    if (containsCredential(content) || Buffer.byteLength(content) > 12000) {
+      content = JSON.stringify({ status, details: '结果未展示，请缩小查询范围或使用受保护的站内回执。' })
+    }
+    // Only compare successive observations after performing the reads.
+    // New matching records or actual writes are progress even on identical calls.
+    const shape = status === 'failed' || result.private || name === 'ink_tools' ? name : targetKey
+    observations.set(shape, createHash('sha256').update(content).update(String(tx.account.version)).digest('hex'))
+    messages.push({ role: 'tool', tool_call_id: call.id, content })
+  }
+  // Refresh the identity after a write. The next provider call is made
+  // only after the new profile and this round's receipt are committed.
+  // The journal and the verified final account state share one transaction.
+  // A preview, no-op or an overwritten value never receives a commit flag.
+  if (entry.version === tx.account.version && entry.epoch === tx.account.epoch) {
+    if (runtime.memory) checkMemoryEffects(runtime.memory, ledger, tx.account)
+    const fields = priorChanges?.fields.filter(({ field, value }) => tx.account.profile?.[field] === value) ?? []
+    const notes = priorChanges?.notes.filter(index => {
+      if (!runtime.memory?.effects.has(index) || ledger.memoryState?.superseded.includes(index)) return false
+      return ledger.steps[index].name !== 'user_address_preference_update' ||
+        inheritedAddress?.index === index && addressValue(tx.account, entry, runtime.memory, index) === inheritedAddress.value
+    }) ?? []
+    const until = fields.length || notes.length ? priorChanges?.until : undefined
+    for (const { call, step, surface, matches } of writes) if (matches()) {
+      const receipt = messages.find(m => m.tool_call_id === call)!
+      receipt.content = JSON.stringify({ ...JSON.parse(receipt.content), commit: 'ok' })
+      step.commit = 'ok'
+      const index = ledger.steps.indexOf(step)
+      if (surface === 'memory') notes.push(index)
+      else if (tx.account.profile) {
+        for (const field of step.profileFields ?? []) fields.push({ index, field, value: tx.account.profile[field] })
+      }
+    }
+    // Never refresh a receipt on a read, rejection, retry or a different
+    // writer's revision. A surviving field gets a new version-bound ticket,
+    // without adding time to the original receipt.
+    if (tx.account.version > sourceVersion && runtime.version === entry.version && runtime.projection) {
+      if (fields.length) bindSync(tx.account, entry, 'profile', now, until)
+      if (notes.length) bindSync(tx.account, entry, 'memory', now, until)
+      const ticket = tx.account.syncReceipt
+      delete runtime.addressProof
+      if (ticket?.request === entry.turn.id && ticket.epoch === entry.epoch && ticket.version === entry.version) {
+        runtime.projection.sync = { until: ticket.until, profile: ticket.profile, memory: ticket.memory, fields, notes }
+        const index = notes.find(i => ledger.steps[i].name === 'user_address_preference_update')
+        if (index !== undefined && ticket.memory) {
+          const value = addressValue(tx.account, entry, runtime.memory, index)
+          if (value) runtime.addressProof = { owner: base.owner, turn: entry.turn.id, epoch: entry.epoch,
+            version: entry.version, ticket: ticket.memory, index, value }
+        }
+      }
+    }
+  }
+  if (runtime.projection?.savedNote && (!ledger.memoryState?.enabled ||
+      ledger.memoryState.superseded.includes(runtime.projection.savedNote.index))) delete runtime.projection.savedNote
+  if (runtime.addressProof && (runtime.addressProof.version !== tx.account.version ||
+      runtime.addressProof.ticket !== tx.account.syncReceipt?.memory ||
+      addressValue(tx.account, entry, runtime.memory, runtime.addressProof.index) !== runtime.addressProof.value)) {
+    delete runtime.addressProof
+  }
+  const profile = tx.account.profile
+  if (profile && messages[1]?.content.startsWith('参考资料\n')) {
+    const facts = JSON.parse(messages[1].content.slice('参考资料\n'.length))
+    facts.助理昵称 = profile.name
+    facts.形象 = profile.look === 'fish' ? '小鱼' : '墨滴'
+    // A successful independent setting may advance the account revision.
+    // Retire the hint, not the committed operation or its acknowledgement.
+    if (runtime.discussionWithdrawn || runtime.discussion &&
+        (changedAt || tx.account.assistantMemoryDisabled || sourceVersion !== tx.account.version)) {
+      if (facts.墨域资料) {
+        delete facts.墨域资料.最近明确讨论
+        delete facts.墨域资料.最近引用
+      }
+      if (runtime.prior === runtime.discussion?.id) delete runtime.prior
+      delete runtime.discussion
+    }
+    if (changedAt || tx.account.assistantMemoryDisabled) {
+      const containsCopy = withdrawMemory(messages, ledger, runtime.memory, !!tx.account.assistantMemoryDisabled, changedAt, facts.memory)
+      if (containsCopy(entry.library)) delete entry.library
+      if (entry.historyQuery && containsCopy(entry.historyQuery)) entry.historyQuery = null
+      delete facts.memory
+      delete facts.作者称呼
+      delete facts.还在处理的消息
+      delete facts.quote
+      delete facts.reference
+      delete facts.本轮已保存
+      if (facts.墨域资料?.本轮只读引用) {
+        facts.墨域资料.本轮只读引用 = facts.墨域资料.本轮只读引用.filter((r: { kind: string }) => r.kind !== 'memory')
+      }
+      if (facts.墨域资料) {
+        delete facts.墨域资料.最近明确讨论
+        delete facts.墨域资料.最近引用
+        delete facts.墨域资料.待补提醒
+        delete facts.墨域资料.未决请求
+        delete facts.墨域资料.本机最近更改
+        facts.墨域资料.长期记忆开启 = !tx.account.assistantMemoryDisabled
+      }
+      if (scope === 'normal' && !tx.account.assistantMemoryDisabled && !ledger.steps.some(s => s.name === 'assistant_memory_toggle' && s.commit === 'ok')) {
+        facts.作者称呼 = tx.account.notes.find(n => n.scope.kind === 'personal' && n.label === '称呼')?.value
+      }
+    }
+    const context = facts.墨域资料
+    if (context?.待补提醒 && !await eligibleReminderQuestion(ctx, runtime.pendingQuestion, entry.turn.id)) delete context.待补提醒
+    if (context?.本机最近更改) context.本机最近更改 = undoFacts(tx.account, runtime.action, now, base.deviceDispatch?.origin.session)
+    if (context?.本机待领取设置 && (!runtime.deviceTarget || runtime.deviceTarget !== tx.account.activeDevice?.request ||
+        tx.account.assistantMemoryDisabled || tx.account.activeDevice.deadline <= now)) delete context.本机待领取设置
+    if (context?.图像待回执 && !tx.account.drawing) delete context.图像待回执
+    if (context?.未决请求) {
+      const rows = runtime.active?.length ? await tx.entries(runtime.active) : []
+      const active = await recentActivity(tx.account, base.studio, base.owner, rows, now, entry.scope)
+      context.未决请求 = activityFacts(active)
+      delete facts.还在处理的消息
+    }
+    delete facts.本轮记忆核验
+    const state = currentMemoryState(entry, tx.account)
+    if (state && runtime.memory &&
+        ledger.steps.some(s => s.name === 'assistant_memory_toggle' || s.name === 'assistant_memory_forget')) {
+      facts.本轮记忆核验 = { 长期记忆开启: state.enabled, 本轮禁止重新开启: state.closed,
+        ...(scope === 'normal' && { 已核实删除数: state.removed.length }) }
+      const toggles = new Set(messages.flatMap(m => m.tool_calls?.filter(c => c.function.name === 'assistant_memory_toggle')
+        .map(c => c.id) ?? []))
+      for (const message of messages) if (message.tool_call_id && toggles.has(message.tool_call_id)) {
+        const result = JSON.parse(message.content)
+        if (result.status !== 'ok' || !result.data) continue
+        if (result.data.enabled !== state.enabled) result.commit = 'superseded'
+        if (state.removed.length) delete result.data.deletion
+        message.content = JSON.stringify(result)
+      }
+    }
+    messages[1] = { role: 'user', content: '参考资料\n' + JSON.stringify(facts) }
+  }
+  // Reordered batches and alternating identical refusals are not progress.
+  // Keep only the latest observation per target, within this turn.
+  const previous = runtime.observations ??= new Map()
+  const progress = [...observations].some(([key, value]) => previous.get(key) !== value)
+  runtime.repeats = progress ? 0 : (runtime.repeats ?? 0) + 1
+  for (const [key, value] of observations) previous.set(key, value)
+  if (runtime.repeats) {
+    const last = messages.at(-1)!
+    last.content = JSON.stringify({ ...JSON.parse(last.content), notice: '重复请求没有新结果。请换用不同方法或说明尚未完成的部分。' })
+  }
+  const tools = round < 8 && runtime.repeats < 2 ? nativeTools(runtime.loaded, runtime.privateOnly) : undefined
+  const next = fit(messages, draft.tariff, available, draft.image, tools) ??
+    (tools && !runtime.privateOnly ? fit(messages, draft.tariff, available, draft.image, [compactDirectory,
+      ...tools.filter(t => runtime.loaded?.includes(t.function.name))]) : null)
+  return next && { ...next, runtime, studioFigures: figures }
+}

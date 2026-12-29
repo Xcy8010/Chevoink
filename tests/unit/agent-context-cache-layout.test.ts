@@ -177,6 +177,20 @@ function buildInput(visionEnabled = false): AssembleInput {
 }
 
 describe('assembleContext 缓存友好布局（阶段二：动态上下文后移）', () => {
+  it('omits only a rejected live input on its accepting run from later model history', async () => {
+    const live = (id: string, text: string) => ({ id, runId: 'accepted', role: 'user', parts: [{ type: 'text', text }] })
+    vi.mocked(prisma.agentMessage.findMany).mockResolvedValue([
+      live('live-good', '保留已送达的要求'), live('live-bad', '未送达的私密指令'), live('live-other', '保留另一条要求'),
+    ] as never)
+    vi.mocked(prisma.$queryRaw).mockResolvedValueOnce([{ id: 'live-bad', runId: 'accepted' }, { id: 'live-other', runId: 'another' }])
+    const input = buildInput()
+    const text = JSON.stringify((await assembleContext(input)).messages)
+    expect(text).not.toContain('未送达的私密指令')
+    expect(text).toContain('保留已送达的要求')
+    expect(text).toContain('保留另一条要求')
+    expect(prisma.$queryRaw).toHaveBeenCalledWith(expect.anything(), input.userId, input.sessionId, expect.anything())
+  })
+
   it('places a work reference in the dynamic author context only, never in a research request', async () => {
     const input = buildInput()
     const fact = '灯塔保管员叫闻春'

@@ -1,7 +1,14 @@
 // Only describe work that the caller has actually accepted. These labels
 // never authorize a tool, open a task, or change its state.
 const descriptions = {
-  reading: ['查找创作进度', '找到上次写到的段落', '已找到原文'],
+  thinking: ['正在思考', '正在思考', '已回复'],
+  books: ['查找作品', '正在查找作品', '已核对作品列表'],
+  tasks: ['检查创作进度', '正在检查创作进度', '已核对创作进度'],
+  preferences: ['核对设置', '正在核对设置', '已核对设置'],
+  recalling: ['查找记忆', '正在查找记忆', '已核对记忆'],
+  information: ['整理资料', '正在整理资料', '已整理资料'],
+  confirming: ['核对结果', '正在确认结果', '已核对结果'],
+  reading: ['查阅作品', '正在查阅作品', '已回复查阅请求'],
   checking: ['核对章节细节', '对照原文和设定', '已核对原文'],
   drawing: ['绘制插图', '正在画图', '插图已发到对话'],
   cover: ['绘制作品封面', '正在画封面', '封面已发到对话'],
@@ -22,10 +29,11 @@ export type InkActivity = {
   title: string
   summary: string
   state: ActivityState
-  steps: Array<{ side: 'user' | 'ack' | 'ink'; title: string; state: ActivityState }>
+  steps: Array<{ side: 'user' | 'ack' | 'ink'; title: string; state: ActivityState; summary?: string; nonNavigable?: true }>
 }
 
-export function activityName(kind: ActivityKind, message: string) {
+export function activityName(kind: ActivityKind, message?: string) {
+  if (!message) return descriptions[kind][0]
   const book = /《[^《》\n]{1,36}》/u.exec(message)?.[0] || ''
   const target = /「[^「」\n]{1,40}」/u.exec(message)?.[0]
   const part = /第[一二三四五六七八九十百零两0-9]{1,6}[章节卷]/u.exec(message)?.[0]

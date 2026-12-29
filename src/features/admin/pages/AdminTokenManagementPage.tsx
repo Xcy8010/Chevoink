@@ -1,3 +1,4 @@
+import { readAdminView, useAdminReadRetry } from '../admin-read'
 import GovernanceReconciliation from '../GovernanceReconciliation'
 import { useSearchParams } from 'react-router-dom'
 import { useAdminQueryState } from '../admin-query-state'
@@ -8,7 +9,7 @@ import { Link } from 'react-router-dom'
 
 import { formatCreditAmount } from '@/features/account/credit-format'
 import { AdminCard, AdminPageHeader, AdminPanelState, AdminSectionTabs } from '../AdminLayout'
-import { formatTokens } from '../admin-shared'
+import { formatTokens, useAdminSession } from '../admin-shared'
 import { getAdminTokenManagement } from '../api'
 import SupplierBalances from '../components/SupplierBalances'
 import { AdminCallRecords, AdminLocalHealth } from '../components/AdminOperationsLists'
@@ -43,7 +44,13 @@ export default function AdminTokenManagementPage() {
   const raw=params.get('tab')
   const tab=raw==='health'?'calls':raw??'usage'
   const setTab=(value:string)=>{const next=new URLSearchParams(params);next.set('tab',value);next.delete('reconcile');setParams(next)}
-  const query = useQuery({ queryKey: ['admin', 'token-usage', period], queryFn: () => getAdminTokenManagement(period), enabled: tab === 'usage' })
+  const { admin } = useAdminSession()
+  const retry = useAdminReadRetry()
+  const query = useQuery({
+    queryKey: ['admin', 'token-usage', period, admin?.id],
+    queryFn: ctx => readAdminView(ctx, () => getAdminTokenManagement(period)),
+    enabled: tab === 'usage' && Boolean(admin?.id), retry,
+  })
   const data = query.data
   return (
     <div>

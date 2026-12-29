@@ -1,0 +1,44 @@
+/* Non-reader Android reports only overlap remaining inside the WebView.
+   An overlay IME occupies that same edge. A resized WebView reports zero. */
+html[data-studio-android] {
+  --studio-overlap: max(0px, calc(var(--bottom-bar-inset, 0px) - var(--keyboard-inset, 0px)));
+}
+/* End the scroll port at the safe edge, leaving the page surface behind
+   the system bar even when a settings row scrolls past the last action. */
+html[data-studio-android] .studio-settings-page.studio-workspace main[data-section],
+html[data-studio-android] .studio-settings-page .studio-settings-sidebar > nav {
+  margin-bottom: var(--studio-overlap);
+  --ink-bottom: 8px;
+}
+/* A rotated phone can keep its docked assistant after switching to the
+   wider layout. The phone tab bar no longer reserves space in that layout. */
+@media (min-width: 768px) {
+  html[data-studio-android] #ink-studio-outlet > #ink-dialog-layer[data-docked] {
+    --ink-wide-overlap: var(--studio-overlap);
+  }
+}
+@media (max-width: 767px) {
+  html[data-studio-android] {
+    --dock-safe: var(--bottom-bar-inset, 0px);
+    --ink-bottom: max(8px, var(--studio-overlap));
+  }
+  /* Push navigation and nested tool lists already end above the tab bar.
+     Full-height overlay drawers and bottom sheets still own their inset. */
+  html[data-studio-android] [data-mobile-page] > .studio-mobile-push-navigation,
+  html[data-studio-android] .ink-tools:is([data-mode=manage], [data-mode=metadata]) .ink-browser {
+    --ink-bottom: 8px;
+  }
+  html[data-studio-android] .studio-settings-page[data-phone-index] {
+    --index-floor: max(13px, var(--studio-overlap));
+  }
+  html[data-studio-android] .studio-settings-page[data-phone-index] nav.ink-prefnav {
+    margin-bottom: var(--studio-overlap);
+    padding-bottom: calc(var(--index-tail) - var(--studio-overlap));
+    scroll-padding-bottom: calc(var(--index-tail) - var(--studio-overlap));
+  }
+}
+@media (max-width: 767px) and (max-height: 460px) {
+  html[data-studio-android] .studio-settings-page[data-phone-index] {
+    --index-floor: max(9px, var(--studio-overlap));
+  }
+}

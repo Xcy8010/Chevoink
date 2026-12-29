@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import { creditModelTierSchema } from '../../shared/contracts/model-tier.js'
 import { prisma } from '../../api/lib/prisma.js'
 import { initializeExecutionState as initialize, saveExecutionState as save, loadExecutionState } from '../../api/lib/agent/runtime-state.js'
 import { executionSnapshotSchema } from '../../api/lib/agent/runtime-state.js'
@@ -15,8 +16,10 @@ import type { RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
 async function appendModelResult(lease: RunLeaseToken, assistant: NonNullable<ReturnType<typeof assistantTail>>) {
   const current = await loadExecutionState(lease.userId, lease.runId), { frame, configuration } = current
   const model = configuration.model
-  const request = { endpoint: 'https://provider.invalid/v1', body: { model: model.modelName, messages: frame.state.messages, tools: configuration.tools, max_tokens: model.maxOutputTokens ?? 128 } }
-  const price = { version: 'credits-v1-exact' as const, modelTier: model.tier, multiplierBps: 0 }
+  if (!model.modelName) throw new Error('Synthetic tool fixture requires a frozen model name')
+  const request = runtimeJson({ endpoint: 'https://provider.invalid/v1', body: { model: model.modelName,
+    messages: frame.state.messages, tools: configuration.tools, max_tokens: model.maxOutputTokens ?? 128 } }).value
+  const price = { version: 'credits-v1-exact' as const, modelTier: creditModelTierSchema.parse(model.tier), multiplierBps: 0 }
   const prepared = await prepareModelCursorOperation(lease, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash },
     { key: 'exec:' + frame.state.nextOperationSequence, action: 'fixture_model_turn', request, price })
   const attempt = await prepareProviderAttempt(lease, { operationId: prepared.operation.id, attemptKey: '1', provider: model.provider, model: model.modelName, request })

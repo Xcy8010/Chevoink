@@ -1,6 +1,20 @@
+import { directReview } from './ink-assistant-direct.fixture.js'
+import { memoryReview, eraseItem, workNote } from './ink-assistant-memory.fixture.js'
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { describe, expect, it } from 'vitest'
 import { address, command, fixture, origin, receipt, target } from './ink-assistant.fixture.js'
 import { noLongTermMemory } from '../../api/lib/ink-assistant/decisions.js'
+
+function tool(f: ReturnType<typeof fixture>, name: string, args: object, answer?: string) {
+  queueTools(f, [[discover(name)], [nativeCall(name, args)]], answer)
+}
+
+async function confirm(f: ReturnType<typeof fixture>) {
+  expect(f.studio.send).not.toHaveBeenCalled()
+  const offer = (await f.view()).turns.at(-1)!
+  expect(offer.reply.component?.kind).toBe('action')
+  await f.act({ kind: 'actionConfirm', offerId: offer.id })
+}
 
 function twoBooks() {
   const f = fixture()
@@ -37,16 +51,20 @@ describe('single conversation across works and temporal changes', () => {
     Object.assign(f.studio, { craft: async () => ({ novelId: 'sound', book: { novelId: 'sound', title: '听潮人' },
       reply: { text: '《听潮人》有一份文笔。' } }) })
     await f.adopt()
+    tool(f, 'craft_list', { bookTitle: '听潮人', shelf: 'style' })
     const lookup = await f.act({ kind: 'chat', ...address, text: '查看《听潮人》的文笔库' })
     expect(lookup.text).toContain('文笔')
+    tool(f, 'studio_delegate', { book: '听潮人' })
     const next = await f.act({ kind: 'chat', ...address, text: '给这本书写第一章正文' })
+    await confirm(f)
     expect(f.studio.send.mock.calls[0]?.[1].target, next.text).toMatchObject({ novelId: 'sound', sessionId: 'other' })
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(JSON.stringify(f.model.prepare.mock.calls.at(-1))).not.toContain('《听潮人》有一份文笔。')
   })
 
   it.each(['write', 'read', 'revoked'])('binds a late book result to the next %s without borrowing the open editor', async action => {
     const f = setupSubject()
     await f.adopt()
+    queueTools(f, [[nativeCall('ink_find', { area: 'books', book: '听潮人' })]])
     let release!: () => void
     const ready = new Promise<void>(resolve => {
       f.post.mockImplementationOnce(async () => {
@@ -64,20 +82,28 @@ describe('single conversation across works and temporal changes', () => {
     if (action === 'revoked') f.studio.readable.mockResolvedValue({ books: new Set(['book']), sessions: new Map(), chapters: new Map() })
     if (action === 'read') {
       f.studio.excerpt.mockResolvedValueOnce({ novelId: 'sound', novelTitle: '听潮人', chapterId: 's1', savedAt: origin, text: '第一章' })
+      tool(f, 'chapter_read', { book: '听潮人', index: 1 })
       await f.act({ kind: 'chat', text: '这本书第一章写了什么？', ...address })
-      expect(f.studio.excerpt.mock.calls.at(-1)?.[1]).toBe('sound')
+      expect(f.studio.excerpt).toHaveBeenLastCalledWith('a', undefined, expect.objectContaining({ title: '听潮人' }))
+      expect((await f.view()).turns.at(-1)?.reply.component).toMatchObject({ novelId: 'sound' })
       return
     }
+    tool(f, 'studio_delegate', { book: '听潮人' })
     const result = await f.act({ kind: 'chat', text: '给这本书写第一章正文', ...address })
     if (action === 'revoked') expect(f.studio.send).not.toHaveBeenCalled()
-    else expect(f.studio.send.mock.calls[0]?.[1].target, result.text).toMatchObject({ novelId: 'sound', sessionId: 'other' })
+    else {
+      await confirm(f)
+      expect(f.studio.send.mock.calls[0]?.[1].target, result.text).toMatchObject({ novelId: 'sound', sessionId: 'other' })
+    }
   })
 
   it('sends manuscript corrections to the named work without storing them as a personal or story note', async () => {
     const f = setupSubject()
     await f.adopt()
     const text = '改一下《听潮人》第一章的结尾，增加悬念并保存正文'
+    tool(f, 'studio_delegate', { book: '听潮人' })
     const result = await f.act({ kind: 'chat', ...address, text })
+    await confirm(f)
     expect(f.store.read().account.notes).toHaveLength(0)
     expect(f.studio.send.mock.calls[0]?.[1], result.text).toMatchObject({ prompt: text, target: { novelId: 'sound', sessionId: 'other' } })
   })
@@ -85,18 +111,25 @@ describe('single conversation across works and temporal changes', () => {
   it('does not redirect a request about an unspecified new book into the current editor', async () => {
     const f = setupSubject()
     await f.adopt()
+    queueTools(f, [], '你指的是哪本书？')
     const result = await f.act({ kind: 'chat', text: '给刚建的书写第一章正文', ...address })
     expect(result.text).toMatch(/书名|哪本/)
     expect(f.studio.send).not.toHaveBeenCalled()
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(f.studio.newTarget).not.toHaveBeenCalled()
   })
 
   it('resolves a title after a verb before writing or recalling any decision', async () => {
     const f = twoBooks()
     await f.adopt()
+    memoryReview(f, workNote('结局', '主角离开', '听潮人'))
+    tool(f, 'assistant_memory_save', { book: '听潮人', label: '结局', value: '主角离开' })
     await f.say('我决定《听潮人》的结局是主角离开。', 'book')
     expect(f.store.read().account.notes).toMatchObject([{ scope: { kind: 'work', novelId: 'sound' } }])
+    memoryReview(f, workNote('结局', '主角离开', '同名'))
+    tool(f, 'assistant_memory_save', { book: '同名', label: '结局', value: '主角离开' })
     await f.say('我决定《同名》的结局是主角离开。', 'book')
+    memoryReview(f, workNote('结局', '主角离开', '不在库里'))
+    tool(f, 'assistant_memory_save', { book: '不在库里', label: '结局', value: '主角离开' })
     await f.say('我决定《不在库里》的结局是主角离开。', 'book')
     await f.say('我决定《雾港来信》的结局是《听潮人》的开头。', 'book')
     expect(f.store.read().account.notes).toHaveLength(1)
@@ -125,7 +158,11 @@ describe('single conversation across works and temporal changes', () => {
     await f.adopt()
     const first = command({ kind: 'chat', text: '印章的暗号是木芙蓉。', novelId: 'book' })
     await f.service.execute('a', first)
+    memoryReview(f, workNote('印章', '印章是木芙蓉'))
+    tool(f, 'assistant_memory_save', { book: target.novelTitle, label: '印章', value: '印章是木芙蓉' })
     await f.say('记住，印章是木芙蓉。', 'book')
+    memoryReview(f, eraseItem('fiction', '印章'))
+    tool(f, 'assistant_memory_forget', { id: f.store.read().account.notes[0].id })
     await f.say('忘掉印章', 'book')
     const event = { target: { turnId: first.id, side: 'ink' }, epoch: 0, emoji: '👎', revision: 0 }
     f.post.mockClear()
@@ -138,24 +175,35 @@ describe('single conversation across works and temporal changes', () => {
     const f = twoBooks()
     await f.adopt()
     f.studio.excerpt.mockResolvedValue({ novelId: 'sound', novelTitle: '听潮人', chapterId: 's1', savedAt: origin, text: '录音棚的大门开着。' })
+    tool(f, 'chapter_read', { book: '听潮人', index: 1 })
     await f.say('帮我看一下听潮人这本书的第一章', 'book')
     expect(f.studio.excerpt).toHaveBeenCalledWith('a', undefined, expect.objectContaining({ title: '听潮人', index: 1 }))
+    queueTools(f, [[nativeCall('ink_find', { area: 'books', book: '听潮人' })]])
     await f.say('帮我找一下听潮人这本书', 'book')
+    tool(f, 'chapter_read', { book: '听潮人', index: 1 })
     await f.say('这本书第一章写了什么？', 'book')
-    expect(f.studio.excerpt).toHaveBeenLastCalledWith('a', 'sound', expect.objectContaining({ index: 1 }))
+    expect(f.studio.excerpt).toHaveBeenLastCalledWith('a', undefined, expect.objectContaining({ index: 1, title: '听潮人' }))
   })
 
   it('keeps decisions and watches on the book just found in chat, preserving unrelated editor notes', async () => {
     const f = twoBooks()
     await f.adopt()
+    memoryReview(f, workNote('灯塔', '灯塔是蓝色的。'))
+    tool(f, 'assistant_memory_save', { book: target.novelTitle, label: '灯塔', value: '灯塔是蓝色的。' })
     await f.say('记住这本书里，灯塔是蓝色的。', 'book')
+    queueTools(f, [[nativeCall('ink_find', { area: 'books', book: '听潮人' })]])
     await f.say('帮我找一下听潮人这本书', 'book')
+    memoryReview(f, workNote('灯塔', '灯塔是父亲留下的。'))
+    tool(f, 'assistant_memory_save', { book: '听潮人', label: '灯塔', value: '灯塔是父亲留下的。' })
     await f.say('记住这本书里，灯塔是父亲留下的。', 'book')
     expect(f.store.read().account.notes).toMatchObject([
       { scope: { novelId: 'book' }, value: '灯塔是蓝色的。' },
       { scope: { novelId: 'sound' }, value: '灯塔是父亲留下的。' },
     ])
+    queueTools(f, [[nativeCall('ink_find', { area: 'books', book: '听潮人' })]])
     await f.say('帮我找一下听潮人这本书', 'book')
+    directReview(f, { name: 'book_watch', args: { book: '听潮人', text: '人名是否前后一致' } })
+    tool(f, 'book_watch', { book: '听潮人', text: '人名是否前后一致' })
     await f.say('关注这本书里人名是否前后一致', 'book')
     expect(f.store.read().account.agreements).toMatchObject([{ kind: 'watch', novelId: 'sound' }])
   })
@@ -163,7 +211,9 @@ describe('single conversation across works and temporal changes', () => {
     const f = twoBooks()
     await f.adopt()
     f.studio.library.mockResolvedValueOnce({ facts: { 作品查询: '重名' }, dependencies: [] })
+    queueTools(f, [[nativeCall('ink_find', { area: 'books', book: '听潮人' })]])
     await f.say('帮我找一下听潮人这本书', 'book')
+    queueTools(f, [], '你指的是哪本书？')
     expect((await f.say(instruction, 'book')).text).toMatch(/哪本书/)
     expect(f.store.read().account.notes).toHaveLength(0)
     expect(f.store.read().account.agreements).toHaveLength(0)
@@ -174,11 +224,14 @@ describe('single conversation across works and temporal changes', () => {
     const f = twoBooks()
     await f.adopt()
     f.studio.library.mockResolvedValueOnce({ facts: { 作品查询: reason }, dependencies: [] })
+    queueTools(f, [[nativeCall('ink_find', { area: 'books', book: '听潮人' })]])
     await f.say('帮我找一下听潮人这本书', 'book')
+    expect(JSON.stringify(f.model.prepare.mock.calls.at(-1))).toContain(reason)
     f.model.prepare.mockClear()
+    queueTools(f, [], '你指的是哪本书？')
     expect((await f.say('这本书第一章写了什么？', 'book')).text).toMatch(/哪本书/)
     expect(f.studio.excerpt).not.toHaveBeenCalled()
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(f.studio.library).toHaveBeenCalledOnce()
   })
 
   it.each([false, true])('retains the work resolved by the latest concrete lookup (previous chapter %s)', async previous => {
@@ -205,8 +258,9 @@ describe('single conversation across works and temporal changes', () => {
       await f.act({ kind: 'chat', text: '这是伏笔，别提前揭开。', replyTo: { turnId: request.id, side: 'ink' } })
       expect(f.store.read().account.notes).toHaveLength(0)
     } else {
+      tool(f, 'chapter_read', { book: '听潮人', index: 1 })
       await f.say('这本书第一章写了什么？', 'book')
-      expect(f.studio.excerpt).toHaveBeenCalledWith('a', 'sound', expect.objectContaining({ index: 1 }))
+      expect(f.studio.excerpt).toHaveBeenCalledWith('a', undefined, expect.objectContaining({ index: 1, title: '听潮人' }))
     }
   })
 
@@ -217,7 +271,10 @@ describe('single conversation across works and temporal changes', () => {
       const read = command({ kind: 'chat', text: '帮我看看' + title, novelId: 'book' })
       f.studio.excerpt.mockResolvedValueOnce({ novelId: 'book', novelTitle: target.novelTitle, chapterId: i ? 'ch3' : 'chapter-2',
         chapterTitle: '无题', savedAt: origin, text: '只读章节内容' + i })
+      tool(f, 'chapter_read', { current: true, index: i + 1 })
       await f.service.execute('a', read)
+      memoryReview(f, workNote(title + '伏笔', i ? '这是伏笔，留到终章' : '这是伏笔，别提前揭开'))
+      tool(f, 'assistant_memory_save', { book: target.novelTitle, label: title + '伏笔', value: i ? '这是伏笔，留到终章' : '这是伏笔，别提前揭开' })
       await f.act({ kind: 'chat', text: i ? '这是伏笔，留到终章。' : '这是伏笔，别提前揭开。',
         replyTo: { turnId: read.id, side: 'ink' } })
     }
@@ -238,7 +295,9 @@ describe('single conversation across works and temporal changes', () => {
     const f = twoBooks()
     await f.adopt()
     f.studio.lookup.mockResolvedValue([{ ...target, novelId: 'sound', sessionId: 'other' }])
+    queueTools(f, [[nativeCall('ink_find', { area: 'books', book: '听潮人' })]])
     await f.say('帮我找一下听潮人这本书', 'book')
+    tool(f, 'studio_delegate', { current: true, book: '听潮人' }, '你指的是哪本书？')
     const response = await f.act({ kind: 'chat', text, ...address })
     expect(response.text).toContain('哪本书')
     expect(f.studio.send).not.toHaveBeenCalled()
@@ -252,6 +311,7 @@ describe('single conversation across works and temporal changes', () => {
     expect(f.studio.send).toHaveBeenCalledOnce()
     await f.act({ kind: 'delegate', text: '核对旧信', ...address })
     f.studio.lookup.mockResolvedValue([])
+    tool(f, 'studio_delegate', { book: '听潮人' })
     await f.act({ kind: 'chat', text: '再核对《听潮人》的时间线', ...address })
     expect(f.studio.lookup).toHaveBeenLastCalledWith('a', undefined, 'sound')
     expect(f.studio.send).toHaveBeenCalledTimes(2)
@@ -263,10 +323,10 @@ describe('single conversation across works and temporal changes', () => {
     f.studio.account.mockResolvedValue({ facts: { 昵称: '禾叶' }, readTools: ['account_profile'] })
     f.studio.accountAllowed.mockResolvedValue(false)
     if (stage === 'after') f.studio.accountAllowed.mockResolvedValueOnce(true)
-    f.post.mockResolvedValue(receipt('昵称叫禾叶。'))
+    tool(f, 'account_profile_get', { fields: ['nickname'] }, '昵称叫禾叶。')
     const answer = await f.say('我的个人资料有哪些？')
     expect(f.studio.account).toHaveBeenCalledOnce()
-    expect(f.post).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1)
+    expect(f.post).toHaveBeenCalledTimes(stage === 'before' ? 2 : 3)
     expect(JSON.stringify(answer)).not.toContain('禾叶')
   })
 
@@ -275,7 +335,7 @@ describe('single conversation across works and temporal changes', () => {
     await f.adopt()
     f.studio.account.mockResolvedValue({ facts: { 昵称: '禾叶' }, readTools: ['account_profile'] })
     const source = command({ kind: 'chat', text: '我的个人资料有哪些？' })
-    f.post.mockResolvedValueOnce(receipt('昵称叫禾叶。'))
+    tool(f, 'account_profile_get', { fields: ['nickname'] }, '昵称叫禾叶。')
     await f.service.execute('a', source)
     const quote = (id: string) => command({ kind: 'chat', text: '这是什么意思？', replyTo: { turnId: id, side: 'ink' } })
     const explanation = quote(source.id)

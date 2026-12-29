@@ -1,8 +1,12 @@
+import { isHandheldUI } from '@/lib/handheld'
+import { useInkNotifications } from './use-ink-notifications'
+import { useAppliedReceipt } from './use-ink-receipts'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { InkView } from '../../../shared/contracts/ink-assistant'
 import { assistantRoute, inkApi, readPetPreferences, type InkIdentity, type PetPreferences } from './ink-client'
+import { inkVisits, latestIdentity } from './ink-situation'
 import { InkContext, type InkSessionState } from './ink-context'
 import { listenForNotices } from './ink-notices'
 import { inboxReader, inboxSync } from './inbox-reader'
@@ -22,7 +26,6 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
   const client = useQueryClient()
   const navigate = useNavigate()
   const { pathname, search } = useLocation()
-  const binding = useRef<InkSessionState['binding']['current']>(null)
   const [invited, setInvited] = useState(false)
   const [toast, setToast] = useState('')
   const [count, setCount] = useState(0)
@@ -30,12 +33,14 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
   const feed = useRef<{ owner: string; sync: ReturnType<typeof inboxSync> } | null>(null)
   const channel = useRef<BroadcastChannel | null>(null)
   const full = assistantRoute(pathname, search)
-  const novelId = /^\/studio\/novel\/([^/]+)/.exec(pathname)?.[1]
   const [saved, setSaved] = useState<{ owner: string; value: PetPreferences }>()
   const [popup, setPopup] = useState<{ owner: string; open: boolean }>()
   const identity = useQuery({
     queryKey: ['ink', owner, 'identity'],
-    queryFn: ({ signal }) => inkApi.identity(signal),
+    queryFn: async ({ signal }) => {
+      const snapshot = await inkApi.identity(signal)
+      return latestIdentity(client.getQueryData<InkIdentity>(['ink', owner, 'identity']), snapshot)
+    },
     enabled: !!owner,
     retry: 1, staleTime: 30_000, refetchOnWindowFocus: true,
     refetchInterval: query => query.state.data?.profile ? 120_000 : false,
@@ -46,13 +51,11 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
     void feed.current.sync.request()
     if (broadcast) channel.current?.postMessage('changed')
   }, [owner])
-  const updated = useCallback(({ inbox, epoch, version, profile, silence, quietOnce }: InkView) => {
+  const updated = useCallback(({ inbox, epoch, version, profile, silence, quietOnce, profileTicket }: InkView) => {
+    if (!owner || feed.current?.owner !== owner) return
     reader.current?.receive(inbox)
-    client.setQueryData<InkIdentity>(['ink', owner, 'identity'], prior => {
-      if (prior && (prior.epoch > epoch || prior.epoch === epoch && (
-        prior.version > version || prior.inbox.received > inbox.received || prior.inbox.seen > inbox.seen))) return prior
-      return { inbox, epoch, version, profile, silence, quietOnce }
-    })
+    client.setQueryData<InkIdentity>(['ink', owner, 'identity'], prior =>
+      latestIdentity(prior, { inbox, epoch, version, profile, silence, quietOnce, profileTicket }))
   }, [client, owner])
   useLayoutEffect(() => {
     setCount(0)
@@ -121,7 +124,16 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
   }, [toast])
   const pet = owner && saved?.owner === owner ? saved.value : readPetPreferences(owner ?? '')
   const adopted = !!identity.data?.profile
+  useAppliedReceipt(owner, 'profile', adopted && !identity.isError ? identity.data : undefined, identity.data?.profileTicket)
+  const epoch = identity.data?.epoch
+  // A profile reset or a signed-in account change starts a fresh visit history.
+  const { visits } = useMemo(() => ({ owner, epoch, visits: inkVisits() }), [owner, epoch])
+  const route = useMemo(() => visits.route(pathname, full), [visits, pathname, full])
+  const { novelId, binding } = route
+  useLayoutEffect(() => { if (owner) route.visit() }, [route, owner, search])
   const mini = !!owner && popup?.owner === owner && popup.open && !full && adopted
+  const device = useShellStore(state => state.sessionUser?.id === owner ? state.deviceSessionId : null)
+  useInkNotifications(owner, identity.data, full || mini, device)
   const changeMini = useCallback((open: boolean) => {
     if (!owner) return
     setPopup({ owner, open })
@@ -136,7 +148,7 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
   const togglePet = useCallback(() => {
     if (!adopted) { setInvited(true); return }
     if (pet.show) {
-      setToast('已隐藏伙伴，可在个人菜单或用 Alt + Shift + P 恢复。')
+      setToast(isHandheldUI()?'已隐藏伙伴，可在「设置」里的「智能伙伴」重新显示。':'已隐藏伙伴，可在个人菜单或用 Alt + Shift + P 恢复。')
       changeMini(false)
     }
     setPet({ show: !pet.show })
@@ -163,14 +175,13 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
       if (binding.current) binding.current.open()
       else navigate('/studio?assistant=ink')
     })
-  }, [owner, adopted, navigate])
+  }, [owner, adopted, navigate, binding])
 
   const available = adopted && pet.show && (pet.scope === 'all' || /^\/studio(?:\/|$)/.test(pathname))
     && !/^\/(?:login|register|checkout|packs|plan)(?:\/|$)/.test(pathname)
   const present = adopted && (available || mini || full)
-  const epoch = identity.data?.epoch
+  const situation = () => route.situation(mini)
   useInspectorSession(owner, epoch)
-  const device = useShellStore(state => state.sessionUser?.id === owner ? state.deviceSessionId : null)
   const draft = useInkDraftScope(owner, epoch, device)
   useEffect(() => keepFailedChats(draft.outbox, device), [draft, device])
   useLayoutEffect(() => keepComposition(draft, device), [draft, device])
@@ -184,6 +195,7 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
   if (!owner) return <InkContext.Provider value={null}>{children}</InkContext.Provider>
   function open() {
     setInvited(false)
+    if (mini) visits.fromPet()
     if (binding.current) { binding.current.open(); return }
     navigate('/studio?assistant=ink')
   }
@@ -196,7 +208,7 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
     }
   }
   return <InkContext.Provider value={{
-    owner, full, mini, novelId, identity: identity.data, failed: identity.isError, pet, portrait, draft, unread: count, binding,
+    owner, full, mini, novelId, situation, identity: identity.data, failed: identity.isError, pet, portrait, draft, unread: count, binding,
     togglePet, setPet, open, leave, changeMini, viewed: inbox => { void reader.current?.viewed(inbox) }, refresh, updated,
   }}>
     {children}

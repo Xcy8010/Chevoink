@@ -22,6 +22,10 @@ import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 import * as credits from '../../api/lib/credits.js'
 import { prisma } from '../../api/lib/prisma.js'
 import { available,claim,fixture } from '../support/agent-durable-runtime-fixture.js'
+import { listContextRefs } from '../../api/lib/agent/context-refs.js'
+import { enqueueRequest, listQueuedRequests } from '../../api/lib/agent/request-queue.js'
+import { listLoopSessionMessages } from '../../api/lib/agent/session-messages.js'
+import { changePersonalizationRule } from '../../api/lib/agent/personalization.js'
 
 describe.runIf(available)('explicit durable resume admission', () => {
   it('hands off an undelivered amendment once and defers outstanding tools before spending or writing', () => fixture(async f => {
@@ -456,7 +460,7 @@ describe.runIf(available)('explicit durable resume admission', () => {
 })
 
 describe.runIf(available)('receipt context reduction', () => {
-  it.each(['replay', 'unknown', 'corrupt', 'missing-event', 'wrong-cursor', 'tool', 'new-run', 'wrong-call', 'wrong-args', 'incomplete'] as const)('%s', async scenario => {
+  it.each(['replay', 'unknown', 'corrupt', 'missing-event', 'wrong-cursor', 'tool', 'new-run', 'wrong-call', 'wrong-args', 'incomplete', 'autosave', 'revoke'] as const)('%s', async scenario => {
     await fixture(async f => {
       let token = await claim(f)
       const configuration = { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
@@ -471,7 +475,8 @@ describe.runIf(available)('receipt context reduction', () => {
       const attempt = await prepareProviderAttempt(token, { operationId: op.id, attemptKey: '1', provider: 'fixture', model: 'fixture', request: {} })
       await markProviderDispatched(token, attempt.id)
       const args = { chapterId: f.chapterId, content: '新正文' }
-      const toolCase = ['tool', 'new-run', 'wrong-call', 'wrong-args', 'incomplete'].includes(scenario)
+      const live = scenario === 'autosave' || scenario === 'revoke'
+      const toolCase = live || ['tool', 'new-run', 'wrong-call', 'wrong-args', 'incomplete'].includes(scenario)
       const result = { content: '现在写入', reasoning: '已核对原任务', finishReason: toolCase ? 'tool_calls' : 'stop',
         toolCalls: toolCase ? [{ id: 'call-1', name: 'chapter_write', arguments: JSON.stringify(args), ...(scenario === 'incomplete' ? { incomplete: true } : {}) }] : [],
         usage: { promptTokens: 10, completionTokens: 0, totalTokens: 10, promptCacheHitTokens: 0, promptCacheMissTokens: 10 } }
@@ -498,13 +503,51 @@ describe.runIf(available)('receipt context reduction', () => {
       frame = await saveExecutionState(token, { expectedRevision: a.revision, expectedHash: a.snapshotHash,
         snapshot: { ...a.state, phase: 'awaiting_operation', pendingOperationId: write.id, nextOperationSequence: 2 } })
       let output = '正文已落库'
-      if (scenario === 'tool' || scenario === 'new-run') {
+      if (scenario === 'tool' || scenario === 'new-run' || live) {
         vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
         const ctx: ToolContext = { ...f, callId: 'call-1', mode: 'build', creativeFreedom: 'balanced', qualityMode: 'premium', emit: () => {}, signal: new AbortController().signal,
           toolAuthority: new Map([['chapter_write', { permission: 'allow', alwaysConfirm: false, dangerous: false }]]), protectedChapterIds: new Set(),
           durableContent: { lease: token, operationKey: 'exec:1', chapterId: f.chapterId, expectedRevision: 1 } }
         output = (await chapterWriteTool.execute(ctx, args)).output
       } else await commitOperationEffect(token, write.id, write.inputHash, async () => ({ toolResult: { output } }))
+      if (live) {
+        const { userId, sessionId, novelId, chapterId, runId } = f
+        const ref = (await listContextRefs(userId, { novelId, kind: 'chapter', page: 1, q: '' })).items.find(item => item.id === chapterId)!
+        const bad = randomUUID(), good = randomUUID()
+        const input = { novelId, sessionId, mode: 'build' as const, prompt: '只核对此引用', clientRequestId: bad,
+          contextRefs: [{ kind: 'chapter' as const, id: chapterId, novelId, version: ref.version, offset: 0 }] }
+        const replay = () => enqueueRequest(userId, bad, input, 'http', runId)
+        const accepted = await replay()
+        if (scenario === 'autosave') {
+          await prisma.chapter.update({ where: { id: chapterId }, data: { revision: { increment: 1 }, content: '不能自动替换的新版' } })
+        } else await changePersonalizationRule(userId, 'chapter_read', 'deny', 0)
+        await enqueueRequest(userId, good, { novelId, sessionId, mode: 'build', prompt: '先说说进度', clientRequestId: good }, 'http', runId)
+        await pauseDurableTask(userId, runId)
+        const pause = await prisma.agentExecutionOutbox.findFirstOrThrow({ where: { runId, type: 'run.paused' } })
+        const resumed = await resumeDurableTask({ userId, runId, pauseEventId: pause.id })
+        const lease = await claim({ userId, runId: resumed.run.id })
+        const step = () => runtimeExecutor.executeDurableStep(lease, new AbortController().signal)
+        expect((await step()).kind).toBe('recovered')
+        expect(await prisma.agentQueuedRequest.count({ where: { userId, sessionId, status: 'in_run' } })).toBe(2)
+        expect((await step()).kind).toBe('context')
+        const { frame: delivered } = await loadExecutionState(userId, resumed.run.id)
+        expect(delivered.state.messages.filter(m => m.role === 'tool' && m.toolCallId === 'call-1')).toHaveLength(1)
+        expect(delivered.state.messages.at(-1)).toMatchObject({ role: 'user', historySourceId: 'live-' + good })
+        expect(JSON.stringify(delivered.state.messages)).not.toMatch(/只核对此引用|不能自动替换的新版/u)
+        expect(await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id: bad } })).toMatchObject({
+          status: 'in_run_cancelled', error: scenario === 'autosave' ? 'CONTEXT_REF_CHANGED' : 'CONTEXT_REF_PRIVATE',
+          payload: { targetRunId: runId, deliveryRunId: resumed.run.id },
+        })
+        expect(await prisma.agentQueuedRequest.findUniqueOrThrow({ where: { id: good } })).toMatchObject({ status: 'in_run_consumed' })
+        expect(await replay()).toEqual(accepted)
+        expect(await listQueuedRequests(userId, sessionId)).toMatchObject({ liveInputMessageId: 'live-' + good, liveInputRevision: 1 })
+        const history = await listLoopSessionMessages(userId, sessionId, { runLimit: 10 })
+        expect(history.messages.find(m => m.id === 'live-' + bad)?.contextLabels?.[0].name).toContain('补充未送达')
+        expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId } })).toBe(2)
+        expect(await prisma.agentProviderAttempt.count({ where: { operationId: op.id } })).toBe(1)
+        expect((await prisma.chapter.findUniqueOrThrow({ where: { id: chapterId } })).revision).toBe(scenario === 'autosave' ? 3 : 2)
+        return
+      }
       if (scenario === 'new-run') {
         const resumedRun = await prisma.agentRun.create({ data: { id: randomUUID(), userId: f.userId, novelId: f.novelId, sessionId: f.sessionId,
           status: 'queued', mode: 'act', action: 'workspaceAgent', agentType: 'writingOrchestrator', taskSpec: JSON.parse(JSON.stringify(f.spec)) } })

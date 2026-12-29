@@ -64,7 +64,7 @@ type NavigationBarPlugin = {
  * enter 返回沉浸态下页面需要避让的安全区（CSS px，含挖孔）。
  */
 type ImmersiveModePlugin = {
-  setSystemBarAppearance?: (options: { color: string; dark: boolean; navigationColor?: string; navigationDark?: boolean }) => Promise<void>
+  setSystemBarAppearance?: (options: { color: string; dark: boolean; navigationColor?: string; navigationDark?: boolean; studio?: true }) => Promise<void>
   enter?: () => Promise<ImmersiveInsets>
   exit?: () => Promise<ImmersiveInsets | void>
   enableEdgeToEdge?: () => Promise<ImmersiveInsets>
@@ -235,7 +235,7 @@ function queueNativeSystemSurface(resolve: () => NativeSystemSurfaceAppearance |
   })
 }
 
-export type NativeSystemSurfaceAppearance = { backgroundColor: string; dark: boolean; navigationColor?: string; navigationDark?: boolean }
+export type NativeSystemSurfaceAppearance = { backgroundColor: string; dark: boolean; navigationColor?: string; navigationDark?: boolean; studio?: true }
 type SystemSurfaceEdge = 'top' | 'bottom'
 const systemSurfaces = new Map<symbol, { edge: SystemSurfaceEdge; resolve: () => NativeSystemSurfaceAppearance | null }>()
 let appearanceRevision = 0
@@ -285,7 +285,7 @@ function currentSystemSurface(): NativeSystemSurfaceAppearance | null {
     if (top && bottom) break
   }
   top ??= typeof document === 'undefined' ? null : readNativeSystemSurface(document.documentElement)
-  return top && bottom ? { ...top, navigationColor: bottom.backgroundColor, navigationDark: bottom.dark } : top
+  return top && bottom ? { ...top, navigationColor: bottom.backgroundColor, navigationDark: bottom.dark, studio: bottom.studio } : top
 }
 
 function syncBrowserThemeColor(surface: NativeSystemSurfaceAppearance) {
@@ -301,12 +301,15 @@ async function applyNativeSystemBars(surface: NativeSystemSurfaceAppearance, for
   if (!plugins) return
   const capabilities = [plugins.ImmersiveMode?.setSystemBarAppearance, plugins.StatusBar?.setBackgroundColor, plugins.StatusBar?.setStyle, plugins.NavigationBar?.setNavigationBarColor]
   if (!capabilities.some(method => typeof method === 'function')) return
-  const key = `${surface.backgroundColor}:${surface.dark}:${surface.navigationColor}:${surface.navigationDark}:${capabilities.map(method => typeof method === 'function').join(':')}`
+  const key = `${surface.backgroundColor}:${surface.dark}:${surface.navigationColor}:${surface.navigationDark}:${surface.studio}:${capabilities.map(method => typeof method === 'function').join(':')}`
   if (!force && appliedBridge === plugins && appliedAppearance === key) return
   if (plugins.ImmersiveMode?.setSystemBarAppearance) {
     try {
-      const { backgroundColor: color, dark, navigationColor, navigationDark } = surface
-      await plugins.ImmersiveMode.setSystemBarAppearance({ color, dark, ...(navigationColor === undefined ? {} : { navigationColor, navigationDark }) })
+      const { backgroundColor: color, dark, navigationColor, navigationDark, studio } = surface
+      await plugins.ImmersiveMode.setSystemBarAppearance({
+        color, dark, ...(navigationColor === undefined ? {} : { navigationColor, navigationDark }),
+        ...(studio ? { studio } : {}),
+      })
       appliedBridge = plugins
       appliedAppearance = key
       return

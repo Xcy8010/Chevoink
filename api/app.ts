@@ -44,6 +44,7 @@ import { getUploadsStaticDirectory } from './lib/avatar-storage.js'
 import { agentAttachmentGateway } from './lib/agent-attachment-http.js'
 import { prisma } from './lib/prisma.js'
 import { inkAssistantModule } from './lib/ink-assistant/router.js'
+import { inkPolicy } from './lib/ink-assistant/allowance.js'
 import { notifyInkCommitted } from './lib/live-configuration.js'
 
 const app: express.Application = express()
@@ -137,7 +138,7 @@ app.use('/api/agent', async (_req: Request, res: Response, next: NextFunction) =
     next()
   } catch (error) { next(error) }
 }, agentRoutes)
-export const ink = inkAssistantModule(prisma, { trial: 5_000_000, proactive: 200_000 }, undefined, notifyInkCommitted)
+export const ink = inkAssistantModule(prisma, inkPolicy, undefined, notifyInkCommitted)
 app.use('/api/ink-assistant', ink.router)
 app.use('/api/admin/governance', adminGovernanceCaseRouter)
 app.use('/api/admin/site-content', siteContentRoutes)

@@ -3,7 +3,6 @@ import { publicText } from './task-history-copy.js'
 import { localDate, localTime } from './usage-insights.js'
 import type { ProgressPeriod, StudioOverviewRequest, StudioOverviewResult, StudioOverviewState } from './studio-overview.js'
 
-export { progressRequest } from './progress-tools-query.js'
 type Db = Prisma.TransactionClient
 type Request = StudioOverviewRequest
 const size = 6
@@ -139,6 +138,8 @@ export async function readProgress(db: Db, owner: string, req: Request, now: num
       return { text: ['有同名作品，请先按序号选一本。', ...works.map((row, i) =>
         (i + 1) + '. 《' + publicText(row.book) + '》，创建于 ' + localTime(row.created))].join('\n'), state }
     }
+    if (req.binding && (req.binding.novelId !== works[0].novel ||
+        req.binding.updatedAt !== works[0].at.getTime())) return { text: '候选作品已变化，请重新查询。' }
     state.novelId = works[0].novel
   }
   const body = req.view === 'unfinished' ? unfinished(owner, state) : req.view === 'missing' ? missing(owner, state, now)

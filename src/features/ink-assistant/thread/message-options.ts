@@ -1,9 +1,13 @@
-import type { InkAction, InkComponent } from '../../../../shared/contracts/ink-assistant'
+import type { InkAction, InkComponent, InkView } from '../../../../shared/contracts/ink-assistant'
 import { icons } from './icons.js'
 
 type Commands = { act(value: InkAction): void; navigate(path: string): void }
-export type ProfileChoice = { nickname: string; version: number }
+export type ProfileChoice = Pick<InkView, 'version' | 'coverQuestionId' | 'pendingReplacement'> & { nickname: string; latestUserTurnId?: string | null; deliveredAt?: string }
 type Choice = { icon: 'BookMarked' | 'BookOpen' | 'UserRound' | 'RotateCw' | 'Plus' | 'ArrowUpRight'; label: string; select(): void }
+
+export function cancelChoice(id: string, events: Commands, label = '取消'): Choice {
+  return { icon: 'RotateCw', label, select: () => events.act({ kind: 'actionCancel', offerId: id }) }
+}
 
 // Only explicit, server-issued choices become controls. References stay with
 // the message text and model-authored Markdown cannot create an action.
@@ -12,6 +16,9 @@ export function messageOptions(id: string, item: InkComponent | undefined, event
     icon: 'ArrowUpRight', label: '升级套餐', select: () => events.navigate('/plan?from=companion'),
   }
   switch (item?.kind) {
+    case 'action':
+      return [{ icon: 'ArrowUpRight', label: item.label, select: () => events.act({ kind: 'actionConfirm', offerId: id }) },
+        cancelChoice(id, events)]
     case 'authorModel':
       return [{ icon: 'RotateCw', label: item.label, select: () => events.act({ kind: 'authorModelConfirm', offerId: id }) },
         ...item.cancellable ? [{ icon: 'RotateCw' as const, label: '取消', select: () => events.act({ kind: 'authorModelCancel', offerId: id }) }] : []]
@@ -40,11 +47,14 @@ export function messageOptions(id: string, item: InkComponent | undefined, event
       }] : []
     case 'picture':
       return [{ icon: 'BookMarked', label: '用作封面', select: () => events.act({ kind: 'choose-book', imageId: id }) }]
-    case 'books':
-      if (item.askTitle || item.options.length !== 1) return []
+    case 'books': {
+      if (profile && profile.coverQuestionId !== id) return []
+      const cancel = profile?.coverQuestionId === id ? [cancelChoice(id, events)] : []
+      if (item.askTitle || item.options.length !== 1) return cancel
       return [{ icon: 'BookOpen', label: '确认更换',
         select: () => events.act({ kind: 'apply-cover', offerId: id, novelId: item.options[0].id, confirm: '设为作品封面' }),
-      }]
+      }, ...cancel]
+    }
     case 'limit':
       return item.upgrade ? [upgrade] : []
     case 'studio-limit': {

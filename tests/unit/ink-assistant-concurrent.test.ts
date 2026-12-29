@@ -82,7 +82,7 @@ describe('independent messages in one assistant conversation', () => {
     await f.adopt()
     const req = chat('刚到家，今天总算把开头写完啦')
     const parts = ['写完开头啦，真好！🎉', '那封信最后还是没拆吗？', '我还惦记着邮戳呢。']
-    f.post.mockResolvedValueOnce(receipt(parts.join('\n\n')))
+    f.post.mockResolvedValueOnce(receipt(parts.join('\n[[下一条]]\n')))
     const received = (await f.view()).inbox.received
     await f.service.execute('a', req)
     await f.boot().execute('a', req)
@@ -100,10 +100,14 @@ describe('independent messages in one assistant conversation', () => {
   })
 
   it.each([
+    ['哈喽，你都会些啥？', '哈喽，我是小墨。\n\n我能帮你翻作品、查用量。\n\n对了，上次说看不到作品库是我弄错了。'],
+    ['你会啥', '我能查人物关系。\n\n要不要我先看看前两章的时间线？'],
+    ['你会啥', '我能查人物关系。要不要我先看看前两章的时间线？'],
+    ['举个例子', '示例：\n```txt\n[[下一条]]\n```'],
     ['帮我写一段开头', '灰蓝的海。\n\n一封干燥的信。'],
     ['我刚读到这里', '有人没走。\n\n| 人 | 去向 |\n|---|---|\n| 黎 | 灯塔 |'],
     ['今天做点什么好？', '可以做两件事。\n\n1. 读书\n2. 休息'],
-  ])('respects the original paragraphs in manuscripts and structured text: %s', async (text, answer) => {
+  ])('respects the original paragraphs without an explicit message boundary: %s', async (text, answer) => {
     const f = fixture()
     await f.adopt()
     f.post.mockResolvedValueOnce(receipt(answer))

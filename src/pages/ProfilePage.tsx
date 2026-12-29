@@ -1,3 +1,4 @@
+import { useAccountField } from '@/app/navigation-type'
 import { useQuery } from '@tanstack/react-query'
 import { BookOpen, Bookmark, FileText, PenLine } from 'lucide-react'
 import { ChangeEvent, FormEvent, lazy, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
@@ -82,9 +83,9 @@ export default function ProfilePage() {
   const unreadMessageCount = useShellStore((state) => state.unreadMessageCount)
   const unreadNotificationCount = useShellStore((state) => state.unreadNotificationCount)
 
-  const [activePanel, setActivePanel] = useState<ProfilePanel>('shelf')
+  const [activePanel, setActivePanel] = useAccountField<ProfilePanel>('profilePanel', 'shelf')
   // 收藏面板子栏：收藏的作品 / 收藏的帖子
-  const [favoritesTab, setFavoritesTab] = useState<'novels' | 'posts'>('novels')
+  const [favoritesTab, setFavoritesTab] = useAccountField<'novels' | 'posts'>('favoritesTab', 'novels')
   const [editDialogVisible, setEditDialogVisible] = useState(false)
   const [nicknameDraft, setNicknameDraft] = useState('')
   const [bioDraft, setBioDraft] = useState('')

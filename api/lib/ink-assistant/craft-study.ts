@@ -49,7 +49,7 @@ export async function studyPlan(book: Book, name: string): Promise<Plan> {
       stamp: facts.stamp, label: '确认发送并开始学习',
       async commit(offer, prepared) {
         if (!prepared || offer.turnId !== prepared.offerId || prepared.stamp !== facts.stamp) {
-          return '无法核对学习模型或样章，尚未发起学习。请重新查看后确认。'
+          return { error: 'unavailable', text: '无法核对学习模型或样章，尚未发起学习。请重新查看后确认。' }
         }
         return prepared.queue(book.tx, offer)
       },
@@ -97,10 +97,12 @@ export async function prepareStudy(db: PrismaClient, owner: string, offerId: str
     return {
       offerId, stamp: facts.stamp,
       async queue(tx, saved) {
-        if (saved.owner !== owner || saved.turnId !== offerId || saved.novelId !== novelId || saved.stamp !== facts.stamp) return stale
+        if (saved.owner !== owner || saved.turnId !== offerId || saved.novelId !== novelId || saved.stamp !== facts.stamp) {
+          return { text: stale, error: 'conflict' }
+        }
         const job = await enqueueStyleLearning(tx, owner, novelId, { requestId, profileId }, selection, route)
-        return '《' + safeName(title) + '》的文笔「' + safeName(facts.profile.name) + '」已加入学习队列，共 ' +
-          job.total + ' 段。可在工作台查看进度。'
+        return { committed: true, text: '《' + safeName(title) + '》的文笔「' + safeName(facts.profile.name) + '」已加入学习队列，共 ' +
+          job.total + ' 段。可在工作台查看进度。' }
       },
     }
   } catch {

@@ -12,16 +12,6 @@ export type UsageBy = typeof groups[number]
 type Db = Prisma.TransactionClient
 const labels = { book: '按作品', task: '按任务', day: '按天', week: '按周', month: '按月' }
 
-export function usageBy(text: string): UsageBy[] {
-  const by: UsageBy[] = []
-  if (/(?:按|各|每|哪|什么|不同|分|哪些|和|与|、)(?:一|个|本|部)?(?:作品|书)|作品(?:占比|分布|排行|排名|维度|消耗|用量)/u.test(text)) by.push('book')
-  if (/(?:按|各|每|哪|什么|不同|分|哪些|和|与|、)(?:一?个)?(?:任务|会话)|(?:任务|会话)(?:占比|分布|排行|排名|维度|消耗|用量)/u.test(text)) by.push('task')
-  if (/(?:按|每|逐|分)(?:天|日)|每日|日趋势|哪天/u.test(text)) by.push('day')
-  if (/(?:按|每|逐|分)(?:周|星期)|周趋势|哪周/u.test(text)) by.push('week')
-  if (/(?:按|每|逐|分)(?:个)?月|月趋势|哪个月/u.test(text)) by.push('month')
-  return by
-}
-
 function bounds(period: UsagePeriod, today: number) {
   const local = new Date(today + utc8)
   const monday = today - ((local.getUTCDay() + 6) % 7) * day

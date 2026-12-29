@@ -1,4 +1,5 @@
 import { ownsDraft } from './workspace.js'
+import { localCover } from './result-content.js'
 import { dialogueCopy } from './conversation-copy.js'
 import { z } from 'zod'
 import type { PrismaClient } from '@prisma/client'
@@ -24,9 +25,7 @@ export function finalCopy(parts: unknown) {
   return last.length <= 420 ? last : Array.from(last).slice(0, 390).join('') + '…'
 }
 export function readDisplay(result: unknown) { return display.safeParse(result).data?.toolResult.display }
-export function localCover(url: string) {
-  return /^\/api\/uploads\/novel-covers\/[a-zA-Z0-9_-]{1,200}\.(?:png|webp|jpe?g)$/u.test(url)
-}
+export { localCover }
 
 // Verify the original request, owner, task root, immutable operation receipts
 // and managed assets. Never guess the latest cover or research from a session.

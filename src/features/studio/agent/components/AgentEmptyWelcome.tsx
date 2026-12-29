@@ -1,3 +1,6 @@
+import { usePocketViewport } from '@/lib/handheld'
+import { useStudioGreeting } from '@/features/studio/LocalGreeting'
+import { SuggestionDeck } from './SuggestionDeck'
 import { BookPlus, Compass, UsersRound } from 'lucide-react'
 import { useLayoutEffect, useMemo, useRef } from 'react'
 import { useShellStore } from '@/store/useShellStore'
@@ -92,13 +95,16 @@ export function AgentWelcomeTitle({ novelName, initializingNovel }: Pick<Props, 
       stopMotion()
     }
   }, [])
-  return <h2 ref={titleRef} className="agent-welcome-title">
-    {nickname ? `${nickname}，` : ''}
-    {initializingNovel ? '你有什么想法需要我帮你实现？' : `你想让我们在《${novelName}》构建什么？`}
+  const {greeting,prompt}=useStudioGreeting()
+  const name=nickname?.trim()
+  const book=novelName?.trim()
+  return <h2 ref={titleRef} className="agent-welcome-title studio-greeting">
+    <span>{name&&<><bdi>{name}</bdi>，</>}{greeting}</span>
+    <span>{initializingNovel||!book?prompt:<>《<b>{book}</b>》接下来怎么写？</>}</span>
   </h2>
 }
 
-export function AgentWelcomeSuggestions({ seed, initializingNovel }: Pick<Props, 'seed' | 'initializingNovel'>) {
+export function AgentWelcomeSuggestions({ seed, initializingNovel,mobile }: Pick<Props, 'seed' | 'initializingNovel' | 'mobile'>) {
   const setComposerDraft = useAgentStore(state => state.setComposerDraft)
   const suggestions = useMemo(() => {
     if (initializingNovel) {
@@ -108,6 +114,8 @@ export function AgentWelcomeSuggestions({ seed, initializingNovel }: Pick<Props,
     return seededShuffle(BUILD_PROMPTS, `${seed}:build`).slice(0, 3)
   }, [initializingNovel, seed])
 
+  const phone=usePocketViewport()
+  if(mobile&&phone)return <SuggestionDeck key={seed} items={suggestions} onUse={setComposerDraft}/>
   return <div className="agent-welcome-suggestions">
     {suggestions.map((suggestion, index) => {
       const Icon = CARD_ICONS[index]
@@ -122,6 +130,6 @@ export function AgentWelcomeSuggestions({ seed, initializingNovel }: Pick<Props,
 export default function AgentEmptyWelcome({ novelName, initializingNovel, seed, showSuggestions = true, mobile = false }: Props) {
   return <div data-agent-welcome={mobile ? 'mobile' : 'desktop'} className="agent-welcome-stack">
     <AgentWelcomeTitle novelName={novelName} initializingNovel={initializingNovel} />
-    {showSuggestions && <AgentWelcomeSuggestions seed={seed} initializingNovel={initializingNovel} />}
+    {showSuggestions && <AgentWelcomeSuggestions mobile={mobile} seed={seed} initializingNovel={initializingNovel} />}
   </div>
 }

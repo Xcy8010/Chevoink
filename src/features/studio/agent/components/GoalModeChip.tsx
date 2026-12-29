@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { LoaderCircle, Target, X } from 'lucide-react'
 
 type GoalModeChipProps = {
@@ -17,7 +18,7 @@ export function GoalModeChip({ active, draft, busy, onOpen, onCancel }: GoalMode
       <button
         type="button"
         disabled={busy}
-        aria-label="取消目标模式"
+        aria-label="取消目标模式" data-touch-goal-cancel={isHandheldUI() && !busy || undefined}
         title="取消目标模式"
         onClick={onCancel}
         className="group/goal-cancel relative inline-flex h-7 w-5 items-center justify-center transition-colors hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-2 disabled:cursor-wait disabled:opacity-60"

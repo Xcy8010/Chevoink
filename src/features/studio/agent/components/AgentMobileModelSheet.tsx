@@ -2,10 +2,11 @@ import { studioInert } from '@/features/studio/components/use-studio-presence'
 import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary, ModelSelectionIndicator } from '../../components/ModelPriceDetails'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
+import { useState } from 'react'
+import { ChevronDown } from 'lucide-react'
 import type { CreditModelOption, CreditModelTier, CustomModelView, ModelReasoningEffort } from '../../../../../shared/contracts/index.js'
 import { cn } from '@/lib/utils'
-import { ReasoningSlider } from './ReasoningSlider'
+
 
 type Props = {
   phase?: 'open' | 'closing'
@@ -27,6 +28,7 @@ type Props = {
 /** A single viewport-bound surface, never positioned relative to a narrow toolbar. */
 export function AgentMobileModelSheet(props: Props) {
   const { phase = 'open' } = props
+  const [more, setMore] = useState(false)
   const ref = useRef<HTMLDialogElement>(null)
   const close = useRef(props.onClose)
   close.current = props.onClose
@@ -38,7 +40,7 @@ export function AgentMobileModelSheet(props: Props) {
     dialog.showModal()
     const resize = () => {
       const viewport = window.visualViewport
-      dialog.style.maxHeight = `${Math.max(140, (viewport?.height ?? window.innerHeight) - 16)}px`
+      dialog.style.maxHeight = `${Math.max(140, (viewport?.height ?? window.innerHeight) - Math.max(window.innerWidth<768?4:16,parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--safe-top"))||0))}px`
       dialog.style.bottom = `${Math.max(0, window.innerHeight - (viewport?.height ?? window.innerHeight) - (viewport?.offsetTop ?? 0))}px`
       if (window.innerWidth >= 768) close.current()
     }
@@ -57,7 +59,7 @@ export function AgentMobileModelSheet(props: Props) {
   }, [])
 
   const row = (key: string, label: string, selected: boolean, detail: ReactNode, onClick: () => void, badge?: ReactNode, locked = false) => (
-    <button key={key} type="button" aria-pressed={selected} disabled={locked} onClick={onClick} className={cn('flex min-h-12 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm disabled:cursor-not-allowed disabled:opacity-55', selected ? 'bg-[var(--surface-muted)]' : 'hover:bg-[var(--surface-muted)]')}>
+    <button key={key} data-ink-choice="" type="button" aria-pressed={selected} disabled={locked} onClick={onClick} className={cn('flex min-h-12 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm disabled:cursor-not-allowed disabled:opacity-55', selected ? 'bg-[var(--surface-muted)]' : 'hover:bg-[var(--surface-muted)]')}>
       <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 break-words">{label}{badge}</span>
       <span className="max-w-[48%] text-right text-xs text-[var(--text-tertiary)]">{detail}</span>
       <ModelSelectionIndicator selected={selected} planRestricted={locked} />
@@ -65,28 +67,24 @@ export function AgentMobileModelSheet(props: Props) {
   )
 
   return createPortal(
-    <dialog data-studio-surface="sheet" data-phase={phase} {...studioInert(phase === 'closing')} ref={ref} data-native-back-dismiss aria-label="模型与思考设置" onCancel={event => { event.preventDefault(); props.onClose() }} onClick={event => { if (event.target === event.currentTarget) props.onClose() }} className="studio-workspace fixed inset-x-0 bottom-0 top-auto m-0 w-full max-w-none overflow-hidden rounded-t-2xl border-0 bg-[var(--surface-solid)] p-0 text-[var(--text-primary)] backdrop:bg-black/35">
+    <dialog data-ink-list="" data-expanded={more||undefined} data-studio-surface="sheet" data-phase={phase} {...studioInert(phase === 'closing')} ref={ref} data-native-back-dismiss aria-label="选择模型" onCancel={event => { event.preventDefault(); props.onClose() }} onClick={event => { if (event.target === event.currentTarget) props.onClose() }} className="studio-workspace fixed inset-x-0 bottom-0 top-auto m-0 w-full max-w-none overflow-hidden rounded-t-2xl border-0 bg-[var(--surface-solid)] p-0 text-[var(--text-primary)] backdrop:bg-black/35">
       <div className="flex max-h-[inherit] flex-col pb-[max(12px,var(--bottom-bar-inset))]">
-        <header className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2">
-          <h2 className="text-base font-semibold">模型与思考</h2>
-          <button type="button" onClick={props.onClose} aria-label="关闭模型设置" className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-[var(--surface-muted)]"><X className="h-5 w-5" /></button>
-        </header>
-        <div className="min-h-0 overflow-y-auto overscroll-contain px-3 py-3">
-          <p className="px-3 pb-2 text-xs text-[var(--text-tertiary)]">内置模型 · Credits 倍率</p>
-          {props.modelOptions.filter(option => option.available || option.planRestricted).map(option => <ModelPriceDetails key={option.tier} model={option}
+        <header className="ink-list-head"><h2>选择模型</h2></header>
+        <div className="ink-list-body">
+          {props.modelOptions.filter(option => option.available || option.planRestricted).map(option => <ModelPriceDetails className="ink-rate-row" key={option.tier} model={option}
             reasoningEffort={props.modelTier === option.tier ? props.activeReasoningEffort : option.defaultReasoningEffort}
             onReasoningChange={option.available && props.modelTier === option.tier ? props.onReasoning : undefined}>
             {row(option.tier, option.label, option.available && props.modelTier === option.tier, <ModelPriceSummary model={option} />, () => props.onTier(option.tier), <ModelActivityBadge model={option} />, !option.available)}
           </ModelPriceDetails>)}
-          {props.customModels.some(model => model.enabled) && <p className="px-3 pb-2 pt-4 text-xs text-[var(--text-tertiary)]">自定义模型</p>}
+          <button type="button" aria-expanded={more} aria-controls="ink-custom-models" className="ink-more-models" onClick={()=>setMore(v=>!v)}>
+            自定义模型<ChevronDown size={22} strokeWidth={1.75} aria-hidden="true"/>
+          </button>
+          <div className="ink-model-expansion" id="ink-custom-models" {...studioInert(!more)}><div>
           {props.customModels.filter(model => model.enabled).map(model => row(model.id, model.displayName, props.modelTier === 'custom' && props.customModelId === model.id, '自有密钥', () => props.onCustom(model.id)))}
-          <section className="mt-3 border-t border-[var(--border-subtle)] px-3 pt-4">
-            <ReasoningSlider touch key={props.modelTier === 'custom' ? props.customModelId : props.modelTier}
-              efforts={props.activeReasoningEfforts} value={props.activeReasoningEffort} modelLabel={props.activeModelLabel} onChange={props.onReasoning} />
-          </section>
-          <button type="button" onClick={props.onSettings} className="mt-3 min-h-11 w-full px-3 text-left text-sm text-[var(--text-secondary)]">配置自定义模型</button>
+          <button type="button" className="ink-config" onClick={props.onSettings}>配置自定义模型</button>
+          </div></div>
         </div>
-        <footer className="shrink-0 border-t border-[var(--border-subtle)] px-4 pt-3"><button type="button" onClick={props.onClose} className="min-h-11 w-full rounded-xl bg-[var(--surface-contrast)] text-sm text-[var(--text-contrast)]">完成</button></footer>
+        <footer className="ink-list-actions"><button type="button" onClick={props.onClose}>完成</button></footer>
       </div>
     </dialog>, document.body,
   )

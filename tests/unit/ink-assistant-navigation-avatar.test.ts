@@ -27,15 +27,15 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
-function mount(url = path) {
+function mount(url = path, resultOf?: string, component: InkTurn['reply']['component'] = { kind: 'profileAvatar', url }, coverId = id) {
   const paper = document.createElement('div')
   const events = { navigate: vi.fn(), act: vi.fn(), end: vi.fn(), photo: vi.fn() }
   const actions = { record: vi.fn(), paint: vi.fn(), forget: vi.fn() } as unknown as Parameters<typeof transcript>[1]
   const list = transcript(paper, actions, events)
-  const turn: InkTurn = { id, at: new Date().toISOString(), message: '更换头像', reply: {
-    text: '要换成这张吗？', component: { kind: 'profileAvatar', url },
+  const turn: InkTurn = { id, resultOf, at: new Date().toISOString(), ...(!resultOf && { message: '更换头像' }), reply: {
+    text: '请确认', component,
   } }
-  list.render([turn])
+  list.render([turn], undefined, { nickname: '', version: 1, coverQuestionId: component.kind === 'books' ? coverId : undefined })
   const [confirm, cancel] = Array.from(paper.querySelectorAll<HTMLButtonElement>('.message-options button'))
   const next = () => list.render([turn, { id: 'next', at: turn.at, message: '下一条', reply: { text: '收到' } }])
   return { list, events, paper, next, confirm, cancel }
@@ -93,4 +93,52 @@ describe('private avatar confirmation', () => {
     expect(revoke).toHaveBeenCalledTimes(1)
     list.dispose()
   })
+})
+
+const parent = 'a12dacfa-3ca2-4b34-bbd8-e2266621d386'
+it.each(['Confirm', 'Cancel'])('loads and submits the delivered avatar preview on %s', async suffix => {
+  const { list, events, confirm, cancel } = mount(path, parent)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(read).toHaveBeenCalledWith(expect.stringContaining(path), expect.anything())
+  expect(confirm.disabled).toBe(false)
+  const button = suffix === 'Confirm' ? confirm : cancel
+  button.click()
+  expect(events.act).toHaveBeenCalledExactlyOnceWith({ kind: 'profileAvatar' + suffix, offerId: id })
+  list.dispose()
+})
+
+it.each([
+  [{ kind: 'communitySend', label: '发布' }, 'communitySendConfirm', 'communitySendCancel'],
+  [{ kind: 'authorModel', label: '更改', cancellable: true }, 'authorModelConfirm', 'authorModelCancel'],
+  [{ kind: 'global-memory', label: '固定', id: parent }, 'global-memory', 'global-memory'],
+  [{ kind: 'draftBook' }, 'draftBook', 'draftBook'],
+  [{ kind: 'studio', label: '交办' }, 'studioConfirm', 'studioCancel'],
+  [{ kind: 'action', label: '执行', detail: '确认执行' }, 'actionConfirm', 'actionCancel'],
+  [{ kind: 'books', url: path, options: [{ id: 'b', title: '书', public: false }] }, 'apply-cover', 'actionCancel'],
+  [{ kind: 'craft', label: '学习' }, 'craftConfirm', undefined],
+  [{ kind: 'studio-limit', next: ['confirm-card'] }, 'redeem', undefined],
+  [{ kind: 'picture', url: path }, 'choose-book', undefined],
+] satisfies [NonNullable<InkTurn['reply']['component']>, string, string | undefined][])(
+  'routes late %s controls to their authoritative row', (component, yes, no) => {
+    const { list, events, confirm, cancel } = mount(path, parent, component)
+    const source = ['craft', 'studio-limit', 'picture'].includes(component.kind) ? parent : id
+    const target = component.kind === 'picture' ? { imageId: source } : { offerId: source }
+    confirm.click()
+    expect(events.act).toHaveBeenCalledWith(expect.objectContaining({ kind: yes, ...target }))
+    if (no) {
+      cancel.click()
+      expect(events.act).toHaveBeenLastCalledWith(expect.objectContaining({ kind: no, ...target, ...(yes === no && { accept: false }) }))
+    }
+    list.dispose()
+  })
+
+it('retains the active cover selection when the picker was delivered after other turns', () => {
+  const { events, list, confirm, cancel } = mount(path, parent, {
+    kind: 'books', url: path, options: [{ id: 'book', title: '书', public: false }],
+  }, parent)
+  confirm.click()
+  expect(events.act).toHaveBeenCalledWith(expect.objectContaining({ kind: 'apply-cover', offerId: parent }))
+  cancel.click()
+  expect(events.act).toHaveBeenLastCalledWith({ kind: 'actionCancel', offerId: parent })
+  list.dispose()
 })

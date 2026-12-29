@@ -10,6 +10,7 @@ import { queryReadTools, readRules, restriction } from './read-policy.js'
 
 type Db = Prisma.TransactionClient
 export type LibraryPage = {
+  documentOffer?: import('./task-history-review.js').DocumentOffer
   facts: Record<string, unknown>
   dependencies: Dependency[]
   readTools?: string[]

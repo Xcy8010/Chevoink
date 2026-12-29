@@ -180,6 +180,8 @@ export const AGENT_TOOL_GOVERNANCE = {
   quality_finding_feedback: { category: 'workflow', risk: 'low', postconditions: ['author_feedback_only', 'finding_scope_verified'] },
   character_voice_save: { category: 'workflow', risk: 'medium', postconditions: ['sample_evidence_verified', 'draft_unless_confirmed'] },
   experience_anchor_save: { category: 'workflow', risk: 'medium', postconditions: ['source_revision_verified', 'novel_scope_verified'] },
+  style_create: { category: 'write', risk: 'high', postconditions: ['explicit_author_confirmation', 'private_scope_only', 'author_evidence', 'saved_disabled'] },
+  style_apply: { category: 'write', risk: 'high', postconditions: ['owned_question_answer', 'version_match', 'single_active_style'] },
   style_learn: { category: 'write', risk: 'high', postconditions: ['explicit_author_confirmation', 'original_attachment_verified', 'private_scope_only', 'durable_learning_job'] },
   style_profile_extract: { category: 'write', risk: 'high', postconditions: ['explicit_author_confirmation', 'novel_scope_verified', 'private_scope_only', 'withdrawal_source_created'] },
   research_dossier_build: { category: 'workflow', risk: 'medium', postconditions: ['trigger_reason_verified', 'query_budget_enforced', 'external_content_marked_untrusted', 'sources_persisted', 'ttl_persisted'] },

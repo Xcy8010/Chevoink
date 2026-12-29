@@ -50,8 +50,10 @@ function view(job: StyleLearningJob, catalog: Awaited<ReturnType<typeof mergeCat
   return {
     id: job.id, profileId: job.profileId, status: job.status, revision: job.revision, enabled: job.enabled && !blend?.merge.unavailable, merge:blend?.merge,
     processed: job.processed, total: chunks.length, currentArticle: chunks[job.processed]?.name, currentFocus: chunks[job.processed]?.focus, pauseRequested: job.pauseRequested,
-    billing: (job.selection as Prisma.JsonObject).modelTier === 'custom' ? 'provider' : 'credits',
-    modelLabel: `${model.provider} / ${model.model}`, rules: blend?.rules ?? z.array(styleRuleSchema).parse(job.rules),
+    ...((job.selection as Prisma.JsonObject).type === 'author-rules.v1'
+      ? { modelLabel: '作者文字规则（未发起样章学习）' }
+      : { billing: (job.selection as Prisma.JsonObject).modelTier === 'custom' ? 'provider' as const : 'credits' as const,
+        modelLabel: `${model.provider} / ${model.model}` }), rules: blend?.rules ?? z.array(styleRuleSchema).parse(job.rules),
     reports: blend ? [] : reportsSchema.parse(job.reports).map(report => ({ ...report, article: chunks[report.chunk-1]?.name })), error: job.error, updatedAt: job.updatedAt.toISOString(),
   }
 }

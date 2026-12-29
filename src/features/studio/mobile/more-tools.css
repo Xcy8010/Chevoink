@@ -1,0 +1,64 @@
+@media (max-width:767px) {
+  .ink-tools[data-mode=tools] .ink-browser {
+    overflow-x:hidden;
+    overflow-anchor:none;
+    scroll-padding-top:var(--gap-x);
+  }
+  .ink-tools[data-mode=tools] .ink-grid {
+    position:relative;
+    grid-template-rows:none;
+    grid-auto-rows:clamp(88px,min(30vw,(100cqh - var(--tile-gap) * 3)/4),138px);
+    isolation:isolate;
+  }
+  .ink-tools .ink-grid>button .more-art {
+    display:block;
+    flex:none;
+    width:24px;
+    height:24px;
+    --art-scale:1.12;
+  }
+  .ink-tools .ink-grid .more-mail-dot {
+    position:absolute;
+    right:clamp(12px,calc(16 * var(--u)),19px);
+    top:clamp(12px,calc(16 * var(--u)),19px);
+    width:9px;
+    height:9px;
+    border-radius:50%;
+    background:#ff3b45;
+    pointer-events:none;
+  }
+  .ink-tools .ink-grid>button {
+    -webkit-user-select:none;
+    user-select:none;
+    transform:none;
+    transition:scale .18s var(--ink-speed),background-color .18s,box-shadow .18s;
+  }
+  .ink-tools .ink-grid:not([data-sorting])>button:active {
+    scale:.97;
+    transition-duration:95ms;
+  }
+  .ink-tools .ink-grid[data-sorting] {
+    cursor:grabbing;
+  }
+  .ink-tools .ink-grid>button[data-held] {
+    z-index:1;
+    scale:1.045;
+    background:var(--ink-spot);
+    box-shadow:0 10px 24px #0002,0 3px 7px #0001,inset 0 0 0 1px color-mix(in srgb,var(--ink-primary) 25%,transparent);
+    will-change:translate;
+    cursor:grabbing;
+  }
+  .ink-tools .ink-grid>button:focus-visible {
+    outline:2px solid var(--ink-primary);
+    outline-offset:3px;
+  }
+}
+@media (max-width:767px) and (max-height:565px) and (orientation:landscape) {
+  .ink-tools[data-mode=tools] .ink-grid {
+    grid-auto-rows:clamp(84px,calc((100cqh - var(--tile-gap))/2),103px);
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  .ink-tools .ink-grid>button:is(:active,[data-held]) {scale:1!important}
+}
+html[data-studio-reduced-motion=true] .ink-tools .ink-grid>button:is(:active,[data-held]) {scale:1!important}

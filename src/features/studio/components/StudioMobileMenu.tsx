@@ -1,3 +1,5 @@
+import { useAccountField } from '@/app/navigation-type'
+import { Search as PhoneSearch, X as PhoneX } from 'lucide-react'
 import ImportDestinationMenu, { type ImportDestination } from './ImportDestinationMenu'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -125,6 +127,35 @@ function ConversationHistory({ novel, viewerId, archivedNovelIds, activeSessionI
   const [archived, setArchived] = useState(false)
   const sessions = useQuery({ queryKey: ['agent', 'sessions', 'mobile-history', viewerId, novel?.id, archived], queryFn: () => fetchAgentSessions(novel?.id, { includeArchived: archived }), staleTime: 10_000 })
   const items = (sessions.data?.items ?? []).filter(item => item.userId === viewerId && !archivedNovelIds.has(item.novelId) && (archived ? item.status === 'archived' : item.status !== 'archived') && match(item.title, query.toLocaleLowerCase()))
+  const field=useRef<HTMLInputElement>(null)
+  if (novel && window.innerWidth<768) {
+    const update=(str:string)=>{setQuery(str);setVisibleCount(20)}
+    const title=bookTitle(novel)
+    return <section className="ink-book-browser" aria-label={title+'的对话'}>
+      <div className="ink-book-bar">
+        <button type="button" aria-label="返回作品列表" onClick={onBack}><ChevronLeft size={24} /></button>
+        <h3 title={title}>{title}</h3>
+      </div>
+      <label className="ink-book-filter">
+        <PhoneSearch size={19}/>
+        <input ref={field} type="search" aria-label="筛选历史对话" placeholder="搜索此作品的对话" autoComplete="off" value={query}
+          onChange={e=>update(e.target.value)}
+          onKeyDown={e=>{if(e.key==='Escape'&&query){e.preventDefault();e.stopPropagation();update('')}}}/>
+        {query&&<button type="button" aria-label="清空筛选" onPointerDown={e=>e.preventDefault()} onClick={()=>{update('');field.current?.focus()}}><PhoneX size={17}/></button>}
+      </label>
+      <div aria-label="对话分类" role="group" className="ink-book-tabs" data-archive={archived||undefined}>
+        {[false,true].map(value=><button key={String(value)} type="button" aria-pressed={archived===value} onClick={()=>{setArchived(value);setVisibleCount(20)}}>{value?'已归档':'对话'}</button>)}
+      </div>
+      <div key={String(archived)} className="ink-book-chats">
+        {sessions.isPending?<p role="status">正在加载对话…</p>:sessions.isError?
+          <button type="button" onClick={()=>void sessions.refetch()}>加载失败，点击重试</button>:
+          <><ConversationRows nested items={items.slice(0,visibleCount)} onSelect={onSelect} onActions={onActions} activeSessionId={activeSessionId}/>
+          {!items.length&&<p role="status">{query?'没有匹配的对话':archived?'还没有已归档的对话':'还没有对话'}</p>}
+          {items.length>visibleCount&&<button type="button" onClick={()=>setVisibleCount(n=>n+20)}>显示更多对话</button>}</>}
+      </div>
+    </section>
+  }
+
   return <div className="px-3 pb-4"><div className="flex min-h-12 items-center gap-2"><button type="button" className="inline-flex h-11 w-11 items-center justify-center rounded-lg" aria-label="返回作品列表" onClick={onBack}><ChevronLeft className="h-5 w-5" /></button><h3 className="min-w-0 truncate text-sm font-medium">{novel ? `${bookTitle(novel)}的对话` : '全部历史对话'}</h3></div>
     <input aria-label="筛选历史对话" placeholder="筛选对话名称" value={query} onChange={event => { setQuery(event.target.value); setVisibleCount(20) }} className="mb-2 h-11 w-full rounded-lg bg-[var(--surface-muted)] px-3 text-sm outline-none" />
     <div className="mb-2 flex gap-2 border-b border-[var(--border-subtle)]">{[false, true].map(value => <button key={String(value)} type="button" aria-pressed={archived === value} className={cn('min-h-11 px-3 text-xs', archived === value ? 'border-b-2 border-[var(--text-primary)] text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]')} onClick={() => { setArchived(value); setVisibleCount(20) }}>{value ? '已归档' : '对话'}</button>)}</div>
@@ -246,6 +277,8 @@ function novelActionLabel(action: Action, novel: Novel) {
 
 /** Presentation only: selection and every operation retain the workspace's existing handlers. */
 export default function StudioMobileMenu({ currentNovel, novels, loading, busy, view, actions, search, viewerId, recentSessions, onClose, onSelectNovel, onSelectNovelAction, onSelectSession, onSessionChange, onCreateNovel, activeSessionId, onCreateSessionInNovel }: Props) {
+  const [directory,setDirectory]=useAccountField<'talk'|'books'>('directory', 'talk')
+  const switchRef=useRef<HTMLDetailsElement>(null)
   const [expandedBooks, setExpandedBooks] = useState(() => new Set([currentNovel.id]))
   const [conversationTarget, setConversationTarget] = useState<ConversationTarget | null>(null)
   const [novelTarget, setNovelTarget] = useState<{ novel: Novel; trigger: HTMLButtonElement } | null>(null)
@@ -293,6 +326,45 @@ export default function StudioMobileMenu({ currentNovel, novels, loading, busy, 
   />
 
   if (historyTarget) return <><ConversationHistory novel={historyTarget.novel} viewerId={viewerId} archivedNovelIds={archivedNovelIds} activeSessionId={activeSessionId} onBack={() => setHistoryTarget(null)} onSelect={selectSession} onActions={setConversationTarget} />{conversationTarget && <StudioMobileConversationActions session={conversationTarget.session} trigger={conversationTarget.trigger} onChange={onSessionChange} onClose={() => setConversationTarget(null)} />}</>
+  if(typeof window!=='undefined' && window.innerWidth<768){
+    const list=ownedSessions.slice().sort(sortConversations)
+    return <div className="ink-drawer-list" data-which={directory}>
+      <div className="ink-drawer-heading">
+        <details ref={switchRef} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}>
+          <summary>{directory==='talk'?'对话':'我的作品'}<ChevronDown size={15}/></summary>
+          <div role="group" aria-label="切换导航列表">
+          {([['talk','对话',MessageSquareText],['books','我的作品',Folder]] as const).map(([id,label,Icon])=>
+            <button key={id} aria-pressed={directory===id} onClick={()=>{setDirectory(id);if(switchRef.current)switchRef.current.open=false}}>
+              <Icon size={18}/>{label}
+            </button>)}
+
+          </div>
+        </details>
+        {directory==='talk'&&<button className="ink-drawer-toggle" type="button" aria-label="我的作品" title="我的作品" onClick={()=>setDirectory('books')}><Folder size={20} strokeWidth={1.8}/></button>}
+        {directory!=='talk'&&<button className="ink-drawer-toggle" type="button" aria-label="返回对话" onClick={()=>setDirectory('talk')}><ChevronLeft size={20}/></button>}
+      </div>
+      {directory==='talk'?<div className="ink-drawer-talk" aria-label="对话列表">
+        <ConversationRows items={list} onSelect={selectSession} onActions={setConversationTarget} activeSessionId={activeSessionId}/>
+        {!list.length&&<p>暂无对话</p>}
+      </div>:<> <div className="ink-drawer-books">
+        {books.map(book=><div key={book.id}><button type="button" className="ink-book-choice" onClick={()=>setHistoryTarget({novel:book})}>
+           <Folder size={21} strokeWidth={1.7}/><span>{bookTitle(book)}</span>
+           <span>{list.filter(item=>item.novelId===book.id).length}</span>
+        </button><button type="button" aria-label={'作品操作：'+bookTitle(book)} onClick={e=>setNovelTarget({novel:book,trigger:e.currentTarget})}><MoreHorizontal size={19}/></button></div>)}
+        {!books.length&&!loading&&<p>还没有作品</p>}
+        <button onClick={()=>{onClose();onCreateNovel()}} disabled={busy}><Plus size={19}/>新建作品</button>
+      </div><div className="ink-drawer-work" aria-label="其他操作">
+        {actions.filter(a=>studioGroup.keys.some(key=>key===a.key)||!knownActions.has(a.key)).map(a=>actionRow(a))}
+      </div></>}
+      {novelTarget && <StudioMobileSheet title={bookTitle(novelTarget.novel)} label={bookTitle(novelTarget.novel)+'的作品操作'} closeLabel="关闭作品操作" trigger={novelTarget.trigger} onClose={()=>setNovelTarget(null)}>{dismiss=><>
+        <button className={rowClass} onClick={()=>dismiss(()=>selectNovel(novelTarget.novel.id))}><FolderOpen size={18}/>打开作品</button>
+        <button className={rowClass} onClick={()=>dismiss(()=>setHistoryTarget({novel:novelTarget.novel}))}><History size={18}/>查看全部对话</button>
+        {onCreateSessionInNovel&&<button className={rowClass} onClick={()=>dismiss(()=>{onClose();onCreateSessionInNovel(novelTarget.novel.id)})}><Plus size={18}/>新建对话</button>}
+        {novelGroups.map(group=>renderGroup(group,dismiss,novelTarget.novel))}
+      </>}</StudioMobileSheet>}
+      {conversationTarget&&<StudioMobileConversationActions session={conversationTarget.session} trigger={conversationTarget.trigger} onChange={onSessionChange} onClose={()=>setConversationTarget(null)}/>}
+    </div>
+  }
   return <div className="px-3 pb-4">
     <section aria-label="最近对话" className="mb-2 border-b border-[var(--border-subtle)] pb-2">
       <div className="flex min-h-11 items-center justify-between gap-2 pl-3"><h3 className="text-xs font-medium text-[var(--text-secondary)]">最近对话</h3><button type="button" onClick={() => setHistoryTarget({ novel: null })} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"><History aria-hidden="true" className="h-3.5 w-3.5" />全部对话</button></div>

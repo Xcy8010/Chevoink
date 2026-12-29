@@ -68,6 +68,7 @@ const AdminUserDetailPage = lazyPage(() => import('@/features/admin/pages/AdminU
 const AdminUserFollowersPage = lazyPage(() => import('@/features/admin/pages/AdminUserFollowersPage'))
 const AdminUserFavoriteNovelsPage = lazyPage(() => import('@/features/admin/pages/AdminUserFavoriteNovelsPage'))
 const AdminCreationRecordsPage = lazyPage(() => import('@/features/admin/pages/AdminCreationRecordsPage'))
+const AdminInkRunsPage = lazyPage(() => import('@/features/admin/pages/AdminInkRunsPage'))
 const AdminTokenManagementPage = lazyPage(() => import('@/features/admin/pages/AdminTokenManagementPage'))
 const AdminCreditsManagementPage = lazyPage(() => import('@/features/admin/pages/AdminCreditsManagementPage'))
 const AdminOrdersPage = lazyPage(() => import('@/features/admin/pages/AdminOrdersPage'))
@@ -465,6 +466,17 @@ export const appRoutes: AppRouteDefinition[] = [
     element: (
       <AdminLayout>
         <AdminCreationRecordsPage />
+      </AdminLayout>
+    ),
+    useShell: false,
+  },
+  {
+    path: '/admin/ink-runs',
+    title: '小墨运行管理',
+    description: '查看小墨运行记录、工具调用与服务统计。',
+    element: (
+      <AdminLayout>
+        <AdminInkRunsPage />
       </AdminLayout>
     ),
     useShell: false,

@@ -64,6 +64,12 @@
   overflow: clip;
 }
 
+/* The assistant actions sit above the sliding pane in the shared header.
+   Keep adjacent pages clipped horizontally. The motion root clips the bottom. */
+[data-mobile-page='assistant'] .studio-mobile-tab-pages {
+  overflow-y: visible;
+}
+
 .studio-mobile-tab-page {
   position: absolute;
   inset: 0;

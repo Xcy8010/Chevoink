@@ -122,18 +122,24 @@ export function photoGestures({stage,board,grip,toolbar,editor,tool,onNote,chang
    toolbar.style.translate='';drag=null
  }
  grip.ondblclick=dock
+ if(grip.hasAttribute('data-tap-to-reset')){
+   grip.onpointerup=e=>{if(drag?.tap&&grip.hasPointerCapture(e.pointerId))dock()}
+   grip.onclick=e=>{if(e.detail===0&&!e.pointerType)dock()}
+ }
  grip.onpointerdown=e=>{
    if(!e.isPrimary||e.button!==0)return
    grip.setPointerCapture(e.pointerId)
    const rect=toolbar.getBoundingClientRect()
    const offset=toolbar.style.translate.split(' ').map(parseFloat)
-   drag={x:e.clientX-(offset[0]||0),y:e.clientY-(offset[1]||0),rect}
+   drag={tap:grip.hasAttribute('data-tap-to-reset'),startX:e.clientX,startY:e.clientY,x:e.clientX-(offset[0]||0),y:e.clientY-(offset[1]||0),rect}
    toolbar.style.translate=''
    drag.rect=toolbar.getBoundingClientRect()
    toolbar.style.translate=(offset[0]||0)+'px '+(offset[1]||0)+'px'
  }
  grip.onpointermove=e=>{
    if(!drag||!grip.hasPointerCapture(e.pointerId))return
+   if(drag.tap&&Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<7)return
+   drag.tap=false
    const r=drag.rect
    const dx=clamp(e.clientX-drag.x,6-r.left,innerWidth-r.right-6)
    const dy=clamp(e.clientY-drag.y,56-r.top,innerHeight-r.bottom-6)

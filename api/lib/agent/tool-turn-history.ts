@@ -1,3 +1,4 @@
+import { styleCallIdentity } from './style-selection.js'
 import { closedBatchNotice } from './write-batch-progress.js'
 import { replacementGuidance } from './replacement-draft.js'
 import { planWriteRecoveryMaxChars } from './write-sections.js'
@@ -652,7 +653,7 @@ export function toProviderMessages(messages: ChatMessage[], responsesBinding?: s
         const calls = message.toolCalls
         // Only the provider can supply a native reasoning turn. The local picker
         // is a saved question and answer, even on frames created before this fix.
-        const localSelection = Boolean(message.coverSelectionSource)
+        const localSelection = Boolean(message.coverSelectionSource || calls.length === 1 && styleCallIdentity(calls[0]))
         const paired = textOnlyModel || localSelection ? [] : calls.filter(call => validArguments(call)
           && calls.filter(candidate => candidate.id === call.id).length === 1
           && results.filter(result => result.toolCallId === call.id).length === 1)

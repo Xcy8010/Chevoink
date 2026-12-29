@@ -20,7 +20,8 @@ import type { Readable, ReadSet } from './history.js'
 
 export type StudioAction = Extract<InkAction, { kind: 'delegate' | 'cover' | 'search' }>
 export type Status = 'queued' | 'running' | 'done' | 'withdrawn' | 'attention' | 'approval' | 'pending' | 'changed' | 'question' | 'uncreated' | 'held'
-export type StudioState = Status | { kind: 'approval' | 'question'; key: string }
+export type StudioState = Status | 'paused' | 'failed' | { kind: 'approval' | 'question'; key: string }
+export const verificationRequired = '要使用创作区的功能，得先在账号设置里验证手机号。我们还可以在这里聊。'
 
 // The durable executor can wait for a decision while keeping a running
 // lease. Read only its open request, never the tool payload or a command
@@ -48,12 +49,12 @@ export async function outstanding(db: Prisma.TransactionClient, runId: string, r
 
 export function ownsDraft(payload: Prisma.JsonValue, delivery: Delivery) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
-  if (delivery.targetRunId || delivery.newSession || delivery.attachments) {
+  if (delivery.targetRunId || delivery.newSession || delivery.attachments || delivery.contextRefs) {
     const expected = new Set([...Object.keys(queuePayload(delivery)), 'inkOrigin', delivery.targetRunId ? 'targetRunId' : 'humanAdmission'])
     if (payload.mode !== (delivery.execution ?? 'build') || Object.keys(payload).some(key => !expected.has(key))) return false
   }
   const expected = queuePayload(delivery)
-  if (!isDeepStrictEqual(payload.attachments, expected.attachments)) return false
+  if (!isDeepStrictEqual(payload.attachments, expected.attachments) || !isDeepStrictEqual(payload.contextRefs, expected.contextRefs)) return false
   if (payload.agentWritingProtocol !== expected.agentWritingProtocol || payload.agentQuestionProtocol !== expected.agentQuestionProtocol ||
       delivery.protocol === 1 && payload.mode !== expected.mode) return false
   const stamp = payload.inkOrigin
@@ -104,6 +105,8 @@ type CommunitySend = typeof import('./community-send.js')
 type AuthorModel = typeof import('./author-model.js')
 type GlobalMemory = typeof import('./global-memory.js')
 export interface StudioBridge {
+  contextRefLabels?: typeof import('../agent/context-refs.js').contextRefLabels
+  contextRefs?: typeof import('../agent/context-refs.js').resolveContextRefs
   catalog?(owner: string, scope: import('./studio-catalog.js').CatalogScope): Promise<import('./studio-catalog.js').CatalogItem[] | null>
   communityReadable?(owner: string, refs: import('./community-read.js').CommunityRef[]): Promise<Set<string>>
   bindAttachments?(owner: string, items: NonNullable<StartAgentLoopRunRequest['attachments']>): Promise<NonNullable<Delivery['attachments']> | null>
@@ -125,8 +128,10 @@ export interface StudioBridge {
   readable(owner: string, batch: ReadSet): Promise<Readable>
   hasBook(owner: string, novelId: string): Promise<boolean>
   booksNamed(owner: string, title: string): Promise<string[]>
+  booksWithTitles?(owner: string, titles: string[]): Promise<{ id: string; title: string }[]>
   newTarget(owner: string, novelId: string, prompt: string): Promise<InkTarget | null>
   taskState(owner: string, novelId?: string, sessionId?: string, runId?: string): ReturnType<typeof readTaskState>
+  pauseRun?(owner: string, runId: string): Promise<{ stopped: boolean }>
   liveRun(owner: string, target: InkTarget): Promise<string | null>
   resumeCandidate?(owner: string, target: InkTarget): ReturnType<typeof import('./resume.js').resumeCandidate>
   lookup(owner: string, title?: string, novelId?: string): Promise<InkTarget[]>
@@ -138,7 +143,7 @@ export interface StudioBridge {
   withdraw(owner: string, delivery: Delivery): Promise<StudioState>
   redeem(owner: string, request: string, offer: CardOffer): Promise<'used' | 'changed'>
   used(owner: string, request: string, offer: CardOffer): Promise<boolean>
-  chapter(owner: string, saved: { novelId: string; chapterId: string; savedAt: number }): Promise<{ title: string; text: string } | null>
+  chapter(owner: string, saved: { novelId: string; chapterId: string; savedAt: number }, range?: { start: number; end: number }): Promise<{ title: string; text: string } | null>
   excerpt(owner: string, novelId: string | undefined, focus: Reading): Promise<Passage | { problem: string } | undefined>
   library(owner: string, query: LibraryQuery): Promise<LibraryPage>
   tasks(owner: string, focus: TaskQuery): Promise<TaskBrief[]>
@@ -193,6 +198,7 @@ export function queuePayload(delivery: Delivery): StartAgentLoopRunRequest {
     clientRequestId: delivery.queueId, novelId: delivery.target.novelId, sessionId: delivery.target.sessionId,
     mode: delivery.execution ?? 'build', prompt: delivery.prompt,
     ...(delivery.protocol === 1 && { agentQuestionProtocol: 2 as const, ...(!delivery.execution && { agentWritingProtocol: 1 as const }) }),
+    ...(delivery.contextRefs && { contextRefs: delivery.contextRefs }),
     ...(delivery.attachments && { attachments: writingAttachmentMeta(delivery.attachments) }),
     ...(delivery.mode === 'search' && delivery.query ? { publicWebQuestion: delivery.query } : {}),
   }
@@ -302,9 +308,12 @@ export function studioBridge(db: PrismaClient): StudioBridge {
     }
     if (run?.status === 'awaiting_approval') return 'approval'
     if (run?.status === 'completed') return delivery.targetRunId && row.status !== 'in_run_consumed' ? 'attention' : 'done'
+    if (run?.status === 'paused' || run?.status === 'failed') return run.status
     return run && ['queued', 'running'].includes(run.status) ? 'running' : 'attention'
   }
   return {
+    contextRefLabels: async (owner, refs) => (await import('../agent/context-refs.js')).contextRefLabels(owner, refs, reader(db)),
+    contextRefs: async (owner, text, refs) => (await import('../agent/context-refs.js')).resolveContextRefs(owner, text, refs, reader(db)),
     async access(owner) {
       const { assertStudioAccountAccess } = await import('../account-access.js')
       try {
@@ -312,7 +321,7 @@ export function studioBridge(db: PrismaClient): StudioBridge {
         return null
       } catch (error) {
         if ((error as { code?: string })?.code === 'AUTH_PHONE_VERIFICATION_REQUIRED') {
-          return { text: '要使用创作区的功能，得先在账号设置里验证手机号。我们还可以在这里聊。' }
+          return { text: verificationRequired }
         }
         throw error
       }
@@ -355,6 +364,15 @@ export function studioBridge(db: PrismaClient): StudioBridge {
       })
       return rows.map(book => book.id)
     },
+    async booksWithTitles(owner, titles) {
+      if (!titles.length || titles.length > pageSize({})) return []
+      // Keep duplicates: one extra row disproves uniqueness, even if the
+      // first N rows happen to match the entire displayed list.
+      return reader(db).novel.findMany({
+        where: { ...owned(owner), title: { in: titles } },
+        select: { id: true, title: true }, take: titles.length + 1,
+      })
+    },
     async newTarget(owner, novelId, prompt) {
       const book = await reader(db).novel.findFirst({ where: { ...owned(owner), id: novelId }, select: { title: true } })
       if (!book) return null
@@ -371,7 +389,7 @@ export function studioBridge(db: PrismaClient): StudioBridge {
         orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: 6 })
       return rows.map(project)
     },
-    async chapter(owner, saved) {
+    async chapter(owner, saved, range) {
       const client = reader(db)
       if (!await accountToolsAllowed(client, owner, ['chapter_read'])) return null
       const row = await client.chapter.findFirst({
@@ -380,7 +398,9 @@ export function studioBridge(db: PrismaClient): StudioBridge {
           novel: { authorId: owner, status: { not: 'archived' } } },
         select: { title: true, content: true },
       })
-      return row && { title: row.title, text: row.content.slice(-1500) }
+      if (range && (!row || !Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) ||
+        range.start < 0 || range.start >= range.end || range.end > row.content.length || range.end - range.start > 3000)) return null
+      return row && { title: row.title, text: range ? row.content.slice(range.start, range.end) : row.content.slice(-1500) }
     },
     excerpt: (owner, novelId, focus) => readChapter(reader(db), owner, novelId, focus),
     library(owner, query) {
@@ -427,6 +447,10 @@ export function studioBridge(db: PrismaClient): StudioBridge {
       const { admitAuthorDraft } = await import('./author-queue.js')
       const status = await admitAuthorDraft(db, owner, request, delivery)
       return status === 'queued' ? inspect(owner, delivery) : status
+    },
+    async pauseRun(owner, runId) {
+      const { stopLoopRun } = await import('../agent/run-service.js')
+      return stopLoopRun(owner, runId)
     },
     async withdraw(owner, delivery) {
       if (delivery.resume) return inspect(owner, delivery)

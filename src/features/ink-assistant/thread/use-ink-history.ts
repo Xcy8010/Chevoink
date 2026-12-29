@@ -24,17 +24,21 @@ function cursor(page: InkView) {
   return page.history ? page.history.before : page.turns.length === 40 ? page.turns[0].id : undefined
 }
 
-function join(page: Pages, previous?: Pages): Pages {
+export function join(page: Pages, previous?: Pages): Pages {
   if (!page.before || !previous?.turns.length) return page
-  const index = previous.turns.findIndex(turn => turn.id === page.turns[0]?.id)
+  const first = page.turns[0]
+  const index = previous.turns.findIndex(turn => turn.id === first?.id && turn.resentAt === first.resentAt)
   if (index < 0) {
     // A large burst can replace the whole live page. Hold the old range
     // offscreen until a requested page reaches its boundary again.
     const overlap = page.turns.some(turn => turn.id === previous.turns[0].id)
     return { ...page, gap: overlap ? previous.gap : previous }
   }
-  return { turns: index ? previous.turns.slice(0, index).concat(page.turns) : page.turns,
-    before: previous.before, gap: previous.gap }
+  // A retried turn keeps its id but can move from a cached page to the live tail.
+  const live = new Set(page.turns.map(turn => turn.id))
+  const prefix = previous.turns.slice(0, index).filter(turn => !live.has(turn.id))
+  const turns = prefix.concat(page.turns)
+  return { turns, before: previous.before && turns[0]?.id, gap: previous.gap }
 }
 
 function newest(owner: string, head?: InkView, previous?: History): History {
@@ -52,7 +56,7 @@ function prepend(history: History, before: string, page: InkView): History {
   const ids = new Set(history.turns.map(turn => turn.id))
   const older = page.turns.filter(turn => !ids.has(turn.id))
   const next = cursor(page)
-  const joined = join({ turns: older.concat(history.turns), before: older.length && next !== before ? next : undefined }, history.gap)
+  const joined = join({ turns: older.concat(history.turns), before: next !== before ? next : undefined }, history.gap)
   return { ...history, gap: undefined, ...joined }
 }
 
@@ -65,7 +69,11 @@ function applyDelta(current: History, sent: Map<string, InkTurn>, delta: InkHist
   const turns: InkTurn[] = []
   for (const turn of current.turns) {
     if (live.has(turn.id) || sent.get(turn.id) !== turn) turns.push(turn)
-    else if (!missing.has(turn.id)) turns.push(edits.get(turn.id) ?? turn)
+    else if (!missing.has(turn.id)) {
+      const edit = edits.get(turn.id)
+      // A moved row belongs to its new page, not its previous slot.
+      if (!edit?.resentAt || edit.resentAt === turn.resentAt) turns.push(edit ?? turn)
+    }
   }
   return { ...current, turns, before: current.before && turns[0]?.id }
 }

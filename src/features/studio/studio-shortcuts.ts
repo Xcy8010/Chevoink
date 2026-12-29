@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { useShellStore } from '@/store/useShellStore'
 
 export const commands = {
+  dictation: ['聊天','听写','Ctrl+Shift+D'],
   chat: ['聊天','新对话','Ctrl+Alt+N'],
   search: ['导航','搜索作品和任务','Ctrl+K'],
   sidebar: ['导航','展开或折叠左侧栏','Ctrl+B'],
@@ -75,7 +76,8 @@ export function useShortcuts() {
   const assigned = (id:Command)=>typeof overrides[id]==='string' ? overrides[id]! : commands[id][2]
   const key = (id:Command):string => {
     const value=assigned(id)
-    return shortcutScope(id)!=='global' && globalCommandIds.some(other=>assigned(other)===value) ? '' : value
+    if (id==='dictation' && (!shortcutAllowed(id,value) || shortcutConflict(id,value,assigned))) return ''
+    return shortcutScope(id)!=='global' && globalCommandIds.some(other=>other!=='dictation'&&assigned(other)===value) ? '' : value
   }
   const save = (changes:Overrides|null)=>{
     try {

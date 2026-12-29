@@ -133,8 +133,8 @@ export function ModelPriceDetails({ model, children, className = '', reasoningEf
   const timestamp = (value: string) => new Intl.DateTimeFormat('zh-CN', { timeZone: zone, month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value))
   return <div ref={anchor} aria-label={model.label + '模型卡片'} aria-describedby={open ? panelId : undefined} tabIndex={children && !model.planRestricted ? undefined : 0}
     data-model-price-open={open ? '' : undefined} className={'relative min-w-0 ' + className}
-    onMouseEnter={keepOpen} onMouseLeave={event => leave(event.relatedTarget)}
-    onFocusCapture={event => { if (anchor.current?.contains(event.target)) returnFocus.current = event.target; keepOpen() }}
+    onMouseEnter={event=>{if(!event.currentTarget.closest('[data-ink-list]'))keepOpen()}} onMouseLeave={event => leave(event.relatedTarget)}
+    onFocusCapture={event => { if (anchor.current?.contains(event.target)) returnFocus.current = event.target; if(!event.currentTarget.closest('[data-ink-list]'))keepOpen() }}
     onBlur={event => { if (!contains(event.relatedTarget)) close() }}
     onKeyDown={event => {
       if (event.key === 'ArrowRight' && anchor.current?.contains(event.target as Node)) {
@@ -144,6 +144,11 @@ export function ModelPriceDetails({ model, children, className = '', reasoningEf
     }}
     onClickCapture={event => { if (event.target instanceof Node && anchor.current?.contains(event.target)) close() }}>
     {children ?? <span className="flex items-center justify-between gap-3 text-sm"><span>{model.label}</span><ModelPriceSummary model={model} /></span>}
+    {className==='ink-rate-row'&&<button type="button" className="ink-rate-detail" aria-label={'查看'+model.label+'模型详情'} aria-expanded={open} onClick={event=>{
+       event.stopPropagation()
+       if(open){close();return}
+       returnFocus.current=event.currentTarget;keepOpen()
+    }}/>}
     {rendered && createPortal(<div ref={panel} id={panelId} role="dialog" aria-label={model.label + '模型详情'} tabIndex={0}
       data-studio-surface="menu" data-phase={phase} {...studioInert(!open)}
       className="studio-workspace fixed z-[250] overflow-y-auto overscroll-contain rounded-2xl border border-[var(--border-subtle)] studio-popover-glass p-5 text-left text-[13px] font-normal leading-relaxed text-[var(--text-primary)] shadow-[0_16px_48px_rgba(0,0,0,.18)]"

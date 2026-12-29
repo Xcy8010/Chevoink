@@ -1,3 +1,4 @@
+import { discover, nativeCall, queueTools } from '../unit/ink-assistant-native.fixture.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { env } from '../../api/config/env.js'
 import { prisma } from '../../api/lib/prisma.js'
@@ -44,13 +45,17 @@ async function order(owner: string, mode: keyof typeof prompts) {
     const service = createInkService({ ...f, store, studio, now: () => f.state.now })
     await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
     const input = command({ kind: 'chat', text: prompts[mode] })
-    const reply = await service.execute(owner, input)
-    const saved = await store.locked(owner, journal => journal.entry(input.id))
+    queueTools(f, [[discover('studio_delegate')], [nativeCall('studio_delegate', { mode, book: '雾港来信', fresh: true })]], '请确认。')
+    expect((await service.execute(owner, input)).component?.kind).toBe('action')
+    expect(await db.agentQueuedRequest.count({ where: { userId: owner } })).toBe(0)
+    const accept = command({ kind: 'actionConfirm', offerId: input.id })
+    const reply = await service.execute(owner, accept)
+    const saved = await store.locked(owner, journal => journal.entry(accept.id))
     if (!saved?.delivery) throw Error(reply.text)
     expect(saved.phase, reply.text).toBe('queued')
     expect(saved.delivery).toMatchObject({ target: { novelId }, prompt: prompts[mode], mode: 'delegate', protocol: 1 })
     expect(saved.delivery.execution ?? 'build').toBe(mode)
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledTimes(3)
     return saved.delivery
   })
   return { first, delivery }

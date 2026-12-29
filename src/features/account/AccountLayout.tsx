@@ -1,3 +1,4 @@
+import { useAccountTrail } from '@/app/navigation-type'
 import { SiteLink } from '@/components/EmbeddedRouteLink'
 import WebPageLink from './WebPageLink'
 import { SIDEBAR_NAV, SIDEBAR_COLLAPSE_KEY, readAccountSidebarCollapsed, type AccountNavId } from './account-navigation'
@@ -97,6 +98,11 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
   const navCards = NAV_CARDS
   const setGuest = useShellStore((state) => state.setGuest)
   const navigate = useNavigate()
+  const accountTrail = useAccountTrail()
+  const accountBack = accountTrail?.account && <button type="button" className="account-center-back"
+    aria-label={accountTrail.visit.parent ? '返回上一页' : '返回个人中心'} onClick={accountTrail.back}>
+    <ArrowLeft size={19} aria-hidden="true" />
+  </button>
   const web = isWebClient()
 
   const [collapsed, setCollapsed] = useState(readAccountSidebarCollapsed)
@@ -203,9 +209,9 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
     const CollapseIcon = collapsed ? PanelLeftOpen : PanelLeftClose
     return <div data-page={active} className={cn('account-center', web ? 'account-web' : 'account-native')}>
       <header className="account-center-header">
-        <SiteLink to="/me" className="account-center-back" aria-label="返回个人中心">
+        {accountBack || <SiteLink to="/me" className="account-center-back" aria-label="返回个人中心">
           <ArrowLeft size={19} aria-hidden="true" />
-        </SiteLink>
+        </SiteLink>}
         <span>账户中心</span>
         {accountMenu}
       </header>
@@ -244,6 +250,7 @@ export default function AccountLayout({ active, withSidebar = true, welcomeRef, 
       {/* 注意：Tailwind v3 不支持 var() 颜色加 alpha 修饰符（类不生成），深色顶栏必须用实底变量 */}
       <header className="sticky top-0 z-40 border-b border-[#e8e8e5] bg-[#f6f6f4]/95 backdrop-blur-xl dark:border-[var(--border-subtle)] dark:bg-[var(--app-bg)]">
         <div className="flex h-16 items-center gap-1 px-4 sm:px-6">
+          {accountTrail?.visit.parent && accountBack}
           <SiteLink to="/" className="flex items-center gap-2.5 pr-3">
             <AppImage src={agentMarkUrl} alt="" className="h-8 w-8 rounded-[9px]" />
             <span className="text-base font-semibold tracking-tight">Chevoink</span>

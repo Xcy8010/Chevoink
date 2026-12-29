@@ -1,3 +1,4 @@
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { describe, expect, it, vi } from 'vitest'
 import { inkCommand } from '../../shared/contracts/ink-assistant.js'
 import { coverQuestionForDraft } from '../../src/features/ink-assistant/thread/use-message-sequence.js'
@@ -12,6 +13,14 @@ const art = { id: '792e0db4-0129-4680-904b-89c3be9d16ba', url: '/api/ink-assista
 const choose = (imageId: string) => command({ kind: 'choose-book', imageId })
 const apply = (offerId: string) => command({ kind: 'apply-cover', novelId: 'book', offerId, confirm: '设为作品封面' })
 
+const preview = (f: ReturnType<typeof fixture>, book?: string) =>
+  queueTools(f, [[discover('cover_preview')], [nativeCall('cover_preview', { book })]], '请查看封面。')
+async function prepare(f: ReturnType<typeof fixture>, request: ReturnType<typeof command>) {
+  queueTools(f, [[discover('image_prepare')], [nativeCall('image_prepare', { source: 'new', shape: 'wide' })]], '请确认。')
+  expect((await f.service.execute('a', request)).component?.kind).toBe('action')
+  expect(f.pictures.draw).not.toHaveBeenCalled()
+  return command({ kind: 'actionConfirm', offerId: request.id })
+}
 const mocks = vi.hoisted(() => ({ execute: vi.fn() }))
 vi.mock('../../api/lib/image-operation.js', () => ({ executeImageOperation: mocks.execute, closeIdleIllustration: vi.fn(async () => false) }))
 vi.mock('../../api/lib/agent/runtime-common.js', () => ({ runtimeJsonHash: (v: { request?: unknown }) => v.request ? 'seal' : 'input' }))
@@ -73,10 +82,12 @@ describe('standalone illustration', () => {
     expect(asked.text).toContain('把书名发给我')
     expect(asked.component).toMatchObject({ kind: 'books', askTitle: true })
     await f.service.execute('a', apply(picker.id))
+    preview(f, '雾港来信')
     const next = await f.say('《雾港来信》')
     expect(next.text).toContain('读者也会看到新封面')
     const selection = (await f.view()).turns.at(-1)!
     expect(selection.reply.component).toMatchObject({ kind: 'books', options: [{ id: 'book' }] })
+    preview(f, '雾港来信')
     const again = await f.say('确认更换')
     expect(again.text).toContain('读者也会看到新封面')
     await f.service.execute('a', apply(selection.id))
@@ -85,7 +96,7 @@ describe('standalone illustration', () => {
     await f.service.execute('a', apply(narrowed.id))
     expect(f.store.gallery.assign).toHaveBeenCalledTimes(1)
     expect(f.pictures.draw).toHaveBeenCalledOnce()
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(f.model.prepare).toHaveBeenCalledTimes(6)
     f.state.allowed = false
     expect(JSON.stringify(await f.view())).not.toContain('雾港来信')
   })
@@ -94,14 +105,18 @@ describe('standalone illustration', () => {
     await f.adopt()
     const task = command(draw)
     await f.service.execute('a', task)
-    expect((await f.say('我有哪些提醒？')).text).toContain('还没有约好的提醒')
+    queueTools(f, [[discover('assistant_agreements')], [nativeCall('assistant_agreements')]], '请查看。')
+    await f.say('我有哪些提醒？')
+    expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)?.[0].messages.at(-1))).toContain('items')
+    preview(f, '雾港来信')
     const selection = command({ kind: 'chat', text: '把这张图设为《雾港来信》的封面', replyTo: { turnId: task.id, side: 'ink' } })
     expect((await f.service.execute('a', selection)).component?.kind).toBe('books')
-    expect((await f.say('先不换了')).text).toContain('先不换')
+    await f.say('先不换了')
+    expect(f.store.read().account.coverQuestionId).toBeUndefined()
     await f.boot().execute('a', apply(selection.id))
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
     expect(f.pictures.draw).toHaveBeenCalledOnce()
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(f.model.prepare).toHaveBeenCalledTimes(7)
   })
   it('supersedes other windows before a public cover can be applied, including after cancellation', async () => {
     const f = fixture()
@@ -115,7 +130,8 @@ describe('standalone illustration', () => {
     expect((await f.view()).turns.find(t => t.id === a.id)?.reply.component).toBeUndefined()
     await f.boot().execute('a', apply(a.id))
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
-    expect((await f.say('先不换了')).text).toContain('先不换')
+    await f.say('先不换了')
+    expect(f.store.read().account.coverQuestionId).toBeUndefined()
     await f.boot().execute('a', apply(b.id))
     await f.boot().execute('a', apply(a.id))
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
@@ -144,10 +160,11 @@ describe('standalone illustration', () => {
       expect(await f.service.due()).toHaveLength(1)
       f.store.gallery.books.mockResolvedValueOnce([cat])
     }
+    preview(f, cat.title)
     const reply = await f.boot().execute('a', command({ kind: 'chat', text: cat.title,
       ...(reason !== 'reminder' && { replyTo: { side: 'ink' as const, turnId: picker.id } }) }))
     expect(f.pictures.draw).toHaveBeenCalledOnce()
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(f.model.prepare).toHaveBeenCalledTimes(reason === 'canceled' ? 4 : 3)
     expect(f.studio.send).not.toHaveBeenCalled()
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
     if (reason === 'reminder') expect(reply.component).toMatchObject({ kind: 'books', options: [{ id: cat.id }] })
@@ -179,7 +196,7 @@ describe('standalone illustration', () => {
     expect(f.pictures.draw).toHaveBeenCalledOnce()
     expect(f.store.read().account.notes.map(n => n.value)).toContain('鹿白')
     expect(f.store.read().account.coverQuestionId).toBe(text === '先不换了' ? next.id : undefined)
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(f.model.prepare).toHaveBeenCalledTimes(1)
     expect(f.studio.send).not.toHaveBeenCalled()
     expect(reply.text).toContain('重新选')
     expect(inkCommand.parse(draft)).toEqual(draft)
@@ -187,7 +204,7 @@ describe('standalone illustration', () => {
   it.each(['忘掉我的笔名', '取消提醒'])('allows a local revocation after the book question expires, without paid access: %s', async text => {
     const f = fixture()
     await f.adopt()
-    await f.say('记住：我的笔名：夜风')
+    await f.act({ kind: 'remember', version: 1, label: '笔名', value: '夜风', scope: { kind: 'personal' } })
     await f.act({ kind: 'remind', due: new Date(origin + 1200000).toISOString(), zone: 'Asia/Shanghai', text: '看看灯塔' })
     const task = command(draw)
     await f.service.execute('a', task)
@@ -198,6 +215,9 @@ describe('standalone illustration', () => {
     expect((await f.view()).coverQuestionId).toBeUndefined()
     f.state.plan = null
     await f.say(text)
+    const account = f.store.read().account
+    if (text === '忘掉我的笔名') await f.act({ kind: 'forget', noteId: account.notes[0].id, version: account.version })
+    else await f.act({ kind: 'cancel', agreementId: account.agreements[0].id, version: account.version })
     const { notes, agreements } = f.store.read().account
     expect(notes).toHaveLength(text === '忘掉我的笔名' ? 0 : 1)
     expect(agreements).toHaveLength(text === '取消提醒' ? 0 : 1)
@@ -221,6 +241,7 @@ describe('standalone illustration', () => {
     await f.service.execute('a', picker)
     if (reason === 'expires') f.state.now += 900001
     f.store.gallery.books.mockResolvedValueOnce(reason === 'unknown' || reason === 'correction' ? [] : [cat])
+    preview(f, cat.title)
     const reply = await f.boot().execute('a', command({ kind: 'chat', text: reason === 'punctuation' ? '画一只猫。' : cat.title,
       ...((reason === 'punctuation' || reason === 'unknown') && { replyTo: { side: 'ink' as const, turnId: picker.id } }) }))
     if (reason === 'unknown' || reason === 'correction') expect(reply.text).toContain('没找到')
@@ -231,10 +252,11 @@ describe('standalone illustration', () => {
     }
     if (reason === 'correction') {
       f.store.gallery.books.mockResolvedValueOnce([cat])
+      preview(f, cat.title)
       expect((await f.say('《画一只猫》')).component?.kind).toBe('books')
     }
     expect(f.pictures.draw).toHaveBeenCalledOnce()
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(f.model.prepare).toHaveBeenCalledTimes(reason === 'correction' ? 6 : 3)
     expect(f.studio.send).not.toHaveBeenCalled()
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
   })
@@ -247,10 +269,14 @@ describe('standalone illustration', () => {
     await f.service.execute('a', picker)
     f.state.plan = null
     const cancel = command({ kind: 'chat', text: '小墨，先不换了。', ...(quoted && { replyTo: { side: 'ink' as const, turnId: picker.id } }) })
-    const response = await f.boot().execute('a', cancel)
+    await f.boot().execute('a', cancel)
+    const current = await f.boot().view('a')
+    expect(current.coverQuestionId).toBe(picker.id)
+    const response = await f.act({ kind: 'actionCancel', offerId: current.coverQuestionId! })
+    expect((await f.boot().view('a')).coverQuestionId).toBeUndefined()
     f.state.plan = 'plus'
     await f.service.execute('a', apply(picker.id))
-    expect(response.text).toContain('先不换')
+    expect(response.text).toContain('封面没有改动')
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
     expect(f.pictures.draw).toHaveBeenCalledOnce()
     expect(f.model.prepare).not.toHaveBeenCalled()
@@ -266,12 +292,13 @@ describe('standalone illustration', () => {
     const selected = { ...book, id: 'other', title }
     f.store.gallery.books.mockResolvedValueOnce([book, selected]).mockResolvedValueOnce([selected])
     await f.service.execute('a', choose(task.id))
+    preview(f, title)
     const answer = await f.say(title)
     const { notes, agreements } = f.store.read().account
     expect(notes.map(n => n.value)).toContain('鹿白')
     expect(agreements).toHaveLength(1)
     expect(answer.component).toMatchObject({ kind: 'books', options: [{ id: selected.id }] })
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(f.model.prepare).toHaveBeenCalledTimes(3)
   })
   it('can draw without owning a single work or opening an Agent window', async () => {
     const f = fixture()
@@ -279,33 +306,35 @@ describe('standalone illustration', () => {
     f.state.allowed = false
     f.store.gallery.books.mockResolvedValueOnce([])
     const item = command({ kind: 'chat', text: '小墨，/画图 画一幅水墨江景。不要题字。' })
-    const reply = await f.service.execute('a', item)
+    const accepted = await prepare(f, item)
+    const reply = await f.service.execute('a', accepted)
     expect(reply.component).toEqual({ kind: 'picture', url: art.url })
-    expect(f.pictures.draw.mock.calls[0][1].prompt).toEqual('画一幅水墨江景。不要题字。')
+    expect(f.pictures.draw.mock.calls[0][1].prompt).toEqual('小墨，/画图 画一幅水墨江景。不要题字。')
     expect(f.studio.lookup).not.toHaveBeenCalled()
     expect(f.studio.send).not.toHaveBeenCalled()
-    expect(f.model.prepare).not.toHaveBeenCalled()
-    expect(f.store.read().charges).toHaveLength(0)
-    expect((await f.service.execute('a', choose(item.id))).text).toContain('没找到')
+    expect(f.model.prepare).toHaveBeenCalledTimes(3)
+    expect(f.store.read().charges).toHaveLength(3)
+    expect((await f.service.execute('a', choose(accepted.id))).text).toContain('没找到')
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
   })
   it('draws on an unambiguous author request without a form, reusing the same receipt on replay', async () => {
     const f = fixture()
     await f.adopt()
     const order = command({ kind: 'chat', text: '小墨，帮我画一张横版水墨江景。' })
-    const reply = await f.service.execute('a', order)
+    const accepted = await prepare(f, order)
+    const reply = await f.service.execute('a', accepted)
     expect(reply.component).toEqual({ kind: 'picture', url: art.url })
     expect(reply.form).toBeUndefined()
     // Check once before reserving and once again immediately before dispatch.
     expect(f.studio.check).toHaveBeenCalledTimes(2)
     f.studio.check.mockClear()
-    expect(await f.boot().execute('a', order)).toEqual(reply)
+    expect(await f.boot().execute('a', accepted)).toEqual(reply)
     expect(f.pictures.draw).toHaveBeenCalledOnce()
     expect(f.pictures.draw.mock.calls[0][1].shape).toBe('wide')
     expect(f.studio.check).not.toHaveBeenCalled()
     expect(f.studio.send).not.toHaveBeenCalled()
-    expect(f.model.prepare).not.toHaveBeenCalled()
-    expect(f.store.read().charges).toHaveLength(0)
+    expect(f.model.prepare).toHaveBeenCalledTimes(3)
+    expect(f.store.read().charges).toHaveLength(3)
   })
   it('keeps a receipt but no private prompt through reset, and never restores an old image', async () => {
     const f = fixture()

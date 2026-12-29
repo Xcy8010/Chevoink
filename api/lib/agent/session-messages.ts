@@ -1,3 +1,4 @@
+import { projectContextLabels } from './context-message-labels.js'
 import { projectInkSenders } from '../ink-assistant/studio-context.js'
 import { projectAgentToolSummary } from '../../../shared/agent-author-view.js'
 import { interruptionMessage, MODEL_RECEIPT_PENDING_MESSAGE, MODEL_RETRY_BLOCKED_MESSAGE, PROVIDER_AUTH_ERROR_MESSAGE, PROVIDER_QUOTA_USAGE_PENDING_MESSAGE, PROVIDER_REQUEST_REJECTED_MESSAGE, PROVIDER_SERVICE_UNAVAILABLE_MESSAGE, pauseExplanation, PROVIDER_ROUTES_EXHAUSTED_MESSAGE, type AgentInterruption } from '../../../shared/agent-interruption.js'
@@ -37,7 +38,7 @@ import { projectLegacyQualityBodyChanges } from './quality-body-change-history.j
 import { QUESTION_CLOSING_ROOT_STATUS, QUESTION_WAITING_ROOT_STATUS } from './run-slots.js'
 import { readNextPromptText } from '../../../shared/contracts/agent-next-prompt.js'
 
-const historyRunState = { select: { userId: true, startRequest: true, modelTier: true, customModelId: true, runtimeProtocolVersion: true, status: true, finishedAt: true, taskRoot: { select: { status: true } },
+const historyRunState = { select: { id: true, sessionId: true, novelId: true, userId: true, startRequest: true, modelTier: true, customModelId: true, runtimeProtocolVersion: true, status: true, finishedAt: true, taskRoot: { select: { status: true } },
   goalExecution: { select: { goalId: true, trigger: true } },
   messages: { where: { NOT: { id: { startsWith: 'live-' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 1, select: { id: true } } } } satisfies Prisma.AgentRunDefaultArgs
 
@@ -520,7 +521,8 @@ export async function listLoopSessionMessages(
     }
 
     if (hasMore) await restoreBoundaryModel(userId, sessionId, pagedMessages)
-    await Promise.all([projectMemoryRetryTargets(userId, pagedMessages), projectInkSenders(prisma, userId, sessionId, pagedMessages)])
+    await Promise.all([projectMemoryRetryTargets(userId, pagedMessages), projectInkSenders(prisma, userId, sessionId, pagedMessages),
+      projectContextLabels(prisma, userId, sessionId, records, pagedMessages)])
     const [runState, todoSnapshot] = await Promise.all([
       getSessionRunState(sessionId, !options.beforeRunStartedAt),
       readHistoryTodoSnapshot(userId, sessionId),
@@ -597,7 +599,8 @@ export async function listLoopSessionMessages(
   }
 
   if (records.length >= 2000) await restoreBoundaryModel(userId, sessionId, messages)
-  await Promise.all([projectMemoryRetryTargets(userId, messages), projectInkSenders(prisma, userId, sessionId, messages)])
+  await Promise.all([projectMemoryRetryTargets(userId, messages), projectInkSenders(prisma, userId, sessionId, messages),
+      projectContextLabels(prisma, userId, sessionId, records, messages)])
   return {
     messages,
     ...(!historyComplete && { historySyncPending: true as const }),

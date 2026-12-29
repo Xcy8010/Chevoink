@@ -10,13 +10,14 @@ describe('private assistant inbox', () => {
     await f.service.execute('a', msg)
     await f.service.execute('a', msg)
     await f.boot().status('a', msg.id)
-    await f.say('好')
+    f.post.mockResolvedValueOnce(receipt('👌'))
+    expect(await f.say('好')).toEqual({ text: '', reaction: '👌' })
     const snapshot = { epoch: 0, received: 3, seen: 0 }
     expect((await f.view()).inbox).toEqual(snapshot)
     expect((await f.view()).inbox).toEqual(snapshot)
     expect((await f.service.view('a', msg.id)).inbox).toEqual(snapshot)
     expect((await f.boot().inbox('b')).received).toBe(0)
-    expect(f.post).toHaveBeenCalledTimes(1)
+    expect(f.post).toHaveBeenCalledTimes(2)
   })
 
   it('acknowledges only the displayed snapshot, monotonically across devices, without invalidating memory edits', async () => {

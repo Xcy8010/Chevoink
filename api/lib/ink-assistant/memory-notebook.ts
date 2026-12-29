@@ -1,11 +1,44 @@
 import type { InkMemories, InkMemory } from '../../../shared/contracts/ink-assistant.js'
 import type { Readable } from './history.js'
 import type { Account, Note, RecordEntry } from './store.js'
+import type { ToolContext } from './tool-contract.js'
 import type { StudioBridge } from './workspace.js'
 import { selectedNotes } from './memory-context.js'
 import { visibleNotes } from './memory.js'
 
 type Reader = Pick<StudioBridge, 'readable'>
+
+// Sealed before shutdown. Never pass this reference, the source turn, or
+// even a list of labels to the model. A timestamp alone proves nothing.
+export async function previousPersonalNote({ tx, entry, now, owner, action }: ToolContext) {
+  const { account } = tx
+  const ticket = account.syncReceipt
+  if (account.assistantMemoryDisabled || !ticket?.memory || ticket.until <= now || ticket.request === entry.turn.id ||
+      ticket.epoch !== account.epoch || entry.epoch !== account.epoch || ticket.version !== account.version ||
+      entry.version !== account.version || action.replyTo && action.replyTo.turnId !== ticket.request) return
+  const source = await tx.entry(ticket.request)
+  if (!source || source.phase !== 'done' || source.epoch !== ticket.epoch || source.version !== ticket.version ||
+      source.trace?.memoryWrite !== 'ok' || source.outcome === 'cancelled' || source.turn.reply.delivery ||
+      source.trace.startedAt > now || source.turn.id !== ticket.request) return
+  const manual = source.trace.kind === 'remember'
+  const [prior] = await tx.recent(1, entry.turn.id)
+  if (manual && prior && prior.turn.id !== source.turn.id && prior.version >= source.version) return
+  if (!manual && (source.hidden || source.trace.kind !== 'chat' || prior?.turn.id !== source.turn.id ||
+      !source.tools?.steps.some(s => s.state === 'ok' && s.commit === 'ok' &&
+        (s.name === 'assistant_memory_save' || s.name === 'user_address_preference_update')))) return
+  // Private settings edits have no chat origin. Only the exact interval of
+  // the last committed settings operation can identify such an item.
+  const { startedAt, finishedAt } = source.trace
+  const matches = account.notes.filter(note => manual
+    ? !note.origin && note.updated >= startedAt && note.updated <= (finishedAt ?? -1)
+    : note.origin === source.turn.id)
+  const [note] = matches
+  if (matches.length !== 1 || note.scope.kind !== 'personal' || note !== account.notes.at(-1) ||
+      note.updated > now || account.notes.some(n => n !== note && (n.id === note.id || n.updated > note.updated))) return
+  return { owner, epoch: entry.epoch, turn: entry.turn.id, version: account.version, id: note.id, updated: note.updated,
+    kind: 'previous' as const, scope: note.scope }
+}
+
 function current(note: Note, available: Readable) {
   if (!note.basis) return true
   const { chapterId, savedAt } = note.basis
@@ -16,9 +49,9 @@ function current(note: Note, available: Readable) {
 // Validate only the best candidates in the common path. If a chapter
 // changed, keep looking for the next usable note, never the stale revision.
 export async function relevantNotes(studio: Reader, owner: string, notes: Note[], text: string,
-  novelId?: string, limit = 10, onlyWork = false) {
+  novelId?: string, limit = 10, onlyWork = false, includeUnmatched = true) {
   const visible = visibleNotes(notes, novelId, onlyWork)
-  const ranked = selectedNotes(visible, text, limit)
+  const ranked = selectedNotes(visible, text, limit, includeUnmatched)
   const chapters = new Set(ranked.flatMap(n => n.basis ? [n.basis.chapterId] : []))
   if (!chapters.size) return ranked
   const read = (ids: Set<string>) => studio.readable(owner, { books: new Set(), sessions: new Set(), chapters: ids })
@@ -29,7 +62,7 @@ export async function relevantNotes(studio: Reader, owner: string, notes: Note[]
     const other = await read(missing)
     for (const [id, chapter] of other.chapters) available.chapters.set(id, chapter)
   }
-  return selectedNotes(visible.filter(n => current(n, available)), text, limit)
+  return selectedNotes(visible.filter(n => current(n, available)), text, limit, includeUnmatched)
 }
 
 // A remembered decision can point to a specific revision without copying

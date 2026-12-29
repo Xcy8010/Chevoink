@@ -243,6 +243,9 @@ it('does not join an older in-flight window when UTC+8 today, week or month roll
     release()
     const old = await previous
     expect(next.window.from).not.toBe(old.window.from); expect(calls).toBe(2)
+    expect(old).toMatchObject({ state: 'error', observedAt: null })
+    expect((await service.read(period)).window).toEqual(next.window)
+    expect(calls).toBe(2)
   }
 })
 it('rejects invalid payloads and configuration changes during collection instead of applying an old scope', async () => {

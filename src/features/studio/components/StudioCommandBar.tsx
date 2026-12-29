@@ -192,7 +192,7 @@ export default function StudioCommandBar(props: Props) {
       if(props.switchingWork || props.surfaceOpen || feedbackKind || !canDispatch(event)) return
       const chord=shortcutChord(event)
       const id=chord && globalCommandIds.find(id=>bindings.key(id)===chord)
-      if(!id || id==='search') return
+      if(!id || id==='search' || id==='dictation') return
       if(id.endsWith('Menu') && id!=='importMenu'){
         event.preventDefault()
         keep()

@@ -1,3 +1,4 @@
+import { localStyleSelection } from './style-selection.js'
 import { effectView } from './author-updates.js'
 import { coverSelectionTurn } from './runtime-cover-contract.js'
 import { z } from 'zod'
@@ -223,6 +224,17 @@ export async function readAssistantToolViews(tx: RuntimeTx, taskRootId: string, 
 export async function verifiedAssistantToolViews(tx: RuntimeTx, taskRootId: string, frame: Awaited<ReturnType<typeof readExecutionFrame>>,
   frozen: readonly NativeToolView[], scope: TaskSpec['scope']): Promise<NativeToolView[]> {
   const turn = frame.state.messages.at(-1)
+  const selection = localStyleSelection(turn)
+  if (selection) {
+    await (await import('./style-author.js')).verifyStyleTurn(tx, taskRootId, turn, selection)
+    const name = selection.answerOperationId ? 'style_apply' : 'ask_user'
+    return frozen.filter(tool => tool.function.name === name).map(tool => {
+      const parameters = tool.function.parameters
+      if (name !== 'ask_user' || !scope.novelDirectionRequired || !Array.isArray(parameters.required)) return tool
+      return { ...tool, function: { ...tool.function, parameters: { ...parameters,
+        required: parameters.required.filter(field => field !== 'purpose') } } }
+    })
+  }
   if (turn?.role === 'assistant' && turn.coverSelectionSource) {
     let start = frame.state.messages.length - 1
     while (start && frame.state.messages[start - 1].role === 'tool') start--
@@ -246,7 +258,9 @@ export async function verifiedAssistantToolViews(tx: RuntimeTx, taskRootId: stri
     })
   }
   const snapshot = await readAssistantModelSnapshot(tx, taskRootId, frame)
-  const views = readFrozenModelToolViews(snapshot)
+  // The author-card executor is discoverable but never a provider-supplied
+  // write proposal. Reject it before presenting discretionary session approval.
+  const views = readFrozenModelToolViews(snapshot).filter(tool => tool.function.name !== 'style_apply')
   if (frame.state.liveInputPhase === 'reply' || !(scope.cloudToolWindowProtocol || scope.serverToolWindowProtocol || scope.deviceToolWindowProtocol)
     || !views.some(tool => tool.function.name === 'execution_context_read')) return views
   const { windowSchemas } = modelRequestSnapshot(snapshot)
@@ -256,6 +270,7 @@ export async function verifiedAssistantToolViews(tx: RuntimeTx, taskRootId: stri
   const source = [...frame.state.messages].reverse().find(message => message.role !== 'tool')
   if (source?.role !== 'assistant') return views
   const missing = new Set(source.toolCalls?.map(call => call.name))
+  missing.delete('style_apply')
   for (const tool of views) missing.delete(tool.function.name)
   const candidates = frozen.filter(tool => missing.has(tool.function.name) && Object.prototype.hasOwnProperty.call(windowSchemas, tool.function.name))
   // An existing task may have gained a built-in through its live policy.

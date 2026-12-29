@@ -22,6 +22,24 @@ beforeEach(() => { vi.stubGlobal('innerWidth', 390) })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); document.body.style.overflow = '' })
 
 describe('mobile workspace header', () => {
+  it('reserves the shared drawer slot without adding a second focus target or replacing detail actions', () => {
+    const back = vi.fn()
+    const open = vi.fn()
+    const props = { sharedNavigation: true, navigationOpen: false, onOpenNavigation: vi.fn(),
+      onSelectView: vi.fn(), onBack: back, onExit: vi.fn() }
+    const view = render(<StudioMobileHeader {...props} view="assistant" />)
+    expect(view.container.querySelector('[data-studio-mobile-primary-control]')).toBeNull()
+    view.rerender(<StudioMobileHeader {...props} view="editor" work={{ title: '新作品', busy: false, open }} />)
+    expect(screen.queryByRole('button', { name: '打开创作区导航' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '管理作品「新作品」' }))
+    fireEvent.click(screen.getByRole('button', { name: '作品操作' }))
+    expect(open.mock.calls).toEqual([['metadata'], ['manage']])
+    view.rerender(<StudioMobileHeader {...props} view="chapters" backLabel="返回更多" />)
+    fireEvent.click(screen.getByRole('button', { name: '返回更多' }))
+    expect(back).toHaveBeenCalledOnce()
+    expect(props.onOpenNavigation).not.toHaveBeenCalled()
+  })
+
   it('shows only workbench and writing as top-level views and exits independently', () => {
     const select = vi.fn()
     const open = vi.fn()

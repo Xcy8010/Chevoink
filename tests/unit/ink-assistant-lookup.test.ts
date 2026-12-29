@@ -40,7 +40,7 @@ describe('model-directed private studio reads', () => {
     expect(f.studio.library).toHaveBeenNthCalledWith(1, 'a', { page: 1, books: true, keyword: '信' })
     expect(f.studio.library).toHaveBeenNthCalledWith(2, 'a', { page: 1, tasks: true, titles: [target.novelTitle] })
     const last = f.model.prepare.mock.calls[2][0]
-    expect(last.tools).toBeUndefined()
+    expect(last.tools?.map(t => t.function.name)).toContain('ink_find')
     const results = last.messages.filter(m => m.role === 'tool')
     expect(results.map(m => m.tool_call_id)).toEqual(['look', 'again', 'read'])
     expect(results[2].content).toContain(target.title)
@@ -66,9 +66,9 @@ describe('model-directed private studio reads', () => {
     await f.service.execute('a', ask())
     expect(f.studio.library).not.toHaveBeenCalled()
     expect(f.studio.send).not.toHaveBeenCalled()
-    expect(f.model.prepare.mock.calls[1][0].messages.filter(m => m.role === 'tool').every(m => m.content.includes('提示'))).toBe(true)
+    expect(f.model.prepare.mock.calls[1][0].messages.filter(m => m.role === 'tool').every(m => JSON.parse(m.content).status === 'failed')).toBe(true)
   })
-  it('retries without tools only after a conclusive rejection, preserving the original reservation', async () => {
+  it('releases a conclusive unsupported-tools refusal without a silent tool-less retry', async () => {
     const f = fixture()
     await f.adopt()
     const body = { error: { message: 'This provider does not support tools' } }
@@ -76,10 +76,11 @@ describe('model-directed private studio reads', () => {
     expect(providerRejection(400, false, { ...body, usage: {} })).toBeNull()
     f.post.mockRejectedValueOnce(providerRejection(422, false, body))
     const request = ask()
-    await f.service.execute('a', request)
+    expect(await f.service.execute('a', request)).toMatchObject({ delivery: 'not-sent', failure: 'refused' })
     expect(f.model.prepare.mock.calls[0][0].tools?.length).toBeGreaterThan(0)
-    expect(f.model.prepare.mock.calls[1][0].tools).toBeUndefined()
-    expect(f.store.read().charges).toMatchObject([{ request: request.id }])
+    expect(f.model.prepare).toHaveBeenCalledOnce()
+    expect(f.store.read().charges).toHaveLength(0)
+    expect(f.store.read().account.budget.hold).toBeUndefined()
   })
   it('keeps the first receipt when the next inference is uncertain and never dispatches it twice', async () => {
     const f = fixture()

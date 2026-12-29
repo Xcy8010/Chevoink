@@ -1,3 +1,4 @@
+import { localStyleSelection } from './style-selection.js'
 import { randomUUID } from 'node:crypto'
 import type { AgentRun } from '@prisma/client'
 import { z } from 'zod'
@@ -68,7 +69,9 @@ export async function executeDurableQuestion(lease: RunLeaseToken, cursor: ToolE
         const answer = decision !== null && 'answer' in decision ? decision.answer : answers?.[0]
         const output = answer === undefined ? cancelled ? formatUnansweredQuestionWrapUp(effective, effective.purpose === 'novel_direction') : QUESTION_TIMEOUT_NOTICE
           : answers && effective.questions ? formatAuthorQuestionAnswers(effective.questions, answers) : formatAuthorQuestionAnswer(effective.options, answer)
-        const clarification = answer === undefined ? null : await recordWritingClarification(tx, ctx,
+        const turn = source.state.messages?.at(-1)
+        const style = localStyleSelection(turn)
+        const clarification = answer === undefined || style ? null : await recordWritingClarification(tx, ctx,
           { callId: ctx.callId, question: effective.question, options: effective.options, answer, source: 'durable_question', requestId: request!.id })
         if (cancelled) {
           const goal = await readGoalExecution(lease.userId, lease.runId, tx)
@@ -76,7 +79,8 @@ export async function executeDurableQuestion(lease: RunLeaseToken, cursor: ToolE
         }
         return runtimeJson({ toolResult: {
           ...(clarification ? { semanticTransition: clarification } : {}),
-          output, summary: cancelled ? '作者已取消提问' : decision === null ? '提问超时，未获回答' : '作者已回答',
+          output: style && answer !== undefined ? '作者对文笔选择卡的回答：' + answer + '。只有启用工具的成功回执能证明已切换。未切换时如需当前文笔请用 style_profile_get 核实。' : output,
+          summary: cancelled ? '作者已取消提问' : decision === null ? '提问超时，未获回答' : '作者已回答',
           ...(decision === null ? { questionTimedOut: true } : {}),
           ...(cancelled ? { questionCancelled: true, questionCancellationVersion: 2 } : {}),
           display: { kind: 'question', question: effective.question, options: effective.options,
@@ -225,7 +229,7 @@ async function readOriginalQuestion(tx: RuntimeTx, request: OriginalQuestion) {
   return { question: question.data, operation }
 }
 
-/** A settled author mailbox answer may authorize the next cover tool only
+/** A settled author mailbox answer may authorize a cover or style selection only
  * after checking its original request, operation and submission identity. */
 export async function readLatestOwnedQuestionAnswer(tx: RuntimeTx, lease: RunLeaseToken, since?: Date) {
   const event = await tx.agentExecutionOutbox.findFirst({ where: {
@@ -239,7 +243,7 @@ export async function readLatestOwnedQuestionAnswer(tx: RuntimeTx, lease: RunLea
   if (!request || request.operationId !== event.operationId || request.sequence >= event.sequence
     || event.eventKey !== `question-answer:${request.id}` || runtimeJson(request.payload).hash !== decision.data.requestHash) return null
   const { question } = await readOriginalQuestion(tx, request)
-  return { id: event.id, question: question.question, answer: decision.data.answer }
+  return { id: event.id, operationId: event.operationId, question: question.question, answer: decision.data.answer }
 }
 
 async function readQuestionPause(tx: RuntimeTx, rootId: string, runId: string) {

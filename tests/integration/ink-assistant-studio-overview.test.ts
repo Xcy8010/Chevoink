@@ -1,14 +1,20 @@
 import type { Prisma } from '@prisma/client'
 import { expect, it } from 'vitest'
 import { prisma } from '../../api/lib/prisma.js'
-import { studioOverview, studioOverviewRequest, type StudioOverviewState } from '../../api/lib/ink-assistant/studio-overview.js'
+import { studioOverview, type StudioOverviewRequest, type StudioOverviewState } from '../../api/lib/ink-assistant/studio-overview.js'
 
 type Db = Prisma.TransactionClient
 const now = Date.parse('2026-12-28T02:00:00Z')
-function ask(db: Db, text: string, state?: StudioOverviewState) {
-  const request = studioOverviewRequest(text, 'b', state)
-  if (!request) throw Error('Unrecognized overview request ' + text)
-  return studioOverview(db, 'a', request, now)
+function ask(db: Db, prompt: string, req: Omit<StudioOverviewRequest, 'page'>) {
+  return studioOverview(db, 'a', { ...req, page: 1 }, now).then(result => {
+    expect(result.text, prompt).toBeTruthy()
+    return result
+  })
+}
+function restore(db: Db, prompt: string, state: StudioOverviewState | undefined, index: number) {
+  const binding = state?.bindings?.[index - 1]
+  if (!binding) throw new Error('Missing archive selection')
+  return ask(db, prompt, { area: 'archive', view: binding.sessionId ? 'sessions' : 'books', binding, restore: true })
 }
 
 async function isolated(test: (tx: Db) => Promise<void>) {
@@ -60,13 +66,13 @@ async function isolated(test: (tx: Db) => Promise<void>) {
 
 it('restores one pinned draft without changing publication, other authors or a similarly titled book', () =>
   isolated(async db => {
-    const listing = await ask(db, '我的归档有哪些？')
+    const listing = await ask(db, '我的归档有哪些？', { area: 'archive', view: 'all' })
     expect(listing.text).toContain('4 条')
     expect(listing.text).not.toMatch(/旁人的任务|跨作者|子任务|原书名/)
-    const pick = await ask(db, '请恢复归档作品《旧船》')
+    const pick = await ask(db, '请恢复归档作品《旧船》', { area: 'archive', view: 'books', book: '旧船' })
     expect(pick.changed).toBeUndefined()
     expect(pick.state?.bindings).toHaveLength(2)
-    const selected = await ask(db, '选第二个', pick.state)
+    const selected = await restore(db, '选第二个', pick.state, 2)
     expect(selected.changed).toBe('book')
     expect(selected.links?.[0].novelId).toBe('g')
     const rows = await db.$queryRaw<object[]>`SELECT id,status,visibility,published_at IS NULL AS cleared FROM novels
@@ -76,41 +82,41 @@ it('restores one pinned draft without changing publication, other authors or a s
       { id: 'f', status: 'archived', visibility: 'private', cleared: false },
       { id: 'g', status: 'draft', visibility: 'private', cleared: true },
     ])
-    expect((await ask(db, '选第二个', pick.state)).changed).toBeUndefined()
+    expect((await restore(db, '选第二个', pick.state, 2)).changed).toBeUndefined()
   }))
 
 it('rechecks a typed archive selection, leaves old execution untouched and enforces personalized rules', () =>
   isolated(async db => {
-    const pick = await ask(db, '恢复已归档的任务「归程」')
+    const pick = await ask(db, '恢复已归档的任务「归程」', { area: 'archive', view: 'sessions', title: '归程' })
     expect(pick.state?.bindings).toHaveLength(2)
     await db.$executeRaw`UPDATE agent_sessions SET updated_at='2026-12-22' WHERE id='q'`
-    expect((await ask(db, '第二个', pick.state)).changed).toBeUndefined()
-    const one = await ask(db, '恢复《夜航》里的归档会话「归程」')
+    expect((await restore(db, '第二个', pick.state, 2)).changed).toBeUndefined()
+    const one = await restore(db, '恢复《夜航》里的归档会话「归程」', pick.state, 1)
     expect(one).toMatchObject({ changed: 'session', links: [{ sessionId: 'p', novelId: 'b' }] })
     expect(await db.$queryRaw`SELECT status FROM agent_runs WHERE id='archived'`).toEqual([{ status: 'failed' }])
     await db.$executeRaw`INSERT INTO agent_personalizations VALUES ('a','[{"toolName":"task_context_list","permission":"deny"}]')`
-    const denied = await ask(db, '恢复《白昼》里的归档会话「归程」')
+    const denied = await restore(db, '恢复《白昼》里的归档会话「归程」', pick.state, 2)
     expect(denied.text).toContain('权限')
     expect(await db.$queryRaw`SELECT status FROM agent_sessions WHERE id='q'`).toEqual([{ status: 'archived' }])
   }))
 
 it('counts new words on Beijing dates, not entire revised chapters, and filters archived records, plans and tasks', () =>
   isolated(async db => {
-    const words = await ask(db, '今天我写了多少字？')
+    const words = await ask(db, '今天我写了多少字？', { area: 'progress', view: 'words', period: '今天' })
     expect(words.text).toContain('350 字')
     expect(words.text).toContain('1 章旧稿')
     expect(words.text).not.toMatch(/9350|77777|88888|66666/)
     expect(words.links?.map(link => link.chapterId)).toEqual(['first', 'second'])
-    expect((await ask(db, '那昨天呢？', words.state)).text).toContain('140 字')
-    expect((await ask(db, '本周写了哪些章节？')).links).toHaveLength(2)
-    const outlines = await ask(db, '《夜航》哪些章节缺细纲？')
+    expect((await ask(db, '那昨天呢？', { area: 'progress', view: 'words', period: '昨天' })).text).toContain('140 字')
+    expect((await ask(db, '本周写了哪些章节？', { area: 'progress', view: 'chapters', period: '本周' })).links).toHaveLength(2)
+    const outlines = await ask(db, '《夜航》哪些章节缺细纲？', { area: 'progress', view: 'missing', book: '夜航' })
     expect(outlines.links).toHaveLength(1)
     expect(outlines.links?.[0].chapterId).toBe('third')
-    const recent = await ask(db, '最近的创作进度')
+    const recent = await ask(db, '最近的创作进度', { area: 'progress', view: 'recent' })
     expect(recent.links?.[0]).toMatchObject({ novelId: 'b', chapterId: 'first' })
     expect(recent.text).toContain('9490 字')
-    expect((await ask(db, '哪些书超过30天没更新？')).links?.map(x => x.novelId)).toEqual(['c'])
-    const waiting = await ask(db, '查一下我未完成的任务')
+    expect((await ask(db, '哪些书超过30天没更新？', { area: 'progress', view: 'stale', days: 30 })).links?.map(x => x.novelId)).toEqual(['c'])
+    const waiting = await ask(db, '查一下我未完成的任务', { area: 'progress', view: 'unfinished' })
     expect(waiting.links?.map(link => link.sessionId)).toEqual(['t','wait'])
     expect(waiting.text).not.toContain('归程')
   }))

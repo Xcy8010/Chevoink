@@ -33,13 +33,20 @@ export async function executeDurableTaskArtifact(ctx: ToolContext, tool: AgentTo
       ctx.signal.throwIfAborted()
       const root = await tx.agentTaskRoot.findUniqueOrThrow({ where: { id: lease.taskRootId } })
       if (root.novelId !== ctx.novelId || root.sessionId !== ctx.sessionId) return runtimeError('RUNTIME_SCOPE_MISMATCH', '任务资料不属于原任务。')
-      const result = await tool.execute({ ...ctx, styleStudy, durableTask: undefined, transaction: tx }, args)
+      const styleAuthor = ['style_create', 'style_apply'].includes(tool.name)
+        ? await (await import('../style-author.js')).readStyleAuthor(tx, lease, cursor, tool.name, root.requestSnapshot) : undefined
+      const result = await tool.execute({ ...ctx, styleAuthor, styleStudy, durableTask: undefined, transaction: tx }, args)
       if (result.outcome === 'failed') return runtimeError('DIRECTIVE_WRITE_REJECTED', result.output)
       ctx.signal.throwIfAborted()
       return runtimeJson({ toolResult: { ...result, summary: result.summary ?? tool.title } }).value
     }, ctx.signal)
   }
   const receipt = await execute().catch(async error => {
+    if (['style_create', 'style_apply'].includes(tool.name) && error instanceof DataAccessError
+      && (error.code.startsWith('STYLE_') || ['PRIVATE_STYLE_DISABLED', 'CONTEXT_REF_CHANGED', 'CONTEXT_REF_PRIVATE'].includes(error.code))) {
+      return recordToolFailure(lease, { operationId: prepared.operation.id, inputHash: prepared.operation.inputHash,
+        code: error.code, output: error.message, summary: tool.name === 'style_create' ? '未创建文笔' : '未切换文笔' })
+    }
     if (tool.name === 'style_learn' && error instanceof DataAccessError &&
       /^(STYLE_|PRIVATE_STYLE_|ATTACHMENT_|IMPORT_ATTACHMENT_|MODEL_UNAVAILABLE|FILE_EXTRACT_ERROR|FORBIDDEN|VALIDATION_ERROR)/.test(error.code)) {
       return recordToolFailure(lease, {operationId:prepared.operation.id, inputHash:prepared.operation.inputHash,

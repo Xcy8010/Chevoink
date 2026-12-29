@@ -1,16 +1,18 @@
+import { concurrentChat, contextFacts, recentActivity, recentDiscussion, type DiscussionBinding } from './context-facts.js'
+import type { Plan, Policy } from './allowance.js'
+import { continueTools, knownDiscovery, nativeTools } from './tool-loop.js'
 import { createHash } from 'node:crypto'
 import type { InkAction, InkSource } from '../../../shared/contracts/ink-assistant.js'
-import type { deviceFacts } from '../../../shared/ink-device-settings.js'
 import { addressedText } from '../../../shared/ink-work-intent.js'
 import { contextRevision, recallable, recallExcerpt } from './archive.js'
 import type { LibraryQuery } from './catalog-query.js'
 import { sourceFor } from './dialogue.js'
-import { guideFor } from './guide.js'
+import { legacyGuideFacts } from './guide.js'
 import { contextFor, readableSource } from './history.js'
-import { bindLibrary, continueLookup, lookupTools } from './lookup-tools.js'
+import { replayableSearch, bindLibrary, continueLookup, lookupTools } from './lookup-tools.js'
 import { relevantNotes } from './memory-notebook.js'
-import { conversationContext, fit, type Draft, type ToolCall } from './model.js'
-import type { Reading } from './reading.js'
+import { compactDirectory, conversationContext, fit, type Draft, type ToolCall } from './model.js'
+import { disclosureScope, localText, type Reading } from './reading.js'
 import type { Journal, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
 
@@ -19,7 +21,14 @@ type ChatAction = Extract<InkAction, { kind: 'chat' }>
 // Save the references selected for this exact question. Do not store assembled
 // prompts, model responses, account figures, manuscript excerpts or credentials.
 // The author's own file is retained only for this pending/unsent question.
-export type ChatRetry = Pick<ChatAction, 'document' | 'surface'> & {
+export type ChatRetry = Pick<ChatAction, 'document' | 'surface' | 'situation' | 'zone' | 'sessionId'> & {
+  acknowledgeProfile?: true
+  factsAt?: number
+  originalBook?: string
+  factsDigest?: string
+  discussion?: string
+  discussionProof?: string
+  active?: string[]
   attempt: string
   retried?: true
   scope?: string
@@ -31,10 +40,12 @@ export type ChatRetry = Pick<ChatAction, 'document' | 'surface'> & {
   event?: Parameters<typeof conversationContext>[7]
   quote?: InkSource
   recall?: { ids: string[]; terms: string[] }
+  native?: true
+  privateOnly?: true
   lookup?: true
   page?: LibraryQuery
   chapter?: Reading
-  device?: ReturnType<typeof deviceFacts>
+  device?: Record<string, unknown>
   guide?: true
 }
 
@@ -50,6 +61,7 @@ function toolDigest(draft: Draft) {
 // next attempt may repeat a local read, never a charged model or write.
 export function rememberLookup(entry: RecordEntry, id: string, calls: ToolCall[], draft: Draft) {
   if (!entry.chatRetry) return
+  if (entry.chatRetry.acknowledgeProfile) { entry.chatRetry.attempt = id; return }
   const steps = entry.chatRetry.steps ??= []
   steps.push({ calls, proof: toolDigest(draft) })
   entry.chatRetry.attempt = id
@@ -66,14 +78,35 @@ async function previousRows(tx: Journal, studio: StudioBridge, owner: string, sc
 // Retry only the model read. This path cannot adopt, write a preference,
 // redeem a card, deliver an order, apply an image or confer permission.
 export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
-  tariff: Draft['tariff'], available: number, now: number, balance?: object) {
+  tariff: Draft['tariff'], available: number, now: number, policy: Policy, plan: Plan, balance?: object) {
   const { account } = tx
   const { chatRetry: input, turn } = entry
   const scope = input?.scope
   const text = input?.question ?? turn.message
-  if (!account.profile || !input || !text || contextRevision(account) !== entry.memoryRevision ||
+  // A pre-upgrade retry could retain a quote, recall or book binding that
+  // was never allowed on this turn. Reject before resolving any such ID.
+  if (input && text !== undefined) {
+    const limit = disclosureScope(turn.message ?? text)
+    if (localText(turn.message ?? text) || localText(text)) return
+    if ((limit !== 'normal' || disclosureScope(text) !== 'normal') &&
+        (!input.native || text !== turn.message || !entry.noArchive || input.history.length || input.notes.length ||
+          input.quote || turn.replyTo || input.discussion || input.active?.length || entry.contextRefs?.length ||
+          input.recall || input.page || input.chapter || input.event || input.device || input.situation ||
+          limit === 'titles' && (input.document || turn.image))) return
+  }
+  if (!account.profile || !input || text === undefined || !text && !input.document && !turn.image || account.assistantMemoryDisabled && (input.history.length || input.notes.length || input.recall) || contextRevision(account) !== entry.memoryRevision ||
     !await readableSource(studio, owner, entry)) return
   if (entry.readTools?.length && !await studio.accountAllowed(owner, entry.readTools)) return
+  if (input.acknowledgeProfile) {
+    if (entry.settingsChanged !== 'profile' || !entry.tools?.committed ||
+        !entry.tools.steps.some(s => s.name === 'account_profile_update' && s.state === 'ok') ||
+        entry.tools.steps.some(s => !['ink_tools', 'account_profile_update'].includes(s.name) || s.state !== 'ok')) return
+    const messages = conversationContext(account.profile, text, [], [], undefined, undefined, undefined, undefined,
+      { 已完成设置变更: '本次公开账号资料修改已收到成功回执，当前仅补充该次回执的说明，无需再操作。' }, input.surface)
+    const draft = fit(messages, tariff, available)
+    if (draft) return { draft }
+    return
+  }
   const quoted = input.quote && await sourceFor(tx, studio, owner, input.quote)
   if (input.quote && !quoted) return
   const image = turn.image ? await tx.upload?.(turn.image) : undefined
@@ -83,20 +116,50 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
   if (!history) return
   // A reply that arrived later was not part of the original question.
   for (const [i, item] of input.history.entries()) {
-    if (item.pending) history[i] = { ...history[i], phase: 'pending' }
+    if (item.pending && !concurrentChat(account, history[i])) return
   }
-  const notes = await relevantNotes(studio, owner, account.notes.filter(n => input.notes.includes(n.id)), text, scope)
+  const notes = input.notes.length
+    ? await relevantNotes(studio, owner, account.notes.filter(n => input.notes.includes(n.id)), text, scope) : []
   if (notes.length !== input.notes.length) return
 
-  const source: RecordEntry = { ...entry, scope, library: undefined, studioOffer: undefined,
+  const source: RecordEntry = { ...entry, scope, library: undefined, historyQuery: undefined, tools: undefined, studioOffer: undefined,
+    bookCandidates: undefined, bookReference: undefined,
     dependencies: [...(entry.dependencies ?? [])] }
   let facts: object | undefined
+  let binding: DiscussionBinding | undefined
   let chapterText: string | undefined
-  if (entry.accountContext) {
+  if (input.native) {
+    if (input.factsAt === undefined || entry.tools?.committed || entry.tools?.private || entry.pendingDevice) return
+    const discussion = input.discussion
+      ? await recentDiscussion(account, studio, owner, await tx.entry(input.discussion), now, scope) : undefined
+    if (input.discussion && (!discussion || discussion.binding.proof !== input.discussionProof)) return
+    binding = discussion?.binding
+    let active: RecordEntry[] = []
+    if (input.active?.length) {
+      const byId = new Map((await tx.entries(input.active)).map(row => [row.turn.id, row]))
+      if (input.active.some(id => !byId.has(id))) return
+      active = await recentActivity(account, studio, owner, input.active.map(id => byId.get(id)!), now, scope)
+      if (active.length !== input.active.length) return
+    }
+    facts = contextFacts(account, { kind: 'chat', text, zone: input.zone, situation: input.situation, novelId: input.originalBook,
+      sessionId: input.sessionId }, history, input.factsAt, scope, undefined, discussion?.hint, active)
+    if (image) facts = { ...facts, 直接附图: true }
+    if (entry.contextRefs?.length) {
+      const refs = await studio.contextRefs?.(owner, text, entry.contextRefs).catch(() => undefined)
+      if (!refs || account.assistantMemoryDisabled && entry.contextRefs.some(r => r.kind === 'memory')) return
+      facts = { ...facts, 本轮只读引用: refs.data }
+    }
+    if (readDigest(facts) !== input.factsDigest) return
+  } else if (entry.accountContext) {
     const personal = entry.inquiry ? await studio.account(owner, entry.inquiry, now) : undefined
-    const guide = input.guide ? guideFor(addressedText(text, account.profile.name), scope) : undefined
+    // Legacy retries can predate the tool ledger. Never pass the raw
+    // preferences projection to a provider on this compatibility path.
+    const preferences = personal?.facts.创作区个性化
+    if (preferences && typeof preferences === 'object' && '回答偏好' in preferences) return
+    const guide = input.guide ? legacyGuideFacts(entry.destinations, scope) : undefined
+    if (input.guide && !guide) return
     if (personal?.readTools?.some(tool => !entry.readTools?.includes(tool))) return
-    facts = { ...guide?.facts, ...personal?.facts, ...(input.device && { 当前设备的创作区设置: input.device }),
+    facts = { ...guide, ...personal?.facts, ...(input.device && { 当前设备的创作区设置: input.device }),
       ...(balance && { 小墨额度: balance }), ...(entry.settingsChanged && { 已完成设置变更: entry.settingsChanged }) }
   } else if (input.recall) {
     const rows = await previousRows(tx, studio, owner, scope, input.recall.ids)
@@ -116,13 +179,24 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
   }
   const messages = conversationContext(account.profile, text, notes, history, chapterText, quoted?.quote,
     input.document, input.event, facts, input.surface)
-  const tools = input.lookup ? lookupTools(addressedText(text, account.profile.name)) : undefined
-  let draft = fit(messages, tariff, available, image, tools)
+  const tools = !text ? undefined : input.native ? nativeTools(entry.contextRefs?.filter(r => r.kind === 'tool').map(r => r.id), input.privateOnly) : input.lookup ? lookupTools(addressedText(text, account.profile.name)) : undefined
+  let draft = fit(messages, tariff, available, image, tools) ?? (text && input.native && !input.privateOnly ? fit(messages, tariff, available, image, [compactDirectory]) : null)
   if (!draft) return
+  if (input.native) {
+    if (entry.tools && !input.steps?.length) return
+    if (!input.privateOnly && text && !input.document && !entry.accountContext) {
+      entry.studioFocus = source.studioFocus = { novelId: scope, ...(scope && scope === input.originalBook && { sessionId: input.sessionId }) }
+    }
+    draft.runtime = { active: input.active, discussion: binding, ...(input.privateOnly && { privateOnly: true }), action: { kind: 'chat', contextRefs: entry.contextRefs, text, novelId: scope, sessionId: input.sessionId, situation: input.situation,
+      surface: input.surface, zone: input.zone, document: input.document, replyTo: input.quote }, version: account.version }
+  }
   if (input.steps?.length) {
     if (await studio.access(owner)) return
     for (const step of input.steps) {
-      const next = await continueLookup(tx, studio, owner, source, draft, step.calls, available, now)
+      if (input.native && !step.calls.every(call => replayableSearch(call) || knownDiscovery(call))) return
+      const next: Draft | null = input.native
+        ? await continueTools({ tx, studio, owner, entry: source, now, policy, plan }, draft, step.calls, available)
+        : await continueLookup(tx, studio, owner, source, draft, step.calls, available, now)
       if (!next || toolDigest(next) !== step.proof) return
       draft = next
     }

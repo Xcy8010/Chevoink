@@ -1,3 +1,4 @@
+// Only verify legacy, already journaled authorizations. Never select a new task from message text.
 import { asksAboutWorkCost, refusesSpending, workOnHold } from '../../../shared/ink-work-intent.js'
 
 type Intent = {

@@ -1,3 +1,5 @@
+import { useFilterLane } from '@/features/studio/use-filter-lane'
+import { ShelfGrid, MemorySearch } from '@/features/studio/Handheld'
 import { useStudioPresence, studioInert } from '@/features/studio/components/use-studio-presence'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -53,14 +55,14 @@ type CatalogLocation = { memoryType: string; card?: StoryMemoryCard }
 type CardPage = { items: StoryMemoryCard[]; page: number; total: number; loading: boolean; error: string | null }
 const EMPTY_PAGE: CardPage = { items: [], page: 0, total: 0, loading: true, error: null }
 
-type ShelfProps = { novelId: string; sessionId?: string | null; active?: boolean }
+type ShelfProps = { pocket?:boolean; novelId: string; sessionId?: string | null; active?: boolean }
 
 export default function AgentMemoryCards(props: ShelfProps) {
   const userId = useShellStore(state => state.sessionUser?.id)
   return <MemoryShelf key={JSON.stringify([userId, props.novelId])} userId={userId} {...props} />
 }
 
-function MemoryShelf({ userId, novelId, sessionId, active }: ShelfProps & { userId?: string }) {
+function MemoryShelf({ pocket,userId, novelId, sessionId, active }: ShelfProps & { userId?: string }) {
   const queryClient = useQueryClient()
   const queryKey = useMemo(() => ['studio', 'memory-sets', userId, novelId], [userId, novelId])
   const { data: snapshot, error: failure, isFetching, isStale, refetch } = useQuery({
@@ -151,6 +153,19 @@ function MemoryShelf({ userId, novelId, sessionId, active }: ShelfProps & { user
   const total = sets?.reduce((sum, set) => sum + set.count, 0) ?? 0
   const countClass = sets && isFetching ? 'studio-metric-updating' : undefined
 
+  if(pocket)return <section className="ink-shelf" aria-label="创作记忆" ref={section}>
+    <ShelfGrid sets={sets} loading={isFetching} error={error} open={open} meta={typeMeta} retry={refetch}/>
+      {visibleLocation && sets && <MemoryCatalog pocket phase={phase}
+        key={JSON.stringify([visibleLocation.memoryType, visibleLocation.card?.id])}
+        novelId={novelId} sets={sets} location={visibleLocation} trigger={trigger.current} feedback={toast}
+        onClose={() => setLocation(null)}
+        onChanged={changed} onQuote={quote} onDenied={denyCatalog}
+      />}
+      {!location && <>
+        <div role="status" className="sr-only">{toast}</div>
+        {toast && createPortal(<div aria-hidden="true" className="studio-workspace memory-feedback">{toast}</div>, document.body)}
+      </>}
+  </section>
   return (
     <section ref={section} aria-label="创作记忆" className="memory-shelf">
       <header className="memory-shelf-header">
@@ -194,6 +209,7 @@ function MemoryShelf({ userId, novelId, sessionId, active }: ShelfProps & { user
 }
 
 type CatalogProps = {
+  pocket?: boolean
   phase: 'open' | 'closing'
   novelId: string
   sets: StoryMemorySet[]
@@ -206,7 +222,7 @@ type CatalogProps = {
   onDenied: (message: string) => void
 }
 
-function MemoryCatalog({ phase, novelId, sets, location, trigger, feedback, onClose, onChanged, onQuote, onDenied }: CatalogProps) {
+function MemoryCatalog({ pocket = false, phase, novelId, sets, location, trigger, feedback, onClose, onChanged, onQuote, onDenied }: CatalogProps) {
   const navigate = useAgentStore(state => state.requestToolNavigation)
   const { card: startCard } = location
   const [memoryType, setMemoryType] = useState(location.memoryType)
@@ -259,12 +275,12 @@ function MemoryCatalog({ phase, novelId, sets, location, trigger, feedback, onCl
     const dialog = modal.current!
     dialog.showModal()
     catalogHeading.current?.focus({ preventScroll: true })
-    dialog.querySelector('.memory-categories [aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    if (!pocket) dialog.querySelector('.memory-categories [aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
     return () => {
       dialog.close()
       if (trigger?.isConnected) trigger.focus({ preventScroll: true })
     }
-  }, [trigger])
+  }, [trigger, pocket])
 
   useEffect(() => {
     if (!shouldMoveFocus.current) return
@@ -348,6 +364,7 @@ function MemoryCatalog({ phase, novelId, sets, location, trigger, feedback, onCl
   const categories = !sets.some(set => set.memoryType === memoryType)
     ? [{ memoryType, count: page.total }, ...sets] : sets
 
+  const lane = useFilterLane(memoryType, categories.map(c => c.memoryType + ':' + c.count).join(), pocket)
   return <>
     {createPortal(<dialog data-studio-surface="dialog" data-phase={phase} {...studioInert(phase === 'closing')} ref={modal} aria-labelledby={titleId} data-native-back-dismiss data-reading={reading || undefined}
       className="studio-workspace memory-catalog"
@@ -372,7 +389,7 @@ function MemoryCatalog({ phase, novelId, sets, location, trigger, feedback, onCl
         <h2 id={titleId} tabIndex={-1} ref={catalogHeading}>创作记忆</h2>
         <button type="button" onClick={onClose} className="memory-icon" aria-label="关闭创作记忆" title="关闭创作记忆"><X aria-hidden="true" size={20} /></button>
       </header>
-      <nav aria-label="记忆分类" className="memory-categories">
+      <nav ref={lane} aria-label="记忆分类" data-follow={pocket || undefined} className="memory-categories">
         {categories.map(category => {
           return <button key={category.memoryType} type="button" aria-pressed={category.memoryType === memoryType}
             onClick={() => switchCategory(category.memoryType)}>
@@ -382,12 +399,14 @@ function MemoryCatalog({ phase, novelId, sets, location, trigger, feedback, onCl
       </nav>
       <div className="memory-catalog-content">
         <aside className="memory-index">
+          {pocket ? <MemorySearch key={memoryType} value={input} set={setInput} placeholder="搜索标题或内容"
+            catalog={{ field:searchInput, submit:search, clear:clearSearch }} /> : (
           <form className="memory-search" role="search" onSubmit={search}>
             <input ref={searchInput} aria-label="搜索本分类记忆" placeholder="搜索标题或内容" type="text" maxLength={160}
               value={input} onChange={event => setInput(event.target.value)} />
             {input && <button type="button" className="memory-icon" aria-label="清除搜索" title="清除搜索" onClick={clearSearch}><X size={16} aria-hidden="true" /></button>}
             <button type="submit" className="memory-icon" aria-label="搜索" title="搜索"><Search size={17} aria-hidden="true" /></button>
-          </form>
+          </form>)}
           <h3 ref={listHeading} tabIndex={-1} className="memory-index-heading">{label}<span>{page.loading && page.page === 0 ? '' : `${page.total} 张`}</span></h3>
           <div className="memory-index-scroll" ref={indexScroll}>
             {page.page === 0 && page.loading

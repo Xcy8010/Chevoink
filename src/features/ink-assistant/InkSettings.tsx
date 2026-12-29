@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { Check, PencilLine } from 'lucide-react'
 import { useState } from 'react'
 import ChoiceMenu from '@/components/ui/ChoiceMenu'
@@ -22,7 +23,7 @@ export default function InkSettings() {
   const show = !!profile && ink.pet.show
   return <section className="studio-settings-groups text-[var(--text-primary)]">
     <div className="mb-4 flex items-center justify-between gap-2">
-      <span className="text-xs text-[var(--text-secondary)]">按 <kbd className="rounded bg-[var(--surface-muted)] px-1.5 py-1">Alt + Shift + P</kbd> 显示或隐藏智能伙伴</span>
+      <span className="text-xs text-[var(--text-secondary)]">{isHandheldUI()?'在创作区显示伙伴悬浮窗':<>按 <kbd className="rounded bg-[var(--surface-muted)] px-1.5 py-1">Alt + Shift + P</kbd> 显示或隐藏智能伙伴</>}</span>
       <button type="button" className="shrink-0 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-sm" onClick={ink.togglePet}>{show ? '隐藏智能伙伴' : '显示智能伙伴'}</button>
     </div>
     <div className="mb-8 flex flex-col items-center gap-3">

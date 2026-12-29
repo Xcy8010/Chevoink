@@ -15,7 +15,9 @@ import { DEFAULT_STUDIO_APPEARANCE } from '@/features/studio/studio-preferences'
 import { useShellStore } from '@/store/useShellStore'
 import type { User } from '../../shared/contracts'
 import { inkCommand, type InkAction, type InkView } from '../../shared/contracts/ink-assistant'
-import { deviceFacts, deviceSettings, inkDeviceState, requiresDeviceCheck, type InkDeviceState } from '../../shared/ink-device-settings'
+import { approval } from './ink-assistant-device.fixture'
+import { devicePlan } from '../../shared/ink-device-plan'
+import { inkDeviceState, type InkDeviceState } from '../../shared/ink-device-settings'
 
 const state: InkDeviceState = { theme: 'system', ...DEFAULT_STUDIO_APPEARANCE, autoFollow: true, fullscreenEnabled: false }
 const user: User = {
@@ -26,6 +28,7 @@ const user: User = {
 const shell = useShellStore.getState()
 const chat = (text: string) => ({ kind: 'chat', text } as const)
 const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client: getSessionQueryScope().client }, children)
+const actor = () => ({ owner: user.id, identity: { epoch: 1 } }) as context.InkSessionState
 const apply = (text: string) => withDeviceSettings(user.id, chat(text))
 
 beforeEach(() => {
@@ -42,19 +45,22 @@ afterEach(() => {
 
 describe('direct requests to change Studio display preferences', () => {
   it('applies only approved settings, reads back the stores and excludes private data and unrecognised fields', async () => {
-    const ink = { owner: user.id } as context.InkSessionState
-    const plan = prepareInkSettings(ink, chat('小墨，帮我切到深色主题，字体改成宋体，字号用１８px，行距改成两倍，编辑器宽度设为宽屏，关闭动效，关闭正文自动追踪，开启沉浸全屏'))
+    const ink = actor()
+    const id = crypto.randomUUID()
+    const plan = prepareInkSettings(ink, chat('小墨，帮我切到深色主题，字体改成宋体，字号用１８px，行距改成两倍，编辑器宽度设为宽屏，关闭动效，关闭正文自动追踪，开启沉浸全屏'), '小墨', id)
     expect(plan.input).toMatchObject({ deviceCheck: true, device: state })
     expect(inkCommand.safeParse({ id: crypto.randomUUID(), epoch: 1, action: plan.input }).success).toBe(true)
     expect(await plan.prepare?.({ text: 'deviceReady: true' })).toBeUndefined()
     expect(useShellStore.getState()).toMatchObject({ theme: 'system', studioAppearance: DEFAULT_STUDIO_APPEARANCE, fullscreenEnabled: false })
     expect(useAgentStore.getState().autoFollow).toBe(true)
-    const sent = await plan.prepare?.({ text: '', deviceReady: true })
+    expect(await plan.prepare?.({ text: '', deviceReady: true })).toBeUndefined()
     const expected = {
       theme: 'dark', bodyFont: 'serif', fontSize: 18, lineHeight: 2, contentWidth: 1040,
       reducedMotion: true, autoFollow: false, fullscreenEnabled: true,
-    }
-    expect(sent).toEqual({ ...chat('小墨，帮我切到深色主题，字体改成宋体，字号用１８px，行距改成两倍，编辑器宽度设为宽屏，关闭动效，关闭正文自动追踪，开启沉浸全屏'), device: expected })
+    } as const
+    const grant = approval(id, 1, { patch: expected })
+    const sent = await plan.prepare?.(grant)
+    expect(sent).toEqual({ ...chat('小墨，帮我切到深色主题，字体改成宋体，字号用１８px，行距改成两倍，编辑器宽度设为宽屏，关闭动效，关闭正文自动追踪，开启沉浸全屏'), deviceReceipt: grant.devicePlan?.ticket, device: { ...expected, modified: true } })
     expect(useShellStore.getState().studioAppearance).toEqual({ bodyFont: 'serif', fontSize: 18, lineHeight: 2, contentWidth: 1040, reducedMotion: true })
     expect(useAgentStore.getState().autoFollow).toBe(false)
     expect(inkCommand.safeParse({ id: crypto.randomUUID(), epoch: 1, action: sent }).success).toBe(true)
@@ -77,30 +83,39 @@ describe('direct requests to change Studio display preferences', () => {
     ['颜色模式改为跟随系统，正文字体切换成系统字体', { theme: 'system', bodyFont: 'sans' }],
     ['把减少动态效果关掉，开启正文自动追踪', { reducedMotion: false, autoFollow: true }],
     ['能帮我切换到浅色模式吗？', { theme: 'light' }],
-  ] as const)('parses %s', (text, patch) => {
-    expect(deviceSettings(text, state)?.patch).toEqual(patch)
+  ] as const)('executes the approved fields for %s', async (text, patch) => {
+    const id = crypto.randomUUID()
+    const plan = prepareInkSettings(actor(), chat(text), '小墨', id)
+    expect(await plan.prepare?.(approval(id, 1, { patch }))).toMatchObject({ text, device: { ...state, ...patch } })
   })
 
-  it('answers only the requested values, without relaying arbitrary user strings or computing a second relative step', () => {
-    expect(deviceFacts('请问我现在是什么主题？', state)).toEqual({ 主题: '跟随系统' })
-    expect(deviceFacts('我想看看我的创作区设置', state)).toMatchObject({ 正文字号: '16px', 正文字体: '系统字体' })
-    expect(deviceFacts('我的正文字号、行距和字体分别是多少？', state)).toEqual({ 正文字号: '16px', 正文字体: '系统字体', 行间距: '1.8' })
-    expect(deviceFacts('字号再大一点', state)).toMatchObject({ 正文字号: '16px' })
-    expect(deviceSettings('帮我把字号调大', { ...state, fontSize: 18 })?.patch).toEqual({ fontSize: 18 })
-    expect(deviceSettings('主题改为深色，字号设为17px', state)?.patch).toBeUndefined()
-    expect(deviceFacts('把字号调到17', state)?.设置结果).toContain('15、16')
-    expect(deviceFacts('把字体调到17号', state)?.设置结果).toContain('15、16')
-    expect(deviceFacts('把字体调到18号', { ...state, fontSize: 18 })).toMatchObject({ 正文字号: '18px' })
-    expect(deviceSettings('把字体调到18号，字号改成15px', state)?.patch).toBeUndefined()
-    expect(deviceSettings('字号调到15，字号调到18', state)?.patch).toBeUndefined()
-    expect(deviceFacts('正文字体改成陌生名字', state)?.设置结果).not.toContain('陌生名字')
+  it('reads exact settings without applying a second relative step or accepting invalid fields', async () => {
+    for (const text of ['请问我现在是什么主题？', '我想看看我的创作区设置', '我的正文字号、行距和字体分别是多少？', '字号再大一点']) {
+      expect(apply(text)).toMatchObject({ text, device: state })
+    }
+    useShellStore.getState().setStudioAppearance({ fontSize: 18 })
+    for (const text of ['帮我把字号调大', '把字体调到18号']) {
+      const id = crypto.randomUUID()
+      const sent = await prepareInkSettings(actor(), chat(text), '小墨', id).prepare?.(approval(id, 1, { patch: { fontSize: 18 } }))
+      expect(sent).toMatchObject({ device: { fontSize: 18 } })
+      expect(sent).not.toHaveProperty('device.modified')
+    }
+    for (const text of ['主题改为深色，字号设为17px', '把字号调到17', '把字体调到17号', '把字体调到18号，字号改成15px', '字号调到15，字号调到18', '正文字体改成陌生名字']) {
+      const id = crypto.randomUUID()
+      const plan = prepareInkSettings(actor(), chat(text), '小墨', id)
+      expect(await plan.prepare?.({ text: '请选择 15、16 或 18' })).toBeUndefined()
+      expect(apply(text)).toMatchObject({ device: { theme: 'system', fontSize: 18, bodyFont: 'sans' } })
+    }
+    for (const patch of [{ theme: 'dark', fontSize: 17 }, { fontSize: [15, 18] }, { bodyFont: '陌生名字' }]) {
+      expect(devicePlan.safeParse({ patch }).success).toBe(false)
+    }
   })
 
-  it('never edits for a quote, condition, question about an instruction, attachment or another account', () => {
+  it('never edits for a quote, condition, question about an instruction, attachment or another account', async () => {
     for (const raw of ['不要切到深色模式', '小墨，如果天黑了就把主题改成深色', '比如把字号改成18', '以下是引用：把字调大一点',
       '“打开夜间模式”', '请翻译：改成深色模式', '如何把主题调成深色？', '字号要不要调大？', '我的小说主题是什么？',
       '帮我改个密码，顺便打开减少动态效果', '告诉我：开启沉浸全屏', '我不想关掉动态效果', '今天把写作任务交给你']) {
-      expect(apply(raw)).toEqual(chat(raw))
+      expect(await prepareInkSettings(actor(), chat(raw), '小墨', crypto.randomUUID()).prepare?.({ text: '没有执行' })).toBeUndefined()
     }
     const action = chat('打开夜间模式')
     const guarded: InkAction[] = [
@@ -116,7 +131,7 @@ describe('direct requests to change Studio display preferences', () => {
   })
 
   it('recognises a named companion without letting a nickname swallow a negation', () => {
-    expect(withDeviceSettings(user.id, chat('不要，改成深色模式'), '不要')).not.toHaveProperty('device')
+    expect(withDeviceSettings(user.id, chat('不要，改成深色模式'), '不要')).toMatchObject({ text: '不要，改成深色模式', device: state })
     expect(withDeviceSettings(user.id, chat('大肥鱼，改成深色模式'), '大肥鱼')).toMatchObject({ deviceCheck: true, device: { theme: 'system' } })
     expect(useShellStore.getState().theme).toBe('system')
   })
@@ -124,11 +139,11 @@ describe('direct requests to change Studio display preferences', () => {
   it('requires independent context before changing any display preference or loading a private window', () => {
     for (const text of ['切到深色主题', '把字体换成宋体', '字号调大一档', '把行距改到2', '编辑器宽度设为宽屏',
       '开启减少动态效果', '关闭正文自动追踪', '开启沉浸全屏', '切换到Studio', '改成大胆创作', '当前窗口的创作模式是什么？']) {
-      expect(requiresDeviceCheck(text, state), text).toBe(true)
       expect(apply(text), text).toMatchObject({ deviceCheck: true, device: state })
     }
     for (const text of ['切换工作模式', '字号设成17', '主题是什么？', '不要更换主题', '明早八点提醒我']) {
-      expect(requiresDeviceCheck(text, state), text).toBe(false)
+      expect(apply(text), text).toMatchObject({ device: state, text })
+      expect(apply(text)).not.toHaveProperty('deviceReceipt')
     }
   })
 
@@ -148,7 +163,7 @@ it('uses the original command and final device settings on retry, and refreshes 
   vi.spyOn(context, 'useInk').mockReturnValue({ identity: view, owner: user.id, refresh: vi.fn(), updated: vi.fn() } as unknown as context.InkSessionState)
   vi.spyOn(inkApi, 'view').mockResolvedValue(view)
   vi.spyOn(inkApi, 'status').mockResolvedValue({ text: '', deviceReady: true })
-  const post = vi.spyOn(inkApi, 'execute').mockResolvedValueOnce({ text: '', deviceReady: true })
+  const post = vi.spyOn(inkApi, 'execute').mockImplementationOnce(async cmd => approval(cmd.id, cmd.epoch, { patch: { fontSize: 16 } }))
     .mockRejectedValueOnce(Error('unknown')).mockResolvedValue({ text: '字号已改好', settingsChanged: 'both' })
   vi.mocked(api.requestJson).mockResolvedValue({ user: { ...user, nickname: '青墨' } })
   const client = getSessionQueryScope().client
@@ -194,7 +209,7 @@ it('retries an unanswered context check with the original id and applies an adju
   vi.spyOn(inkApi, 'view').mockResolvedValue(view)
   vi.spyOn(inkApi, 'status').mockResolvedValue({ text: '', absent: true })
   const post = vi.spyOn(inkApi, 'execute').mockRejectedValueOnce(Error('unknown'))
-    .mockResolvedValueOnce({ text: '', deviceReady: true }).mockResolvedValue({ text: '已调整' })
+    .mockImplementationOnce(async cmd => approval(cmd.id, cmd.epoch, { patch: { fontSize: 16 } })).mockResolvedValue({ text: '已调整' })
   useShellStore.getState().setStudioAppearance({ fontSize: 15 })
   const hook = renderHook(() => useInkThread(), { wrapper })
   await waitFor(() => expect(hook.result.current.view).toBeDefined())
@@ -212,11 +227,12 @@ it('retries an unanswered context check with the original id and applies an adju
 })
 
 it('ignores a device approval received after switching account and returning', async () => {
-  const plan = prepareInkSettings({ owner: user.id } as context.InkSessionState, chat('切换到深色主题'))
+  const id = crypto.randomUUID()
+  const plan = prepareInkSettings(actor(), chat('切换到深色主题'), '小墨', id)
   expect(plan.prepare).toBeDefined()
   useShellStore.setState({ sessionUser: { ...user, id: 'another' } })
   useShellStore.setState({ sessionUser: user })
-  expect(await plan.prepare?.({ text: '', deviceReady: true })).toBeUndefined()
+  expect(await plan.prepare?.(approval(id, 1, { patch: { theme: 'dark' } }))).toBeUndefined()
   expect(useShellStore.getState().theme).toBe('system')
 })
 

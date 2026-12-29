@@ -207,6 +207,7 @@ export type ExecuteAgentRunParams = {
   reasoningEffort?: import('../../../shared/contracts/index.js').ModelReasoningEffort
   tokenBudget?: number
   /** 作者在输入框里手动指定本轮要用的技能 id。 */
+  contextRefs?: import('../../../shared/contracts/context-refs.js').ContextRef[]
   pinnedSkillIds?: string[]
   pinnedSubagentId?: string
   modelAssignments?: import('../../../shared/contracts/agent-model-assignments.js').FrozenModelAssignments
@@ -1789,7 +1790,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
     }) : null
     const ceiling = params.toolAuthorityCeiling ?? (activationCeiling ? new Map(activationCeiling) : null)
     const availableTools = (ceiling ? intersectToolAuthority(currentTools, params.mode, ceiling) : currentTools)
-      .filter(tool => tool.name !== 'style_learn' && tool.name !== 'skill_install_writing')
+      .filter(tool => !['style_learn', 'style_create', 'style_apply', 'skill_install_writing'].includes(tool.name))
     const stableTools = availableTools.filter(tool => !PERSONALIZATION_TOOL_NAMES.has(tool.name))
     const predictNextPrompt = Boolean(params.predictNextPrompt && !ownedGoalExecution && (params.agentType ?? 'orchestrator') === 'orchestrator'
       && !taskSpec.scope.writing?.titleAndBodyOnly && allowsNextPrompt(params.prompt) && allowsModelNextPrompt(params.prompt))
@@ -1866,6 +1867,7 @@ async function executeAgentRunImpl(params: ExecuteAgentRunParams): Promise<void>
       toolDefinitionTokens: estimateToolDefinitionTokens(isTextOnlyModel(modelRuntime) ? []
         : creativeDefinitions(availableDefinitions.filter(tool => initialNames.has(tool.function.name)))),
       sessionMaterialReads: async () => allowedSessionMaterialReads(initialTools, params.mode),
+      contextRefs: params.contextRefs,
       pinnedSkillIds: params.pinnedSkillIds ?? [],
     })
     console.info('[agent-context-timing]', { runId, ...assembledContext.timings })

@@ -16,7 +16,7 @@ function supersedes(entry: Entry, incoming?: InkTag) {
 // and tags. Never project a local badge or pending review onto that row.
 function replaced(entry: Entry, turn: InkTurn) {
   return entry.stamp && turn.stamp && turn.stamp !== entry.stamp &&
-    !turn.message && !turn.acknowledgement && !turn.reply.component && !turn.reactions
+    !turn.message && !turn.image && !turn.attachmentNames?.length && !turn.acknowledgement && !turn.reply.component && !turn.reactions
 }
 
 // Writes are ordered per bubble. Only the most recent tap in the conversation

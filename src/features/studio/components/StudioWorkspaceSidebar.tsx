@@ -1,3 +1,4 @@
+import { reconcileTaskNotifications } from '../agent/task-notifications'
 import { InkEntry } from '@/features/ink-assistant/InkEntry'
 import { useInk } from '@/features/ink-assistant/ink-context'
 import { sidebarGesture } from '../sidebar-gesture'
@@ -290,17 +291,18 @@ export default function StudioWorkspaceSidebar(props: Props) {
     [localTasks, sessions, trackedRunningIds],
   )
   const runStatusQuery = useQuery({
-    queryKey: ['agent', 'sessions', 'run-status', sidebarSessionIds],
+    queryKey: ['agent', 'sessions', 'run-status', sessionUser?.id, sidebarSessionIds],
     queryFn: () => fetchSessionsRunStatus(sidebarSessionIds),
     refetchInterval: 10_000,
+    refetchIntervalInBackground: trackedRunningIds.length > 0,
     staleTime: 5_000,
     enabled: sidebarSessionIds.length > 0,
   })
   useEffect(() => {
     const statuses = runStatusQuery.data?.statuses
     if (!statuses) return
-    useAgentStore.getState().syncRemoteRunStatuses(statuses)
-  }, [runStatusQuery.data])
+    reconcileTaskNotifications(sessionUser?.id, statuses)
+  }, [runStatusQuery.data, sessionUser?.id])
   useEffect(() => {
     const close = (event: PointerEvent) => {
       if (event.target instanceof Node && (

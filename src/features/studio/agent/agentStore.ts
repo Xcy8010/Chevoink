@@ -141,6 +141,7 @@ export type ToolNavigationRequest = {
 /** 从章节/计划查看器或记忆卡片选入输入框的结构化引用；正文独立保存，避免删除引用时污染草稿换行。 */
 export type ComposerReference = {
   id: string
+  context?: import('../../../../shared/contracts/context-refs').ContextRefOption
   /** 查看器选文在附件栏显示，不参与可编辑文字的光标定位。 */
   excerpt?: boolean
   /** Persisted legacy drafts only: hydrate as a quote, not a new execution grant. */
@@ -332,7 +333,7 @@ type AgentStoreState = {
   /** 事件 reducer：live 与 replay 共用同一构建逻辑 */
   applyEvent: (event: AgentStreamEvent) => void
   mergeLiveInputs: (sessionId: string, messages: AgentUIMessage[]) => void
-  beginRun: (runId: string, userPrompt: string, sessionId: string | null, attachments?: AgentAttachmentMeta[], runGoalId?: string | null, optimisticMessageId?: string, expectedPreviousRunId?: string | null, requestModel?: AgentUIMessage['requestModel']) => void
+  beginRun: (runId: string, userPrompt: string, sessionId: string | null, attachments?: AgentAttachmentMeta[], runGoalId?: string | null, optimisticMessageId?: string, expectedPreviousRunId?: string | null, requestModel?: AgentUIMessage['requestModel'], contextLabels?: AgentUIMessage['contextLabels']) => void
   /** 续接服务端仍在进行的 run（刷新后恢复）：不追加用户消息，从 seq 0 重放事件重建直播 */
   resumeRun: (runId: string, sessionId: string | null, runGoalId?: string | null, motionBoundary?: number | { historyThrough?: number; journalThrough?: number; explicitResume?: boolean }, questionSourceRunId?: string) => void
   reconcileRunTimings: (messages: AgentUIMessage[], sessionId: string, runId: string) => void
@@ -817,6 +818,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       const existing = messages.findIndex(item => item.id === message.id || Boolean(message.clientRequestId && item.clientRequestId === message.clientRequestId))
       if (existing >= 0) {
         if (messages[existing].id === message.id && messages[existing].createdAt === message.createdAt) {
+          if (JSON.stringify(message.contextLabels) !== JSON.stringify(messages[existing].contextLabels)) {
+            messages[existing] = { ...messages[existing], contextLabels: message.contextLabels }
+            changed = true
+          }
           if (message.inkSender && messages[existing].inkSender !== message.inkSender) {
             messages[existing] = { ...messages[existing], inkSender: message.inkSender }
             changed = true
@@ -831,12 +836,13 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     }
     return changed ? { messages } : state
   }),
-  beginRun: (runId, userPrompt, sessionId, attachments, runGoalId = null, optimisticMessageId, expectedPreviousRunId, requestModel) =>
+  beginRun: (runId, userPrompt, sessionId, attachments, runGoalId = null, optimisticMessageId, expectedPreviousRunId, requestModel, contextLabels) =>
     set((state) => {
       const existingUser = state.messages.some(message => message.role === 'user' && message.runId === runId)
       const userMessage: AgentUIMessage = {
           id: optimisticMessageId ?? `local-${Date.now()}`,
           requestModel,
+          ...(contextLabels?.length ? {contextLabels} : {}),
           runId,
           role: 'user' as const,
           goalId: runGoalId,

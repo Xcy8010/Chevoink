@@ -1,17 +1,20 @@
 :host{all:initial;display:block;pointer-events:none!important;position:fixed!important;inset:0!important;z-index:85!important;isolation:isolate!important;font:15px/1.54 "Segoe UI","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif!important;text-rendering:optimizeLegibility}
 :host([hidden]),[hidden]{display:none!important}
 :host([data-docked]){position:absolute!important;inset:0!important;z-index:1!important}
-:host([data-docked]) .sheet.wide{border:0;border-radius:0;--col:756px}
+:host([data-docked]) .sheet.wide{border:0;border-radius:0;--col:756px;padding-bottom:var(--ink-wide-overlap,0px)}
+:host([data-docked]) .sheet.wide>.drawer{bottom:var(--ink-wide-overlap,0px)}
 :host([data-docked]) .wide .tools{top:7px;right:12px;gap:1px}
 :host([data-docked]) .wide .thread{--ink-head-top:45px;--ink-portrait:70px}
 :host([data-docked]) .wide .title{margin-top:-6px}
-:host([data-docked]) .wide .bubble{font-size:14px;line-height:20px;padding:8px 16px;max-width:88%;border-radius:20px;letter-spacing:normal}
+:host([data-docked]) .wide .bubble{font-size:13.5px;line-height:20px;padding:8px 16px;max-width:88%;border-radius:20px;letter-spacing:normal}
+:host([data-docked]) .wide:not([data-ink-phone]) .bubble{font-size:14px}
+:host([data-docked]) .wide:not([data-ink-phone]) .bubble:is([data-msg],.user){font-weight:500}
+/* Keep timestamps and bubbles on the same opaque canvas for Windows LCD
+   text rendering. The parent history still fades the entire scroll area. */
+:host([data-docked]) .wide:not([data-ink-phone]) .thread>.history>.paper{background-color:var(--bg)}
 :host([data-docked]) .wide .bubble.same{margin-top:4px}
 :host([data-docked]) .wide footer{padding-bottom:14px}
-:host([data-docked]) .composer{border-radius:24px;padding:4px 6px}
-:host([data-docked]) .composeLine{gap:4px}
 :host([data-docked]) .composer textarea{font-size:14px;line-height:22px}
-:host([data-docked]) .wide #send{width:29px;height:29px;flex:0 0 29px}
 :host([data-docked]) .wide .tools .ib svg{height:17px;width:17px}
 @media(max-height:590px){
  :host([data-docked]) .wide .thread{--ink-head-top:8px;--ink-portrait:52px}
@@ -66,7 +69,7 @@ header{position:relative;height:76px;flex:none;display:flex;align-items:center;j
    Progress changes must not shift the text a reader is looking at. */
 .wide:not(.split) .history{
  --ink-head-edge:calc(var(--ink-head-top) + var(--ink-portrait) + 47px);
- mask-image:linear-gradient(transparent var(--ink-head-edge),#000 calc(var(--ink-head-edge) + 16px),#000 calc(100% - 8px),transparent)
+ scroll-padding-top:calc(var(--ink-head-edge) + 16px)
 }
 .wide:not(.split) .paper{padding-top:calc(var(--ink-head-edge) + 16px)}
 .split .identity{visibility:hidden}
@@ -75,12 +78,32 @@ header{position:relative;height:76px;flex:none;display:flex;align-items:center;j
 .pop button:hover{background:var(--button)}
 .pop svg{height:16px;width:16px}
 .wide .pop{top:52px;right:20px}
-.history{min-height:0;flex:1 1 0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:transparent transparent;mask-image:linear-gradient(transparent,#000 16px,#000 calc(100% - 8px),transparent);scrollbar-gutter:stable both-edges}
+.history{min-height:0;flex:1 1 0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:transparent transparent;scrollbar-gutter:stable both-edges}
 .history:hover,.tabpage:hover{scrollbar-color:var(--stroke) transparent}
 .paper{display:flex;min-height:100%;flex-direction:column;align-items:flex-start;max-width:var(--col);margin:auto;padding:17px 10px 13px;user-select:text}
 .paper:before{content:'';flex:1;min-height:0}
 .wide .paper{padding-bottom:14px}
-.wide.split .history{mask-image:linear-gradient(transparent 0,#000 72px,#000 calc(100% - 9px),transparent)}
+/* A single alpha mask lets messages travel under the portrait. Keep the
+   bottom edge independent on short viewports and with the keyboard open. */
+.thread > .history {
+ --ink-mid:calc(var(--ink-head-top, 0px) + var(--ink-portrait, 72px) / 2);
+ --ink-fade:min(140px, 44%);
+ mask-image:linear-gradient(#00000014,#00000035 min(var(--ink-mid),30%),
+   #0000005c calc(min(var(--ink-mid),30%) + var(--ink-fade) * .19),
+   #0000008f calc(min(var(--ink-mid),30%) + var(--ink-fade) * .46),
+   #000000c9 calc(min(var(--ink-mid),30%) + var(--ink-fade) * .73),
+   #000 calc(min(var(--ink-mid),30%) + var(--ink-fade)),#000 calc(100% - 8px),transparent)
+}
+.wide.split .history{--ink-mid:30px;--ink-fade:min(82px,44%);scroll-padding-top:80px}
+.sheet:not(.wide) header .identity,.sheet:not([data-ink-phone]) header .tools {
+ background:color-mix(in srgb,var(--bg) 94%,transparent);border-radius:18px
+}
+.sheet:not(.wide,.event-focused) .thread{--ink-small-head:76px}
+.sheet:not(.wide,.event-focused) header{height:var(--ink-small-head);border-bottom:0}
+.sheet:not(.wide,.event-focused) .thread>.history{
+ --ink-mid:calc(var(--ink-small-head) / 2);--ink-fade:min(88px,44%);
+ margin-top:calc(-1 * var(--ink-small-head));padding-top:var(--ink-small-head);scroll-padding-top:var(--ink-small-head)
+}
 .wide.split .paper{padding-top:80px}
 /* Leave the oldest timestamp and its loading ring in a fixed strip. The
    ring never participates in layout or moves the previous reading anchor. */
@@ -99,11 +122,11 @@ header{position:relative;height:76px;flex:none;display:flex;align-items:center;j
 .time{font-size:12px;font-weight:450;color:var(--sub);margin:18px auto 12px;line-height:1.6}
 .time:first-child{margin-top:2px}
 .delivery{align-self:flex-end;color:var(--sub);font-size:12px;line-height:1.5;margin:4px 10px 0 0}
-.bubble{display:block;flex:none;position:relative;max-width:87%;padding:9px 14px;line-height:1.56;font-size:14px;overflow-wrap:anywhere;word-break:normal;text-align:left;white-space:pre-wrap;background:var(--reply);border-radius:20px;margin-top:16px;letter-spacing:.005em}
+.bubble{display:block;flex:none;position:relative;max-width:87%;padding:9px 14px;line-height:1.56;font-size:13.5px;overflow-wrap:anywhere;word-break:normal;text-align:left;white-space:pre-wrap;background:var(--reply);border-radius:20px;margin-top:16px;letter-spacing:.005em}
 .bubble.user{align-self:flex-end;background:var(--accent);color:var(--user)}
 .bubble.same{margin-top:5px}
 .time+.bubble{margin-top:0}
-.wide .bubble{font-size:15.5px;line-height:1.55;padding:8px 16px;max-width:86.5%;border-radius:21px}
+.wide .bubble{font-size:15px;line-height:1.55;padding:8px 16px;max-width:86.5%;border-radius:21px}
 .jump{text-decoration:underline;text-underline-offset:3px;max-width:100%;width:fit-content}
 .jump,.file{display:block;font-size:13px;color:#93bcdf;margin-top:5px;text-align:left}
 .ink-md .jump{display:inline;margin:0;font:inherit;user-select:text;overflow-wrap:anywhere;text-decoration-line:underline;text-underline-offset:3px}
@@ -124,14 +147,6 @@ header{position:relative;height:76px;flex:none;display:flex;align-items:center;j
 @media(hover:hover){.message-options button:hover{background:var(--button)}}
 @media(pointer:coarse){.message-options button{min-height:42px;padding:9px 14px;font-size:14px}}
 .paper,.rx-stack{overflow-y:clip}
-@media(prefers-reduced-motion:no-preference){
-  .bubble.user.ink-sending{isolation:isolate}
-  .bubble.user.ink-sending::before{
-    content:'';position:absolute;inset:0 0 0 auto;z-index:-1;width:100%;border-radius:inherit;
-    background:var(--accent);pointer-events:none;animation:ink-compose .155s cubic-bezier(.36,0,.14,1) both
-  }
-  @keyframes ink-compose{from{width:max(100%,var(--ink-start-width))}to{width:100%}}
-}
 .picture{display:flex;overflow:hidden;border-radius:14px;margin:0}
 .content+.picture,.picture+.content,.picture+.picture{margin-top:8px}
 .picture img{display:block;object-fit:contain;width:100%;max-height:270px}
@@ -145,21 +160,61 @@ header{position:relative;height:76px;flex:none;display:flex;align-items:center;j
 @keyframes arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
 footer{position:relative;flex:none;width:100%;max-width:var(--col);margin:0 auto;padding:6px 14px max(14px,env(safe-area-inset-bottom))}
 .wide footer{padding:6px 10px max(16px,env(safe-area-inset-bottom))}
-.composer{display:flex;flex-direction:column;padding:7px 8px 7px 9px;border-radius:26px;background:var(--compose);border:1px solid var(--stroke)}
-.composer:focus-within{border-color:color-mix(in srgb,var(--text) 14%,transparent)}
-.composeLine{display:flex;gap:8px;align-items:flex-end}
-textarea{background:transparent;resize:none;border:0;box-shadow:none;padding:5px 0;min-height:33px;line-height:23px;font-size:15px;flex:1;scrollbar-width:thin}
+.composer{display:flex;flex-direction:column;justify-content:flex-end;padding:5px 7px 5px 5px;border-radius:22px;
+ background:var(--compose);border:1px solid color-mix(in srgb,var(--compose) 95%,var(--text))}
+.composer:focus-within{border-color:color-mix(in srgb,var(--compose) 90%,var(--text))}
+.composeLine{display:flex;gap:4px;align-items:flex-end;flex:none}
+textarea{background:transparent;resize:none;border:0;box-shadow:none;padding:5px 0;min-height:32px;line-height:22px;font-size:14px;flex:1;scrollbar-width:thin}
 textarea::placeholder{color:var(--input)}
-#attach{width:34px;height:34px;flex:0 0 34px;aspect-ratio:1;border-radius:50%}
-#attach svg{width:21px;height:21px;stroke-width:1.85}
-#send{width:33px;height:33px;border-radius:100%;background:var(--accent);color:white}
-#send:disabled{opacity:.52}
-#send svg{stroke-width:2.1}
-.sheet .composer.withAttachments{padding:11px 7px 7px;border-radius:22px;gap:12px;background:color-mix(in srgb,var(--compose) 90%,var(--text))}
-.sheet .withAttachments .composeLine{display:grid;grid-template-columns:auto 1fr auto;gap:16px 0}
+.composer .ib{width:32px;height:32px}
+#attach svg{width:20px;height:20px;stroke-width:1.85}
+#ink-mic svg{width:16px;height:16px;stroke-width:1.85}
+#send{position:relative;flex:none;width:28px;height:28px;margin:2px 0 2px 2px;border-radius:50%;background:#708fb4;color:#fff;
+ transition:background 133ms,color 133ms,transform 167ms}
+#send:disabled{background:color-mix(in srgb,var(--compose) 50%,#6e8eb5);color:color-mix(in srgb,var(--text) 57%,var(--compose));transition-duration:33ms,33ms,167ms}
+#send svg{width:18px;height:18px;stroke-width:1.75}
+@media(hover:hover){#send:enabled:hover{background:#6386b1}}
+@media(prefers-reduced-motion:no-preference){#send:enabled:active{transform:scale(.94);opacity:1;transition-duration:66ms}}
+@media(prefers-reduced-motion:reduce){#send{transition:none}}
+@media(pointer:coarse){
+ .composer .ib{position:relative}
+ .composer .ib:before,#send:before{content:'';position:absolute;inset:-5px -2px}
+ #send:before{inset:-7px -6px -7px -4px}
+ .sheet .composer textarea{font-size:16px}
+}
+.sheet .composer.withAttachments{padding:11px 7px 7px;border-radius:22px;gap:12px}
+.sheet .withAttachments .composeLine{display:grid;grid-template-columns:auto 1fr auto auto;gap:16px 4px}
+.ink-originals{display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding-inline:4px}
+.ink-originals input{width:16px;height:16px;accent-color:var(--accent)}
 .withAttachments textarea{grid-area:1/1/2/-1;justify-self:stretch;margin-inline:4px;max-height:clamp(44px,20dvh,156px)}
 .withAttachments #attach{grid-area:2/1}
-.withAttachments #send{grid-area:2/3;align-self:center}
+.withAttachments #ink-mic{grid-area:2/3}
+.withAttachments #send{grid-area:2/4;align-self:center}
+.sheet .composer .composeLine[data-multiline]{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:end;gap:6px 4px}
+.sheet .composer .composeLine[data-multiline] textarea{grid-area:1/1/2/-1;min-width:0;width:100%;margin:0;max-height:none;padding:2px 39px 2px 7px;overflow:auto;scrollbar-width:none;overscroll-behavior:contain}
+.composeLine[data-multiline] #attach{grid-area:2/1}
+.composeLine[data-multiline] #ink-mic{grid-area:2/3}
+.composeLine[data-multiline] #send{grid-area:2/4}
+.composeLine .ink-expand{position:absolute;top:0;right:0;width:32px;height:32px;border-radius:50%;color:var(--sub)}
+.composeLine .ink-expand svg{width:15px;height:15px}
+.composeLine .ink-expand:is(:hover,:focus-visible){color:var(--text);background:var(--button)}
+@media(max-width:767px){.wide .composeLine .ink-expand{width:40px;height:40px}.wide .composeLine .ink-expand svg{width:18px;height:18px}}
+.composeLine:has(.ink-voice)>:is(#attach,#send,textarea){display:none}
+.ink-voice{display:flex;align-items:center;gap:6px;width:100%;min-height:32px;grid-column:1/-1;font-size:13px}
+.ink-duration:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.ink-duration{font-variant-numeric:tabular-nums;font-size:11px;color:var(--sub)}
+.composer .ink-voice .ib.ink-voice-stop{border:1px solid currentColor;border-radius:50%;width:26px;height:26px}
+.ink-voice .ink-voice-stop i{width:10px;height:10px;background:currentColor;border-radius:2px}
+.composer .ink-voice .ib.ink-voice-send{background:#708fb4;color:white;border-radius:50%;width:28px;height:28px}
+.ink-voice .ink-voice-send svg{width:18px;height:18px}
+@keyframes ink-listening{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:no-preference){.ink-voice-spinner{animation:ink-listening 1s linear infinite}}
+@media(max-width:767px){
+ .wide .ink-voice{min-height:44px;gap:10px}
+ .wide .composer .ink-voice .ib.ink-voice-send{width:36px;height:36px;background:var(--ink-outgoing,#00a2ef);margin-right:6px}
+ .wide .ink-voice .ink-voice-send svg{width:22px;height:22px}
+}
+.ink-voice [role=status]{text-align:center;flex:1;overflow-wrap:anywhere}
 .attachmentStrip{display:flex;align-items:flex-start;gap:12px;margin-inline:4px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
 .attachmentCard{
  position:relative;display:grid;grid-template:1fr auto/minmax(0,1fr);place-items:center;min-width:0;
@@ -223,6 +278,7 @@ button.activity:hover,.fileLine:hover{background:var(--button)}
 @media(max-width:620px){
 .sheet:not(.native):not(.wide){width:calc(100% - 16px);height:min(87dvh,688px);top:auto;bottom:8px;left:8px;border-radius:24px}
 .sheet.native{width:100%;height:100%;border-radius:24px}
+.sheet:not(.wide,.event-focused) .thread{--ink-small-head:66px}
 header{padding:8px 10px;height:66px}
 .landing{width:48px;height:48px}
 .identity{gap:1px;max-width:calc(100% - 139px)}
@@ -232,10 +288,11 @@ header{padding:8px 10px;height:66px}
 .wide .thread{--ink-head-top:max(12px,env(safe-area-inset-top));--ink-portrait:58px}
 .wide .title strong{font-size:15px}
 .paper{padding-inline:12px}
-.bubble,.wide .bubble{font-size:14.5px;line-height:1.55;max-width:90%;padding:8px 13px}
+.bubble,.wide .bubble{font-size:14px;line-height:1.55;max-width:90%;padding:8px 13px}
 footer,.wide footer{padding:5px 10px max(12px,env(safe-area-inset-bottom))}
 }
 @media(max-height:530px){
+ .sheet:not(.wide,.event-focused) .thread{--ink-small-head:53px}
  header{height:53px}.person{padding-top:15px}.profilepic,.landing{width:42px;height:42px}.tabs{margin:7px}
  .wide .thread{--ink-head-top:max(8px,env(safe-area-inset-top));--ink-portrait:41px}
 }
@@ -286,14 +343,12 @@ footer,.wide footer{padding:5px 10px max(12px,env(safe-area-inset-bottom))}
  --sub:var(--text-secondary);--button:var(--studio-selection);
  --stroke:var(--border-subtle);--line:var(--border-subtle);
  --reply:var(--studio-inset-bg);--accent:#6c8db5;
- --user:#fff;--compose:var(--studio-composer-bg);
+ --user:#fff;--compose:color-mix(in srgb,var(--studio-composer-bg) 90%,var(--text));
  --input:var(--text-tertiary);--float:var(--studio-card-bg);
  border-color:var(--border-subtle);font-family:var(--studio-body-font,"Segoe UI",sans-serif)
 }
 :host([data-ink-ui=studio]) .blanket{background:var(--studio-canvas,var(--surface-default))}
 :host([data-ink-ui=studio]) .drawer{background:var(--studio-sidebar-bg)}
-:host([data-ink-ui=studio]) #send{background:var(--surface-contrast);color:var(--text-contrast)}
-:host([data-ink-ui=studio]) .composer:focus-within{border-color:var(--border-strong)}
 :host([data-ink-ui=studio]) .sheet.light{--reply:color-mix(in srgb,var(--studio-sidebar-bg) 78%,var(--surface-default))}
 .sheet.light:not(.native):not(.wide){box-shadow:0 3px 12px #16233b0a}
 :host([data-ink-ui=studio]) .sheet.light .bubble.ink:not(:has(.picture:only-child)){box-shadow:inset 0 0 0 1px #15191d08}
@@ -309,3 +364,11 @@ footer,.wide footer{padding:5px 10px max(12px,env(safe-area-inset-bottom))}
 .segmented button:hover{color:var(--text)}
 .segmented small{color:var(--sub);font-size:13px}
 @media(pointer:coarse){.segmented button{min-height:32px}.pop button{min-height:42px}}
+
+.ink-receipt{align-self:flex-end;flex:none;margin:4px 14px 0 0;line-height:16px;font-size:11px;color:var(--sub);user-select:none;pointer-events:none}
+[data-ink-phone] .ink-receipt{font-size:12px;margin:5px 18px 0 0;color:color-mix(in srgb,var(--ink-primary,var(--text)) 74%,var(--ink-paper,var(--bg)))}
+@media(prefers-reduced-motion:no-preference){
+ .ink-receipt{animation:ink-receipt-in .16s ease-out both}
+ [data-ink-phone] .ink-receipt{animation-duration:.1s}
+ @keyframes ink-receipt-in{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
+}

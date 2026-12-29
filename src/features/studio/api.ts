@@ -624,6 +624,11 @@ export async function updateChapterDraft(
   return data.chapter
 }
 
+/** Fence only a previous ambiguous save at this exact chapter revision. */
+export function fenceChapterRevision(novelId: string, chapterId: string, expectedRevision: number) {
+  return updateChapterDraft(novelId, chapterId, { expectedRevision, fenceUnconfirmed: true })
+}
+
 export async function deleteChapterDraft(
   novelId: string,
   chapterId: string,

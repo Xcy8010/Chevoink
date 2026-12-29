@@ -17,6 +17,8 @@ export type AgentHistoryHead = {
 export type AgentQueueSnapshot = {
   items: AgentQueuedRequestView[]
   liveInputMessageId?: string
+  /** A rejected earlier supplement can change while the newest id stays fixed. */
+  liveInputRevision?: number
   /** The latest recorded live input is a bare continuation, without any selection or attachment. */
   liveInputContinuationId?: string
   latestRunId: string | null
@@ -36,7 +38,7 @@ export function liveInputRequest(input: StartAgentLoopRunRequest): StartAgentLoo
 
 // A bare acknowledgment adds no new work. Do not infer this from any
 // sentence that also supplies instructions, a selection or an attachment.
-export function isPlainRunContinuation(input: Pick<StartAgentLoopRunRequest, 'prompt' | 'attachments' | 'selection'>) {
-  return !input.selection && !input.attachments?.length
+export function isPlainRunContinuation(input: Pick<StartAgentLoopRunRequest, 'prompt' | 'attachments' | 'selection' | 'contextRefs'>) {
+  return !input.contextRefs?.length && !input.selection && !input.attachments?.length
     && /^(?:请继续|继续|please continue|continue)[。！!.]?$/iu.test(input.prompt.trim())
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { fixture, address, target, command } from './ink-assistant.fixture.js'
-import { writingRequest } from '../../api/lib/ink-assistant/writing-orders.js'
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { queuePayload, type StudioBridge } from '../../api/lib/ink-assistant/workspace.js'
 import { matchesAuthor } from '../../api/lib/ink-assistant/author-queue.js'
 
@@ -23,13 +23,18 @@ describe('author-directed studio actions', () => {
     const f = fixture()
     await f.adopt()
     const first = command({ kind: 'chat', text })
+    queueTools(f, [[discover('studio_delegate')], [nativeCall('studio_delegate', { book: target.novelTitle, mode })]], '请确认。')
     await f.service.execute('a', first)
+    expect(f.studio.send).not.toHaveBeenCalled()
+    const choice = command({ kind: 'actionConfirm', offerId: first.id })
+    await f.service.execute('a', choice)
+    await f.boot().execute('a', choice)
     await f.boot().execute('a', first)
     expect(f.studio.send).toHaveBeenCalledOnce()
     const delivery = f.studio.send.mock.calls[0][1]
     expect(delivery.target).toEqual(target)
     expect(delivery.prompt).toBe(text)
-    expect(matchesAuthor({ ...f.store.read().entries.get(first.id)!, phase: 'pending' }, delivery)).toBe(true)
+    expect(matchesAuthor({ ...f.store.read().entries.get(choice.id)!, phase: 'pending' }, delivery)).toBe(true)
     expect(queuePayload(delivery)).toMatchObject({ mode, agentQuestionProtocol: 2, prompt: text })
     if (mode === 'build') expect(queuePayload(delivery).agentWritingProtocol).toBe(1)
     else expect(queuePayload(delivery).agentWritingProtocol).toBeUndefined()
@@ -41,8 +46,13 @@ describe('author-directed studio actions', () => {
     '查我有哪些作品', '设个提醒，明天写第一章', '帮我写一段对话，参考第一章', '把“同意授权”改成“稍后”',
     '改一下《雾港来信》第一章的结尾，例如让邮差回来，这只是举例', '改一下正文，如果是你的话会怎么改',
     '改一下第二章的对话，别保存', '改一下正文字号', '更正一下正文行距', '先不写，列出大纲建议', '帮我起一个章节标题', '查一下这本书第一章的内容', '告诉我怎么写人物设定', '暂时不要写正文',
-    '不需要写，先提建议', '帮我分析一下我第一个角色', '给《雾港来信》生成封面', '只用小墨聊天，不要交给任务会话'])('does not infer write access from %s', text => {
-    expect(writingRequest(text)).toBeUndefined()
+    '不需要写，先提建议', '帮我分析一下我第一个角色', '给《雾港来信》生成封面', '只用小墨聊天，不要交给任务会话'])('does not infer write access from %s', async text => {
+    const f = fixture()
+    await f.adopt()
+    await f.say(text)
+    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.studio.send).not.toHaveBeenCalled()
+    expect(f.studio.newTarget).not.toHaveBeenCalled()
   })
 
   it('admits a first task window for an existing empty book, never in another selected book', async () => {
@@ -50,7 +60,10 @@ describe('author-directed studio actions', () => {
     await f.adopt()
     f.studio.lookup.mockResolvedValue([])
     const text = '为《雾港来信》新建第二卷'
-    await f.say(text)
+    queueTools(f, [[discover('studio_delegate')], [nativeCall('studio_delegate', { book: target.novelTitle, fresh: true })]], '请确认。')
+    const request = command({ kind: 'chat', text })
+    await f.service.execute('a', request)
+    await f.act({ kind: 'actionConfirm', offerId: request.id })
     expect(f.studio.send.mock.calls[0]?.[1]).toMatchObject({ newSession: true, prompt: text, target: { novelId: 'book' } })
   })
   it('keeps review mode and the author’s prompt through target selection', async () => {
@@ -61,9 +74,13 @@ describe('author-directed studio actions', () => {
     const read = await f.studio.readable('a', { sessions: new Set(), books: new Set(), chapters: new Set() })
     read.sessions.set('other', address.novelId)
     f.studio.readable.mockResolvedValue(read)
+    queueTools(f, [[discover('studio_delegate')], [nativeCall('studio_delegate', { book: target.novelTitle, mode: 'review' })]], '请选择。')
     await f.say(text)
     expect(f.studio.send).not.toHaveBeenCalled()
-    await f.say('第一个')
+    queueTools(f, [[discover('studio_target_choose')], [nativeCall('studio_target_choose', { index: 1 })]], '请确认。')
+    const pick = command({ kind: 'chat', text: '第一个' })
+    await f.service.execute('a', pick)
+    await f.act({ kind: 'actionConfirm', offerId: pick.id })
     expect(f.studio.send.mock.calls[0]?.[1]).toMatchObject({ execution: 'review', prompt: text })
   })
   it.each([true, false])('does not substitute a new pause point if the task changed (%s)', async changed => {
@@ -72,12 +89,15 @@ describe('author-directed studio actions', () => {
     const resumeCandidate = vi.fn<NonNullable<StudioBridge['resumeCandidate']>>(async () => point)
     Object.assign(f.studio, { resumeCandidate })
     await f.adopt()
-    const info = await f.act({ kind: 'chat', text: '帮我接手当前暂停的任务', ...address })
-    expect(info.component).toMatchObject({ kind: 'session', ...address })
+    f.studio.taskState.mockResolvedValue(null)
+    queueTools(f, [[discover('studio_task_manage')], [nativeCall('studio_task_manage', { action: 'resume', current: true })]], '请确认。')
+    const request = command({ kind: 'chat', text: '帮我接手当前暂停的任务', ...address })
+    const info = await f.service.execute('a', request)
+    expect(info.component).toMatchObject({ kind: 'action' })
     expect(f.studio.send).not.toHaveBeenCalled()
     if (changed) resumeCandidate.mockResolvedValue({ ...point, pauseEventId: randomUUID() })
-    await f.say('继续原任务')
+    await f.act({ kind: 'actionConfirm', offerId: request.id })
     expect(f.studio.send).toHaveBeenCalledTimes(changed ? 0 : 1)
-    if (!changed) expect(f.studio.send.mock.calls[0][1]).toMatchObject({ resume: point, target, prompt: '继续原任务' })
+    if (!changed) expect(f.studio.send.mock.calls[0][1]).toMatchObject({ resume: point, target, prompt: '帮我接手当前暂停的任务' })
   })
 })

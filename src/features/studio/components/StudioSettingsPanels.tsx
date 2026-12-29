@@ -1,9 +1,10 @@
+import { isHandheldUI, subscribePhone } from '@/lib/handheld'
 import StudioShortcutSettings from './StudioShortcutSettings'
 import { SiteAnchor } from '@/components/EmbeddedRouteLink'
 import { newTabTarget } from '@/lib/web-client'
 import { openSitePage } from '@/lib/site-tab'
 import { CREATIVE_FREEDOM_DESCRIPTIONS, CREATIVE_FREEDOM_LABELS } from '../../../../shared/contracts/agent-window-configuration.js'
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
@@ -49,6 +50,11 @@ import StudioProfileAnalytics from './StudioProfileAnalytics'
 import { membershipQuota } from '@/features/account/membership-usage'
 import { useStudioCredits } from '../hooks/useStudioCredits'
 import type { StudioSettingsProps as Props } from './StudioSettingsDialog'
+
+function PhoneDictationSettings() {
+  const handheld = useSyncExternalStore(subscribePhone, isHandheldUI, () => false)
+  return handheld ? <StudioShortcutSettings voiceOnly/> : null
+}
 
 const FREEDOM_OPTIONS = [
   { value: 'stable', label: CREATIVE_FREEDOM_LABELS.stable },
@@ -441,7 +447,7 @@ export default function StudioSettingsPanels(props: Props) {
     {props.section === 'models' ? <div className="studio-settings-card py-5"><CustomModelSettingsContent active /></div> : null}
     {props.section === 'model-assignments' ? <ModelAssignmentsSettings novelId={props.novelId} novelTitle={currentNovel?.displayTitle?.trim() || currentNovel?.title?.trim() || '未命名作品'} /> : null}
     {props.section === 'shortcuts' && <StudioShortcutSettings />}
-    {props.section === 'language-packs' ? <div className="studio-settings-card py-5"><VoicePackSettings /></div> : null}
+    {props.section === 'language-packs' ? <div className="studio-settings-card py-5"><VoicePackSettings /><PhoneDictationSettings /></div> : null}
     {props.section === 'writing' ? <WritingPanel {...props} /> : null}
     {props.section === 'operations' ? <AgentOperationsCenter embedded open onClose={props.onClose} novelId={props.novelId} sessionId={props.sessionId} chapterId={props.chapterId} runIds={props.runIds ?? []} onSelectSession={props.onSelectSession} onTaskForked={props.onTaskForked} onTaskArchived={props.onTaskArchived} /> : null}
     {props.section === 'archives' ? <ArchivesPanel novels={props.novels} /> : null}

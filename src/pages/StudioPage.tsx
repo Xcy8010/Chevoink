@@ -1,3 +1,10 @@
+import '@/features/studio/mobile/tools.css'
+import '@/features/studio/mobile/motion.css'
+import '@/features/studio/mobile/navigation.css'
+import '@/features/studio/mobile/more-tools.css'
+import '@/features/studio/mobile/touch-chat.css'
+import '@/features/studio/mobile/extra-touch.css'
+import '@/features/studio/mobile/memory-follow.css'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -25,7 +32,8 @@ const STUDIO_LAST_NOVEL_STORAGE_KEY = 'studio-last-novel-id'
 
 export default function StudioPage() {
   const { novelId } = useParams()
-  const { search } = useLocation()
+  const { search,state } = useLocation()
+  const studioStart=!search && state?.studioStart===true
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const bootstrapRequestedRef = useRef(false)
@@ -104,7 +112,7 @@ export default function StudioPage() {
   const params = new URLSearchParams(search)
   const settings = !novelId && !params.has('session') ? studioDestination(params.get('settings')) : undefined
   const settingsOnly = Boolean(settings)
-  const shouldRestoreSession = !novelId && !params.has('session') && !settingsOnly && entry.preferRecentSession
+  const shouldRestoreSession = !studioStart && !novelId && !params.has('session') && !settingsOnly && entry.preferRecentSession
   const recentSessionsQuery = useQuery({
     queryKey: ['agent', 'sessions', 'workspace-navigation'],
     queryFn: () => fetchAgentSessions(),
@@ -129,9 +137,9 @@ export default function StudioPage() {
       return
     }
 
-    navigate(`/studio/novel/${studioEntryNovelId}${studioEntrySearch}`, { replace: true })
+    navigate(`/studio/novel/${studioEntryNovelId}${studioEntrySearch}`, { replace: true, state:studioStart?{studioStart:true}:undefined })
   }, [me, meQuery.isSuccess, navigate, novelId, recentSessionsQuery.isFetching, recentSessionsQuery.isPending,
-    shouldRestoreSession, studioEntryNovelId, studioEntrySearch])
+    studioStart, shouldRestoreSession, studioEntryNovelId, studioEntrySearch])
 
   // 零作品用户直接进入完整 Agent 工作台。占位作品不会出现在公开作品列表中，
   // 首次真正发送后由 Agent 按提示补齐书名、简介与标签；示例点击本身不会创建额外作品。

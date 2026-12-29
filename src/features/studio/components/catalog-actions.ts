@@ -12,6 +12,7 @@ type CatalogActions = {
   chapterDirty: boolean
   chapterDraft: ChapterDraftState | null
   selectedChapterId: string | null
+  canDeleteChapter: (chapter: StudioPayload['chapters'][number]) => boolean
   savedPlanFiles: WorkspacePlanFile[]
   setVolumes: Dispatch<SetStateAction<StudioPayload['volumes']>>
   setChapters: Dispatch<SetStateAction<StudioPayload['chapters']>>
@@ -27,7 +28,7 @@ type CatalogActions = {
 
 /** Catalog mutations preserve revision checks; editor save and dialogs remain owned by their callers. */
 export function createCatalogActions({
-  activeNovelId, volumes, chapters, chapterDirty, chapterDraft, selectedChapterId, savedPlanFiles,
+  activeNovelId, volumes, chapters, chapterDirty, chapterDraft, selectedChapterId, savedPlanFiles, canDeleteChapter,
   setVolumes, setChapters, setSelectedChapterId, setServerPlanFiles, setChapterSaveState,
   setChapterSaveMessage, syncStudioPayload, refreshWorkspaceAfterAgentWrite, handleChapterDraftChange, toast,
 }: CatalogActions) {
@@ -104,7 +105,10 @@ export function createCatalogActions({
       remainingChapters[remainingChapters.length - 1] ??
       null
 
-    await deleteChapterDraft(activeNovelId, chapterId, chapters[currentIndex].revision)
+    const target = chapters[currentIndex]
+    if (target.status === 'published' || !canDeleteChapter(target)) return
+    await deleteChapterDraft(activeNovelId, chapterId, target.revision)
+    if (!canDeleteChapter(target)) return
     setChapters((current) => removeChapterAndCompact(current, chapterId))
     if (selectedChapterId === chapterId || chapterDraft?.id === chapterId) {
       setSelectedChapterId(fallbackChapter?.id ?? null)

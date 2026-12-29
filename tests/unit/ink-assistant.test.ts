@@ -1,3 +1,5 @@
+import { memoryReview, eraseItem, workNote } from './ink-assistant-memory.fixture.js'
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import type { InkAction } from '../../shared/contracts/ink-assistant.js'
@@ -41,16 +43,19 @@ describe('one private assistant per owner', () => {
     const f = fixture()
     await f.adopt()
     await f.act({ kind: 'profile', look: 'fish', name: '阿蓝', version: 1 })
+    f.identity({ user_address: '阿夏' })
+    queueTools(f, [[nativeCall('user_address_preference_update', { name: '阿夏' })]])
     await f.say('小墨，记住：称呼：阿夏')
     expect((await f.boot().view('a')).profile).toEqual({ name: '阿蓝', look: 'fish' })
     expect(f.store.read().account.notes[0].value).toEqual('阿夏')
-    f.post.mockResolvedValueOnce(receipt('那就叫夏夏，听起来蛮亲切的。'))
+    f.identity({ user_address: '夏夏' })
+    queueTools(f, [[nativeCall('user_address_preference_update', { name: '夏夏' })]], '那就叫夏夏，听起来蛮亲切的。')
     expect((await f.say('阿蓝，记住：称呼：夏夏')).text).toBe('那就叫夏夏，听起来蛮亲切的。')
     expect(f.store.read().account.notes).toHaveLength(1)
     await f.say('小墨，我怎么称呼你，你又怎么叫我？')
     const context = f.model.prepare.mock.calls.at(-1)![0].messages
     expect(context[0].content).not.toMatch(/阿蓝|夏夏/u)
-    expect(context[1].content).toContain('"助理昵称":"阿蓝","作者称呼":"夏夏"')
+    expect(JSON.parse(context[1].content.slice('参考资料\n'.length))).toMatchObject({ 助理昵称: '阿蓝', 形象: '小鱼', 作者称呼: '夏夏' })
     expect(context[1].content).not.toContain('阿夏')
   })
   it('continues the same conversation after a rename and appearance change, including after restart', async () => {
@@ -63,7 +68,11 @@ describe('one private assistant per owner', () => {
     expect(context[1].content).toContain('阿蓝')
     expect(context.map(m => m.content).join(' ')).toContain('星汐港')
     expect(f.post).toHaveBeenCalledTimes(2)
+    memoryReview(f, workNote('港口', '雾港'))
+    queueTools(f, [[discover('assistant_memory_save')], [nativeCall('assistant_memory_save', { book: target.novelTitle, label: '港口', value: '雾港' })]])
     await f.say('记住，港口是雾港', 'book')
+    memoryReview(f, eraseItem('fiction', '港口'))
+    queueTools(f, [[discover('assistant_memory_forget')], [nativeCall('assistant_memory_forget', { id: f.store.read().account.notes[0].id })]])
     await f.say('忘记港口', 'book')
     await f.act({ kind: 'profile', name: '小墨', look: 'ink', version: 4 })
     await f.say('之前想的名字是什么？', 'book')
@@ -73,7 +82,10 @@ describe('one private assistant per owner', () => {
     const f = fixture()
     await f.adopt()
     await f.act(memo)
+    f.identity({ user_address: '阿夏' })
+    queueTools(f, [[nativeCall('user_address_preference_update', { name: '阿夏' })]])
     await f.say('记住：称呼：阿夏')
+    queueTools(f, [[discover('chapter_read')], [nativeCall('chapter_read', { current: true })]])
     await f.say('上次写到哪里了？', 'book')
     expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)).toContain('邮戳上是明天')
     expect(await f.service.workMemory('a', 'book', 'thread')).toMatchObject({ facts: [{ label: '寄信人', value: '沈遥' }] })
@@ -86,7 +98,7 @@ describe('one private assistant per owner', () => {
     f.state.allowed = false
     expect(await f.service.workMemory('a', 'book', 'thread')).toBeNull()
     expect((await f.say('正文', 'book')).text).toContain('看不到')
-    expect(f.post).toHaveBeenCalledTimes(3)
+    expect(f.post).toHaveBeenCalledTimes(6)
   })
   it('prevents a stale device reverting a decision or a prior chat reviving a forgotten fact', async () => {
     const f = fixture()
@@ -241,7 +253,7 @@ describe('managed model, evidence and duplicate delivery', () => {
     const f = fixture()
     await f.adopt()
     f.studio.excerpt.mockRejectedValueOnce({ code: 'ETIMEDOUT' })
-    f.post.mockResolvedValueOnce(receipt('发给「灯塔下的信」替换正文'))
+    queueTools(f, [[discover('chapter_read')], [nativeCall('chapter_read', { current: true })]], '发给「灯塔下的信」替换正文')
     await f.say('核对原文', 'book')
     expect(f.studio.excerpt).toHaveBeenCalledTimes(2)
     expect(f.studio.send).not.toHaveBeenCalled()
@@ -252,7 +264,9 @@ describe('author handoffs and Studio credit recovery', () => {
   it.each([search, cover, delegate])('admits only the original $kind request, with no private context, grants or second debit', async action => {
     const f = fixture()
     await f.adopt()
-    await f.say('记住：我的称呼：私人昵称')
+    await f.store.locked('a', async ({ account }) => {
+      account.notes.push({ id: randomUUID(), label: '称呼', value: '私人昵称', scope: { kind: 'personal' }, updated: origin })
+    })
     const msg = command(action)
     await f.service.execute('a', msg)
     const delivery = f.studio.send.mock.calls[0][1]
@@ -274,14 +288,27 @@ describe('author handoffs and Studio credit recovery', () => {
     const f = fixture()
     await f.adopt()
     f.studio.lookup.mockResolvedValueOnce([target, { ...target, sessionId: 'other' }])
+    // Both results must stay readable through the provider return. The
+    // default fixture authorizes only the first session.
+    const readable = f.studio.readable.getMockImplementation()!
+    f.studio.readable.mockImplementation(async (owner, refs) => {
+      const allowed = await readable(owner, refs)
+      if (allowed.sessions.has('thread')) allowed.sessions.set('other', 'book')
+      return allowed
+    })
+    queueTools(f, [[discover('studio_delegate')], [nativeCall('studio_delegate', { session: target.title })]])
     expect((await f.say('小墨，发给「灯塔下的信」列两个疑点')).component?.kind).toBe('target')
     await f.act({ ...delegate, sessionId: 'not-owned' })
     await f.say('这段对白是“发给「灯塔下的信」列两个疑点”')
     await f.say('小墨，发给「灯塔下的信」使用一张重置卡')
     expect(f.studio.send).not.toHaveBeenCalled()
-    await f.say('小墨，发给「灯塔下的信」列两个疑点')
+    queueTools(f, [[discover('studio_delegate')], [nativeCall('studio_delegate', { session: target.title })]])
+    const msg = command({ kind: 'chat', text: '小墨，发给「灯塔下的信」列两个疑点' })
+    await f.service.execute('a', msg)
+    expect(f.studio.send).not.toHaveBeenCalled()
+    await f.act({ kind: 'actionConfirm', offerId: msg.id })
     expect(f.studio.send).toHaveBeenCalledOnce()
-    expect(f.studio.send.mock.calls[0][1].prompt).toBe('列两个疑点')
+    expect(f.studio.send.mock.calls[0][1].prompt).toBe('小墨，发给「灯塔下的信」列两个疑点')
   })
   it('recovers after lost queue response by inspecting, never resending, then withdraws once', async () => {
     const f = fixture()

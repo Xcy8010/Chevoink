@@ -2,8 +2,10 @@ import { publicAgentProgressEvent } from '../../../shared/agent-progress.js'
 import { publicReviewExecution } from '../../../shared/review-lifecycle.js'
 import type { AgentStreamEvent, AgentStreamEventBody } from '../../../shared/contracts/index.js'
 import { prisma } from '../prisma.js'
+import { z } from 'zod'
+import { privateJournalType, readJournalEvent } from './event-archive-codec.js'
 import { studioEventsCommitted, type StudioSession } from './studio-events.js'
-import type { Prisma } from '@prisma/client'
+import type { AgentRun, Prisma } from '@prisma/client'
 
 /**
  * run 级事件总线：发射 + 持久化 + SSE 桥接（plan/13 §4.6）。
@@ -317,12 +319,96 @@ export async function prepareRunEventResume(runId: string): Promise<number> {
   return Math.max(memorySeq, latest?.seq ?? 0)
 }
 
-/** run 已结束（无 live 总线）时，从 DB 读事件做 replay */
-export async function loadPersistedEvents(runId: string, sinceSeq = 0): Promise<AgentStreamEvent[]> {
-  const records = await prisma.agentRunEvent.findMany({
-    where: { runId, seq: { gt: sinceSeq } },
-    orderBy: { seq: 'asc' },
-  })
+export const replayUsage = z.object({
+  promptTokens: z.number().int().nonnegative(), completionTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+})
 
-  return records.map((record) => record.payload as unknown as AgentStreamEvent)
+type ReplayOwner = Pick<AgentRun, 'id' | 'userId' | 'sessionId' | 'novelId' | 'taskRootId'>
+type ReplayStatus = Pick<AgentRun, 'status' | 'outputSummary' | 'usage'>
+
+// Only called when the streamed suffix has no outstanding terminal. Check
+// the acknowledged prefix, the frozen high-water mark and the original
+// MAIN_RUN_FILTER + session/novel ownership in ONE statement. A resume writes
+// run.started in the same transaction as its status change (runtime-identity).
+export async function readReplayFallback(owner: ReplayOwner, acknowledged: number, tail: number) {
+  const rows = await prisma.$queryRaw<ReplayStatus[]>`
+    SELECT r.status::text AS status, r.output_summary AS "outputSummary", r.usage
+    FROM agent_runs r
+    JOIN agent_sessions s ON s.id = r.session_id AND s.user_id = r.user_id AND s.novel_id = r.novel_id
+    JOIN novels n ON n.id = r.novel_id AND n.author_id = r.user_id
+    WHERE r.id = ${owner.id} AND r.user_id = ${owner.userId}
+      AND r.session_id = ${owner.sessionId} AND r.novel_id = ${owner.novelId}
+      AND r.engine = 'loop' AND r.runtime_protocol_version = 0
+      AND r.task_root_id IS NOT DISTINCT FROM ${owner.taskRootId}::varchar
+      AND NOT EXISTS (SELECT 1 FROM agent_child_execution_grants g WHERE g.child_run_id = r.id AND g.kind = 'inline')
+      AND r.status IN ('completed', 'cancelled', 'failed', 'paused')
+      AND COALESCE((SELECT e.seq FROM agent_run_events e WHERE e.run_id = r.id ORDER BY e.seq DESC LIMIT 1), 0) = ${tail}
+      AND NOT EXISTS (
+        SELECT 1 FROM (
+          SELECT e.type, e.seq,
+            CASE WHEN e.type = 'run.started' THEN
+              e.payload->'runId' = to_jsonb(e.run_id) AND e.payload->'seq' = to_jsonb(e.seq) AND e.payload->'type' = to_jsonb(e.type)
+            ELSE FALSE END AS started
+          FROM agent_run_events e
+          WHERE e.run_id = r.id AND e.seq <= ${acknowledged}
+            AND CASE WHEN e.type = 'error' THEN (
+              e.payload->'recoverable' = 'true'::jsonb AND e.payload->'runId' = to_jsonb(e.run_id)
+              AND e.payload->'seq' = to_jsonb(e.seq) AND e.payload->'type' = to_jsonb(e.type)
+            ) IS NOT TRUE ELSE e.type IN ('run.started', 'run.paused', 'run.finished') END
+          ORDER BY e.seq DESC LIMIT 1
+        ) boundary WHERE boundary.started IS NOT TRUE
+      )`
+  return rows[0] ?? null
+}
+
+function validateReplayTerminal(event: AgentStreamEvent) {
+  if (event.type === 'run.finished' && (!['succeeded', 'failed', 'cancelled'].includes(event.status)
+    || !replayUsage.safeParse(event.usage).success || !Array.isArray(event.artifacts) || typeof event.outputSummary !== 'string')
+    || event.type === 'run.paused' && (typeof event.reason !== 'string' || !event.reason)
+    || event.type === 'error' && typeof event.recoverable !== 'boolean') throw new Error('任务终态事件不完整。')
+}
+
+/** Freeze the replay boundary once. Transient preview gaps are valid. Never
+ * hold an open database transaction across a slow client or chase a new run. */
+export async function* readPersistedEventBatches(runId: string, sinceSeq = 0, owner?: Prisma.AgentRunWhereInput,
+  closed: () => boolean = () => false, boundary?: (seq: number) => void): AsyncGenerator<AgentStreamEvent[]> {
+  if (closed()) return
+  if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) throw new Error('任务事件游标无效。')
+  const scope = { runId, ...(owner ? { run: owner } : {}) }
+  const last = await prisma.agentRunEvent.findFirst({ where: scope, orderBy: { seq: 'desc' }, select: { seq: true, type: true } })
+  if (last && (!Number.isSafeInteger(last.seq) || last.seq < 1)) throw new Error('任务事件边界无效。')
+  boundary?.(last?.seq ?? 0)
+  if (!last || sinceSeq >= last.seq || closed()) return
+  // The physical tail still fences status synthesis. Never fetch replacement
+  // receipt bodies into a public reader, including a private-only last page.
+  const visible = { ...scope, NOT: { type: { startsWith: 'review.replacement.' } } }
+  const end = privateJournalType(last.type)
+    ? await prisma.agentRunEvent.findFirst({ where: { ...visible, seq: { gt: sinceSeq, lt: last.seq } },
+      orderBy: { seq: 'desc' }, select: { seq: true } }) : last
+  let cursor = sinceSeq
+  while (end && cursor < end.seq && !closed()) {
+    const records = await prisma.agentRunEvent.findMany({
+      where: { ...visible, seq: { gt: cursor, lte: end.seq } }, orderBy: { seq: 'asc' }, take: 256,
+    })
+    if (closed()) return
+    if (!records.length) throw new Error('任务事件或归属已变更，请重新加载。')
+    const batch: AgentStreamEvent[] = []
+    for (const row of records) {
+      if (row.runId !== runId || !Number.isSafeInteger(row.seq) || row.seq <= cursor || row.seq > end.seq)
+        throw new Error('任务事件游标不一致。')
+      cursor = row.seq
+      if (privateJournalType(row.type)) continue
+      const event = readJournalEvent(row)
+      validateReplayTerminal(event)
+      batch.push(event)
+    }
+    if (batch.length) yield batch
+  }
+}
+
+export async function loadPersistedEvents(runId: string, sinceSeq = 0): Promise<AgentStreamEvent[]> {
+  const events: AgentStreamEvent[] = []
+  for await (const batch of readPersistedEventBatches(runId, sinceSeq)) events.push(...batch)
+  return events
 }

@@ -28,11 +28,10 @@ type Match = { note: Note; score: number }
 
 // A small, stable top-k avoids sorting or copying the author's full archive.
 // Retain enough room for a relevant older decision and the author's voice.
-export function selectedNotes(notes: Note[], text: string, limit = 10) {
+export function selectedNotes(notes: Note[], text: string, limit = 10, includeUnmatched = false) {
   const focus = text.slice(0, 1000).toLowerCase()
   const terms = topicTerms(focus)
   const fold = /\p{Lowercase}/u.test(focus)
-  const asksPersonal = /用户|个人|喜好|喜欢|习惯|要求|偏好|怎么称呼/u.test(focus)
   const ranked: Match[] = []
   for (const note of notes) {
     const label = fold ? note.label.toLowerCase() : note.label
@@ -48,7 +47,7 @@ export function selectedNotes(notes: Note[], text: string, limit = 10) {
         else if (value.includes(term)) score += Math.min(12, term.length + 3)
       }
     }
-    if (!score && asksPersonal && personal) score++
+    if (!score && !includeUnmatched) continue
     let spot = ranked.length
     while (spot && (score > ranked[spot - 1].score ||
       score === ranked[spot - 1].score && note.updated >= ranked[spot - 1].note.updated)) spot--
@@ -65,9 +64,16 @@ export function noteContext(notes: Note[], text: string) {
   for (const note of selectedNotes(notes, text)) {
     if (remaining < 100) break
     const personal = note.scope.kind === 'personal'
-    const value = compact(note.value, Math.min(remaining - note.label.length, result.length < 3 ? 384 : 168))
-    result.push([personal ? '个人偏好' : '当前作品', note.label, value])
-    remaining -= value.length + note.label.length
+    // relevantNotes already checked any referenced chapter revision. Only
+    // describe the basis and server update time, never its internal IDs.
+    const source = note.basis ? '章节版本已核对' : note.origin ? '对话' : '记忆'
+    const updated = new Date(note.updated)
+    const stamp = Number.isFinite(updated.getTime()) ? source + '，更新于' + updated.toISOString() : source
+    const space = remaining - note.label.length - stamp.length
+    if (space < 3) break
+    const value = compact(note.value, Math.min(space, result.length < 3 ? 384 : 168))
+    result.push([personal ? '个人偏好' : '当前作品', note.label, value, stamp])
+    remaining = space - value.length
   }
   return result
 }
@@ -81,7 +87,8 @@ export function recentPairs(rows: RecordEntry[]) {
     if (rows[i].accountContext || rows[i].communityPrivate || rows[i].noArchive) continue
     const { turn } = rows[i]
     const limit = Math.min(pairs.length === 0 ? 430 : 210, Math.floor(remaining / 2))
-    const message = compact(turn.message ?? '', limit)
+    const stamp = turn.message && Number.isFinite(Date.parse(turn.at)) ? '[' + new Date(turn.at).toISOString() + '] ' : ''
+    const message = stamp + compact(turn.message ?? '', limit - stamp.length)
     const answer = compact(turn.reply.text, limit)
     const emoji = turn.reactions?.ink?.emoji
     const question = compact(turn.reactions?.ink?.question ?? '', 100)

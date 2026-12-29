@@ -1,3 +1,5 @@
+import { isMobileClientPlatform as onPhonePlatform } from '../../../lib/desktop-app.ts'
+const touchLayout=()=>onPhonePlatform()||matchMedia('(max-width:767px)').matches
 import {icons} from './icons.js'
 const glyph = name => '<svg aria-hidden="true" viewBox="0 0 24 24">'+icons[name]+'</svg>'
 import {photoSource,photoCanvas} from './photo-canvas.js'
@@ -48,7 +50,13 @@ export function photoViewer({sheet,images,selected,trigger,onClose,onSend}){
  const paper=el('canvas','photo-paper'),pins=el('div','photo-pins')
  const board=skin('div','photo-board',[paper,pins])
  const stage=skin('div','photo-stage',[board])
- const grip=button('photo-grip','拖动工具栏，双击复位','GripVertical')
+ const grip=button('photo-grip',touchLayout()?'拖动工具栏，轻点复位':'拖动工具栏，双击复位','GripVertical')
+ if(touchLayout()){
+   grip.dataset.tapToReset=''
+   grip.style.display='inline-flex'
+   grip.style.width='clamp(32px,9vw,40px)'
+   grip.style.height='42px'
+ }
  const tools=[['draw','标注','draw'],['comment','添加评论','comment'],['cut','移除背景','cut'],['erase','擦除','Eraser'],['size','调整大小','resize']]
  const buttons=tools.map(([key,title,svg])=>{
    const b=button('photo-tool',title,svg,true)
@@ -303,6 +311,7 @@ export function photoViewer({sheet,images,selected,trigger,onClose,onSend}){
  upload.onchange=()=>{addReference(upload.files[0]);upload.value=''}
  field.oninput=()=>{if(entry)entry.draft=field.value;inputSize()}
  field.onkeydown=e=>{
+   if(touchLayout())return
    if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();composer.requestSubmit()}
  }
  composer.onsubmit=async e=>{

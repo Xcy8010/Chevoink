@@ -1,3 +1,4 @@
+import { readAdminView, useAdminReadRetry } from '../admin-read'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
 import { AdminRowActions } from './AdminPageControls'
@@ -12,7 +13,7 @@ import { ApiClientError } from '@/app/api-client'
 import type { AdminPostRow } from '../../../../shared/contracts/index.js'
 import { deleteAdminPost, listAdminPosts } from '../api'
 import { AdminCard, AdminConfirmDialog, AdminPageHeader, AdminPager, AdminPanelState } from '../AdminLayout'
-import { formatDateTime } from '../admin-shared'
+import { formatDateTime, useAdminSession } from '../admin-shared'
 
 export default function AdminPostsPage() {
   const location = useLocation()
@@ -22,11 +23,14 @@ export default function AdminPostsPage() {
   const [keyword, setKeyword] = useState(search)
   const [page, setPage] = useAdminNumberQuery('page', 1)
   const [pageSize, setPageSize] = useAdminNumberQuery('pageSize', 10)
-  const [pendingDelete, setPendingDelete] = useState<AdminPostRow | null>(null)
+  const [selection, setPendingDelete] = useState<AdminPostRow | null>(null)
 
+  const { admin } = useAdminSession()
+  const retry = useAdminReadRetry()
   const query = useQuery({
-    queryKey: ['admin', 'posts', search, page, pageSize],
-    queryFn: () => listAdminPosts({ search: search || undefined, page, pageSize }),
+    queryKey: ['admin', 'posts', search, page, pageSize, admin?.id],
+    enabled: Boolean(admin?.id), retry,
+    queryFn: ctx => readAdminView(ctx, () => listAdminPosts({ search: search || undefined, page, pageSize })),
   })
 
   const handlePageSizeChange = (size: number) => {
@@ -51,6 +55,7 @@ export default function AdminPostsPage() {
   }
 
   const data = query.data
+  const pendingDelete = selection && data?.items.includes(selection) ? selection : null
 
   return (
     <div>

@@ -1,17 +1,41 @@
+import { directReview } from './ink-assistant-direct.fixture.js'
+import { memoryReview, eraseItem, personalNote, workNote } from './ink-assistant-memory.fixture.js'
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
+import { askSubject, respondSubject } from './ink-assistant-device.fixture.js'
 import { describe, expect, it } from 'vitest'
-import { command, fixture, iso, receipt } from './ink-assistant.fixture.js'
+import { command, fixture, iso, target } from './ink-assistant.fixture.js'
+
+function tool(f: ReturnType<typeof fixture>, name: string, args: object, answer?: string) {
+  queueTools(f, [[discover(name)], [nativeCall(name, args)]], answer)
+}
+
+function askTime(f: ReturnType<typeof fixture>, text: string, day = '2026-12-19') {
+  tool(f, 'reminder_time_question', { text, day, zone: 'Asia/Shanghai' }, '具体几点提醒你？')
+}
+function setTime(f: ReturnType<typeof fixture>, text: string, minutes: number) {
+  tool(f, 'reminder_create', { text, source: 'previous', due: iso(minutes * 60000), zone: 'Asia/Shanghai' })
+}
+function remember(f: ReturnType<typeof fixture>, label: string, value: string, book?: string) {
+  tool(f, 'assistant_memory_save', { label, value, book })
+}
+function forget(f: ReturnType<typeof fixture>, label: string) {
+  const id = f.store.read().account.notes.find(n => n.label === label)?.id
+  expect(id).toBeTruthy()
+  tool(f, 'assistant_memory_forget', { id })
+}
 
 describe('assistant continuity across short, ordinary replies', () => {
   it('accepts an unambiguous nickname only in response to the greeting, even in a book', async () => {
     const f = fixture()
     await f.adopt()
-    f.post.mockResolvedValueOnce(receipt('阿夏，你这个名字一听就像盛夏。'))
+    f.identity({ user_address: '阿夏' })
+    queueTools(f, [[nativeCall('user_address_preference_update', { name: '阿夏' })]], '阿夏，你这个名字一听就像盛夏。')
     expect((await f.say('阿夏', 'book')).text).toBe('阿夏，你这个名字一听就像盛夏。')
     expect(f.store.read().account.notes).toMatchObject([{ scope: { kind: 'personal' }, label: '称呼', value: '阿夏' }])
-    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.post).toHaveBeenCalledTimes(2)
     await f.say('阿岚', 'book')
     expect(f.store.read().account.notes[0].value).toBe('阿夏')
-    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.post).toHaveBeenCalledTimes(3)
   })
   it.each(['你好', '晚上好！', '你叫什么？', '小墨', '谢谢', '试一试', '随便', '不要了', 'hello', '帮我写'])(
     'does not turn a greeting, refusal or ordinary request into a permanent name (%s)', async text => {
@@ -23,23 +47,35 @@ describe('assistant continuity across short, ordinary replies', () => {
   it('collects a missing time, preserves the agreed day and book, and schedules exactly once across restart', async () => {
     const f = fixture()
     await f.adopt()
+    directReview(f, { name: 'reminder_time_question', args: { text: '核对船票', day: '2026-12-19', zone: 'Asia/Shanghai' } })
+    askTime(f, '核对船票')
     expect((await f.say('明天提醒我核对船票。', 'book')).text).toContain('几点')
     expect(f.store.read().account.agreements).toHaveLength(0)
+    directReview(f, { name: 'reminder_create', args: { source: 'previous', due: iso(1290 * 60000), zone: 'Asia/Shanghai' } })
+    setTime(f, '核对船票', 1290)
     const request = command({ kind: 'chat', text: '早上八点吧', novelId: 'book' })
     const answer = await f.boot().execute('a', request)
     expect(answer.component).toMatchObject({ kind: 'reminder', text: '核对船票', due: iso(1290 * 60000) })
     expect(await f.service.execute('a', request)).toEqual(answer)
     expect(f.store.read().account.agreements).toMatchObject([{ novelId: 'book', text: '核对船票' }])
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.studio.send).not.toHaveBeenCalled()
     expect(JSON.stringify(await f.view())).not.toContain('privateQuestion')
   })
   it('asks for a time without treating the first verb as a person or a second request', async () => {
     const f = fixture()
     await f.adopt()
+    directReview(f, { name: 'reminder_time_question', args: { text: '交稿', day: '2026-12-18', zone: 'Asia/Shanghai' } })
+    askTime(f, '交稿', '2026-12-18')
     await f.say('提醒我交稿')
+    directReview(f, { name: 'reminder_create', args: { source: 'previous', due: iso(30 * 60000), zone: 'Asia/Shanghai' } })
+    setTime(f, '交稿', 30)
     await f.say('半小时后')
     expect(f.store.read().account.agreements).toMatchObject([{ text: '交稿', due: Date.parse(iso(1800000)) }])
+    directReview(f, { name: 'reminder_time_question', args: { text: '改稿', day: '2026-12-18', zone: 'Asia/Shanghai' } })
+    askTime(f, '改稿', '2026-12-18')
     await f.say('今晚提醒我改稿')
+    directReview(f, { name: 'reminder_create', args: { source: 'previous', due: iso(570 * 60000), zone: 'Asia/Shanghai' } })
+    setTime(f, '改稿', 570)
     await f.say('8点')
     expect(f.store.read().account.agreements[1]).toMatchObject({ text: '改稿', due: Date.parse(iso(570 * 60000)) })
   })
@@ -49,13 +85,20 @@ describe('assistant continuity across short, ordinary replies', () => {
   ] as const)('preserves the specified date when the period is repeated or corrected (%s, %s)', async (date, answer, minutes) => {
     const f = fixture()
     await f.adopt()
+    directReview(f, { name: 'reminder_time_question', args: { text: '交稿', day: '2026-12-19', zone: 'Asia/Shanghai' } })
+    askTime(f, '交稿')
     await f.say(date + '提醒我交稿')
+    directReview(f, { name: 'reminder_create', args: { source: 'previous', due: iso(minutes * 60000), zone: 'Asia/Shanghai' },
+      basis: minutes === 2790 ? { day: '后天' } : undefined })
+    setTime(f, '交稿', minutes)
     await f.say(answer)
     expect(f.store.read().account.agreements).toMatchObject([{ text: '交稿', due: Date.parse(iso(minutes * 60000)) }])
   })
   it.each(['这本书里', '本书设定', '作品设定', '这本书的设定'])('keeps a first-person narrator out of personal preferences (%s)', async tag => {
     const f = fixture()
     await f.adopt()
+    memoryReview(f, workNote('角色', '我喜欢的人是凶手'))
+    remember(f, '角色', '我喜欢的人是凶手', target.novelTitle)
     await f.say('记住' + tag + '我喜欢的人是凶手', 'book')
     expect(f.store.read().account.notes).toMatchObject([{ scope: { kind: 'work', novelId: 'book' }, value: '我喜欢的人是凶手' }])
     await f.say('那我喜欢谁？')
@@ -65,34 +108,47 @@ describe('assistant continuity across short, ordinary replies', () => {
     'keeps a reminder subject as data, never interpreting it as a new command (%s)', async subject => {
       const f = fixture()
       await f.adopt()
+      directReview(f, { name: 'reminder_question', args: { due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai' } })
+      askSubject(f)
       expect((await f.say('提醒我明天早上八点', 'book')).text).toContain('做什么')
+      directReview(f, { name: 'reminder_create', args: { text: subject, due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai', book: '雾港来信' } })
+      respondSubject(f, subject, target.novelTitle)
       const answer = await f.say(subject, 'book')
       expect(answer.component).toMatchObject({ kind: 'reminder', text: subject, due: iso(1290 * 60000) })
       expect(f.studio.send).not.toHaveBeenCalled()
       expect(f.store.read().account.notes).toEqual([])
-      expect(f.post).not.toHaveBeenCalled()
+      expect(f.pictures.draw).not.toHaveBeenCalled()
       expect(f.store.read().account.drawing).toBeUndefined()
     })
   it.each(['画一张横版水墨江景', '联网搜索青岛海潮', '交给「灯塔下的信」核对日期', '忘掉我的笔名'])(
     'keeps a subject inert after a hidden name and avatar change (%s)', async subject => {
       const f = fixture()
       await f.adopt()
+      memoryReview(f, personalNote('笔名', '夜风'))
+      remember(f, '笔名', '夜风')
       await f.say('记住：我的笔名：夜风')
       const profile = () => f.act({ kind: 'profile', name: '小云', look: 'fish', version: f.store.read().account.version })
       await profile()
+      directReview(f, { name: 'reminder_question', args: { due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai' } })
+      askSubject(f)
       await f.say('提醒我明天早上八点', 'book')
       await profile()
+      directReview(f, { name: 'reminder_create', args: { text: subject, due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai', book: '雾港来信' } })
+      respondSubject(f, subject, target.novelTitle)
       const reply = await f.boot().execute('a', command({ kind: 'chat', text: subject, novelId: 'book' }))
       expect(reply.component).toMatchObject({ kind: 'reminder', text: subject })
       expect(f.store.read().account.notes).toMatchObject([{ value: '夜风' }])
       expect(f.pictures.draw).not.toHaveBeenCalled()
       expect(f.studio.send).not.toHaveBeenCalled()
-      expect(f.post).not.toHaveBeenCalled()
+      expect(f.post).toHaveBeenCalledTimes(9)
     })
   it('a new book does not turn a possible reminder subject into an immediate paid order', async () => {
     const f = fixture()
     await f.adopt()
+    directReview(f, { name: 'reminder_question', args: { due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai' } })
+    askSubject(f)
     await f.say('提醒我明天早上八点', 'book')
+    queueTools(f, [], '要把这句当作提醒内容吗？')
     const answer = await f.say('画一张横版水墨江景')
     expect(answer.text).toContain('提醒')
     expect(f.pictures.draw).not.toHaveBeenCalled()
@@ -102,57 +158,88 @@ describe('assistant continuity across short, ordinary replies', () => {
     const f = fixture()
     await f.adopt()
     await f.act({ kind: 'remind', text: '去拿快递', due: iso(30000), zone: 'Asia/Shanghai' })
+    directReview(f, { name: 'reminder_question', args: { due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai' } })
+    askSubject(f)
     await f.say('提醒我明天早上八点', 'book')
     f.state.now += 31000
     expect(await f.boot().due()).toHaveLength(1)
+    directReview(f, { name: 'reminder_create', args: { text: '画一张横版水墨江景', due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai', book: '雾港来信' } })
+    respondSubject(f, '画一张横版水墨江景', target.novelTitle)
     const answer = await f.say('画一张横版水墨江景', 'book')
     expect(answer.component).toMatchObject({ kind: 'reminder', text: '画一张横版水墨江景' })
     expect(f.pictures.draw).not.toHaveBeenCalled()
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.studio.send).not.toHaveBeenCalled()
+    tool(f, 'image_prepare', { source: 'new', shape: 'wide' })
     await f.say('画一张横版水墨江景', 'book')
+    expect(f.pictures.draw).not.toHaveBeenCalled()
+    await f.act({ kind: 'actionConfirm', offerId: (await f.view()).turns.at(-1)!.id })
     expect(f.pictures.draw).toHaveBeenCalledTimes(1)
   })
   it('binds explicit replies, including potential paid instructions, to the original question', async () => {
     const f = fixture()
     await f.adopt()
+    directReview(f, { name: 'reminder_question', args: { due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai' } })
+    askSubject(f)
     await f.say('明天八点提醒我', 'book')
     const turnId = (await f.view()).turns.at(-1)!.id
     const text = '画一张横版水墨江景'
+    directReview(f, { name: 'reminder_create', args: { text: text, due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai', book: '雾港来信' } })
+    respondSubject(f, text, target.novelTitle)
     const answer = await f.act({ kind: 'chat', text, novelId: 'book', replyTo: { turnId, side: 'ink' } })
     expect(answer.component).toMatchObject({ kind: 'reminder', text })
     await f.act({ kind: 'chat', text, novelId: 'book', replyTo: { turnId, side: 'ink' } })
     expect(f.store.read().account.agreements).toHaveLength(1)
     expect(f.store.read().account.drawing).toBeUndefined()
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.studio.send).not.toHaveBeenCalled()
   })
   it('keeps a forget request inside the reminder, but honors a later real opt-out without paid access', async () => {
     const f = fixture()
     await f.adopt()
     await f.say('我叫你别记住我的名字')
     expect(f.store.read().account.notes).toEqual([])
+    memoryReview(f, personalNote('笔名', '夜风'))
+    remember(f, '笔名', '夜风')
     await f.say('记住：我的笔名：夜风')
+    directReview(f, { name: 'reminder_question', args: { due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai' } })
+    askSubject(f)
     await f.say('明天八点提醒我', 'book')
+    directReview(f, { name: 'reminder_create', args: { text: '忘掉我的笔名', due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai', book: '雾港来信' } })
+    respondSubject(f, '忘掉我的笔名', target.novelTitle)
     await f.say('忘掉我的笔名', 'book')
     expect(f.store.read().account.notes).toHaveLength(1)
     expect(f.store.read().account.agreements).toMatchObject([{ text: '忘掉我的笔名' }])
+    directReview(f, { name: 'reminder_question', args: { due: '2026-12-19T00:00:00Z', zone: 'Asia/Shanghai' } })
+    askSubject(f)
     await f.say('明天八点提醒我', 'book')
     f.state.now += 601000
     f.state.plan = null
     await f.say('忘掉我的笔名', 'book')
+    const account = f.store.read().account
+    await f.act({ kind: 'forget', noteId: account.notes[0].id, version: account.version })
     expect(f.store.read().account.notes).toHaveLength(0)
   })
   it('forgets only the personal pen name when a work fact has the same label', async () => {
     const f = fixture()
     await f.adopt()
+    memoryReview(f, personalNote('笔名', '夜风'))
+    remember(f, '笔名', '夜风')
     await f.say('记住：我的笔名：夜风')
+    memoryReview(f, workNote('笔名', '初雪'))
+    remember(f, '笔名', '初雪', target.novelTitle)
     await f.say('记住这本书的设定：笔名：初雪', 'book')
+    memoryReview(f, eraseItem('author_private', '笔名'))
+    forget(f, '笔名')
     await f.say('忘掉我的笔名', 'book')
     expect(f.store.read().account.notes).toMatchObject([{ scope: { kind: 'work', novelId: 'book' }, label: '笔名', value: '初雪' }])
   })
   it('retains a specific time when the reminder content is missing and handles cancellation', async () => {
     const f = fixture()
     await f.adopt()
+    directReview(f, { name: 'reminder_question', args: { due: iso(3150 * 60000), zone: 'Asia/Shanghai' } })
+    tool(f, 'reminder_question', { due: iso(3150 * 60000), zone: 'Asia/Shanghai' })
     await f.say('后天下午三点提醒我')
+    directReview(f, { name: 'reminder_create', args: { text: '交第二章', due: iso(3150 * 60000), zone: 'Asia/Shanghai' } })
+    tool(f, 'reminder_create', { due: iso(3150 * 60000), zone: 'Asia/Shanghai', text: '交第二章' })
     expect((await f.say('交第二章')).component).toMatchObject({ kind: 'reminder', text: '交第二章', due: iso(3150 * 60000) })
     await f.say('明天提醒我关窗')
     await f.say('算了')
@@ -165,10 +252,14 @@ describe('assistant continuity across short, ordinary replies', () => {
       const f = fixture()
       await f.adopt()
       const id = (await f.view()).turns[0].id
+      if (reason !== 'not direct') directReview(f, { name: 'reminder_time_question', args: { text: '改稿', day: '2026-12-19', zone: 'Asia/Shanghai' } })
+      if (reason !== 'not direct') askTime(f, '改稿')
       await f.say(reason === 'not direct' ? '她说明天提醒我改稿' : '明天提醒我改稿')
       if (reason === 'expired') f.state.now += 601000
       if (reason === 'unrelated') await f.say('我在读书。')
       if (reason === 'reset') await f.act({ kind: 'reset', agreements: 'cancel', confirm: '确认重置', version: f.store.read().account.version })
+      if (reason !== 'new question') directReview(f, { name: 'reminder_create', args: { source: 'previous', due: iso(1710 * 60000), zone: 'Asia/Shanghai' } })
+      if (reason !== 'new question') setTime(f, '改稿', 1710)
       await f.act({ kind: 'chat', text: reason === 'new question' ? '下午三点合适吗？' : '下午三点',
         novelId: reason === 'different scope' ? 'book' : undefined,
         replyTo: reason === 'reply' ? { turnId: id, side: 'ink' } : undefined }, reason === 'reset' ? 1 : 0)
@@ -177,11 +268,19 @@ describe('assistant continuity across short, ordinary replies', () => {
   it('retrieves an older named fact and the author voice without bringing in unrelated books', async () => {
     const f = fixture()
     await f.adopt()
+    f.identity({ user_address: '阿夏' })
+    tool(f, 'user_address_preference_update', { name: '阿夏' })
     await f.say('叫我阿夏')
+    memoryReview(f, personalNote('交流偏好', '先说结论'))
+    remember(f, '交流偏好', '先说结论')
     await f.say('以后先说结论')
+    memoryReview(f, workNote('陈伯', '陈伯是老邮差'))
+    remember(f, '陈伯', '陈伯是老邮差', target.novelTitle)
     await f.say('记住，陈伯是老邮差。', 'book')
     for (let i = 0; i < 18; i++) {
       f.state.now += 1000
+      memoryReview(f, workNote('路人' + i, '不知情'))
+      remember(f, '路人' + i, '不知情', target.novelTitle)
       await f.say('记住：路人' + i + '：不知情', 'book')
     }
     expect(f.store.read().account.notes).toHaveLength(21)
@@ -192,6 +291,8 @@ describe('assistant continuity across short, ordinary replies', () => {
     expect(context).toContain('先说结论')
     await f.say('陈伯是做什么的？')
     expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)?.[0].messages)).not.toContain('老邮差')
+    memoryReview(f, eraseItem('fiction', '陈伯'))
+    forget(f, '陈伯')
     await f.say('忘掉陈伯', 'book')
     await f.say('再聊陈伯', 'book')
     expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)?.[0].messages)).not.toContain('老邮差')

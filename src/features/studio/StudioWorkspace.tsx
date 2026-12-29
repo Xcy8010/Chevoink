@@ -1,3 +1,6 @@
+import { usePocketNavigation } from './use-pocket-navigation'
+import { PocketTools, PhoneTabs } from './PocketTools'
+import { useTaskNotifications } from './agent/task-notifications'
 import type { ViewerRange } from './components/ViewerLines'
 import type { AgentModelSelection } from '../../../shared/contracts/agent-model-assignments.js'
 import { takeGuestDraft } from './guest-composer-draft'
@@ -7,6 +10,7 @@ import { StudioPresence } from './components/StudioPresence'
 import { createPortal } from 'react-dom'
 import { defaultWorkConversation, useDesktopConversationHost, WorkConversationContext } from './components/work-conversation-context'
 import { useInk } from '@/features/ink-assistant/ink-context'
+import { dismissInkInspector } from '@/features/ink-assistant/thread/use-activity-panel'
 import { studioDestination } from '@/features/ink-assistant/ink-destinations'
 import { reconcileInkStudio } from '@/features/ink-assistant/ink-studio-sync'
 import { newerBookTitle, newerTaskTitles } from '@/features/ink-assistant/ink-studio-titles'
@@ -17,12 +21,13 @@ import { hasComposerDraft, promoteComposerDraft, updateComposerDraft } from './a
 import { workspaceBodyChanges } from './agent/workspace-body-changes'
 import { observePlanFolderWrites } from './lib/plan-folder-writes'
 import { shouldRetainAgentTaskWindow } from './lib/agent-session'
-import { acknowledgeAcceptedChapterBase, archivedChapterCopies, chapterRecoveryKey, currentChapterCopy, storeChapterEdits } from './lib/chapter-recovery'
+import { acknowledgeAcceptedChapterBase, archivedChapterCopies, chapterRecoveryKey, currentChapterCopy, novelChapterCopies, reopenChapterCopy, storeChapterEdits } from './lib/chapter-recovery'
 import ChapterDraftChoice from './components/ChapterDraftChoice'
+import ChapterLocalCopies, { type ChapterLocalCopiesHandle } from './components/ChapterLocalCopies'
 import { useShellStore } from '@/store/useShellStore'
 import { BookOpen, BookOpenText, Brain, Bug, FileText, Flag, FolderDown, ImagePlus, Lightbulb, LogOut, MessageSquareText, Network, PanelRightOpen, PenLine, Settings, Trash2, Upload, Wrench } from 'lucide-react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useAppNavigationType } from '@/app/navigation-type'
+import { useAppNavigationType, useAccountField, useAccountTrail } from '@/app/navigation-type'
 import { protectWritingTask, readWorkspaceVisit, rememberWorkspaceVisit, type StudioSurface, type WorkspaceVisit } from './lib/workspace-history'
 import { plainChapterTitle } from '../../../shared/structure/chapter-title'
 
@@ -179,6 +184,10 @@ export default function StudioWorkspace() {
   const taskScopeOwner = taskUiUserId ?? queryClient.getQueryData<UserMePayload>(['community', 'me'])?.user?.id ?? 'current'
   const ink = useInk()
   const historyVisit = readWorkspaceVisit(location.state, taskScopeOwner, activeNovelId)
+  const [openingWork] = useState(()=>location.state?.studioStart===true && !location.search && !historyVisit?.taskId
+    ? {work:activeNovelId,owner:taskScopeOwner} : null)
+  const phoneLanding = openingWork?.work===activeNovelId && openingWork?.owner===taskScopeOwner &&
+    !historyVisit?.taskId && !searchParams.has('session')
   const studioSurface = historyVisit ? location.state?.studioSurface as StudioSurface | undefined : undefined
   const studioSettings = studioSurface?.kind === 'settings' ? studioSurface : undefined
   const studioSettingsOpen = Boolean(studioSettings)
@@ -285,7 +294,8 @@ export default function StudioWorkspace() {
   const [novelSaveState, setNovelSaveState] = useState<SaveState>('idle')
   const [novelLastSavedAt, setNovelLastSavedAt] = useState<string | null>(null)
   const [novelMessage, setNovelMessage] = useState('作品设置支持自动保存，也可以手动点击保存。')
-  const [mobileView, setMobileView] = useState<MobileView>('assistant')
+  const accountResume = useAccountTrail()?.resume
+  const [mobileView, setMobileView] = useAccountField<MobileView>('studioView', 'assistant')
   const mobilePrimaryViewRef = useRef<'assistant' | 'editor'>('assistant')
   if (mobileView === 'assistant' || mobileView === 'editor') mobilePrimaryViewRef.current = mobileView
   const mobileBackView = mobileView === 'chapters' ? mobilePrimaryViewRef.current : 'assistant'
@@ -326,7 +336,12 @@ export default function StudioWorkspace() {
   const [viewerReceipt, setViewerReceipt] = useState<{ scope: string | undefined; key: string; id: string; before: string; after: string }>()
   const clearToolNavigationRequest = useAgentStore((state) => state.clearToolNavigationRequest)
   const memorySpotlight = useAgentStore((state) => state.memorySpotlight)
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
+  const [mobileMoreOpen, setMobileMoreOpen] = useAccountField('drawer', false)
+  const pocket=usePocketNavigation({owner:taskScopeOwner,view:mobileView, select:selectMobileView, ink, drawer:mobileMoreOpen,menu:setMobileMoreOpen,settings:studioSettingsOpen})
+  const setPhoneSettingsIndex = pocket.setIndex
+  useLayoutEffect(() => {
+    if (studioSettingsOpen && accountResume?.preferences) setPhoneSettingsIndex(true)
+  }, [accountResume, studioSettingsOpen, setPhoneSettingsIndex])
   const [feedbackKind, setFeedbackKind] = useState<FeedbackKind | null>(null)
   const feedbackAfterNavigation = useRef<FeedbackKind | null>(null)
   const openFeedbackAfterNavigation = useCallback(() => {
@@ -360,11 +375,12 @@ export default function StudioWorkspace() {
     mountSnapshot.current = { novelId: activeNovelId, data: readStoredAgentWorkspace(activeNovelId) }
   }
   const mountData = mountSnapshot.current?.data
+  const priorActiveTask = useRef(mountData?.activeTaskId ?? null)
   const readRememberedTask = (tasks: AgentTaskWindowState[], activeId: string | null | undefined, visit: WorkspaceVisit | null) =>
     selectRememberedTaskId(tasks, activeId, visit, id => hasComposerDraft(`${taskScopeOwner}:${activeNovelId}:${id}`))
   const mountSession = searchParams.get('session') ?? readRememberedTask(mountData?.tasks ?? [], mountData?.activeTaskId, historyVisit)
   const [agentSessionId, setAgentSessionId] = useState<string | null>(() =>
-    selectInitialTask(mountData?.tasks ?? [], mountData?.activeTaskId, mountSession)?.sessionId ?? null,
+    phoneLanding ? null : selectInitialTask(mountData?.tasks ?? [], mountData?.activeTaskId, mountSession)?.sessionId ?? null,
   )
   const agentGoalView = selectAgentGoalView({ goal: agentGoal, goalSessionId: agentGoalSessionId, sessionId: agentSessionId, runId: agentRunId, phase: agentPhase, runGoalId: agentRunGoalId })
   const activityRunActive = selectAgentActivityRunActive(agentGoalView, agentPhase)
@@ -382,7 +398,7 @@ export default function StudioWorkspace() {
   const agentTaskWindowsRef = useRef(agentTaskWindows)
   agentTaskWindowsRef.current = agentTaskWindows
   const [activeAgentTaskWindowId, setActiveAgentTaskWindowId] = useState<string | null>(() =>
-    selectInitialTask(mountData?.tasks ?? [], mountData?.activeTaskId, mountSession)?.id ?? null,
+    phoneLanding ? null : selectInitialTask(mountData?.tasks ?? [], mountData?.activeTaskId, mountSession)?.id ?? null,
   )
   const routeTaskId = searchParams.get('session')
   const viewedTaskId = routeTaskId === 'new' ? null : routeTaskId ?? agentSessionId ?? activeAgentTaskWindowId
@@ -394,7 +410,9 @@ export default function StudioWorkspace() {
   // 当前任务窗口状态归属的作品：切换作品后状态水合落地前，快照写入效应
   // 不得用旧作品窗口写入/删除（会污染目标作品快照），仅状态归属当前作品时才允许写
   const [agentStateNovelId, setAgentStateNovelId] = useState(activeNovelId)
-  const taskUiScope = activeAgentTaskWindowId && agentStateNovelId === activeNovelId
+  const unassigned = phoneLanding && !activeAgentTaskWindowId && agentStateNovelId===activeNovelId
+  const taskUiScope = unassigned ? taskScopeOwner+':'+activeNovelId+':mobile-home' :
+    activeAgentTaskWindowId && agentStateNovelId === activeNovelId
     ? `${taskScopeOwner}:${activeNovelId}:${activeAgentTaskWindowId}` : undefined
   const [reviewEvidence, setReviewEvidence] = useState<{ chapterId: string; scope: string; text: string }>()
   const taskDockId = useId()
@@ -445,7 +463,7 @@ export default function StudioWorkspace() {
       window.removeEventListener('pagehide', capture)
       document.removeEventListener('visibilitychange', background)
     }
-  }, [desktopLayout, taskUiUserId, taskUiScope, workPanelReady])
+  }, [desktopLayout, taskUiUserId, taskUiScope, workPanelReady, setMobileView])
   const workViewerMode = workPanelReady ? resolveWorkViewer(workViewer, selectedTreeItemId, selectedChapterId) : null
   const viewerChapterId = selectedTreeItemId?.startsWith('chapter:') ? selectedTreeItemId.slice('chapter:'.length) : selectedChapterId
   const chapterStreamOwner = useMemo(() => ({ novelId: activeNovelId, scope: taskUiScope, sessionId: agentSessionId,
@@ -612,6 +630,12 @@ export default function StudioWorkspace() {
       else if (workspaceDialog) setWorkspaceDialog(null)
       else if (activeChangeSetId) setActiveChangeSetId(null)
       else if (mobileMoreOpen) setMobileMoreOpen(false)
+      else if (pocket.phone && ink?.full && !studioSurface && !studioSettingsOpen) {
+        if (dismissInkInspector()) return
+        if (location.state?.workspaceVisit) navigate(-1)
+        else ink.leave()
+      }
+      else if (!studioSurface&&pocket.route) pocket.back()
       else if (studioSurface) navigate(-1)
       else if (localToolPanel) setActiveToolPanel(null)
       else if (mobileView !== 'assistant') setMobileView(mobileBackView)
@@ -862,12 +886,13 @@ export default function StudioWorkspace() {
   }, [activeAgentArtifactId, activeAgentTaskWindowId, agentArtifacts, agentPrompt, agentSessionId])
 
   useEffect(() => {
+    if(unassigned)return
     const fallbackTaskWindow = selectTaskFallback(agentTaskWindows, activeAgentTaskWindowId,
       searchParams.get('session') ?? historyVisit?.taskId ?? null, agentSessionsResolving || Boolean(sessionResolutionError), agentStateNovelId === activeNovelId)
     if (fallbackTaskWindow) {
       applyAgentTaskWindowState(fallbackTaskWindow)
     }
-  }, [activeAgentTaskWindowId, agentTaskWindows, searchParams, historyVisit?.taskId, agentSessionsResolving, sessionResolutionError, agentStateNovelId, activeNovelId, applyAgentTaskWindowState])
+  }, [unassigned, activeAgentTaskWindowId, agentTaskWindows, searchParams, historyVisit?.taskId, agentSessionsResolving, sessionResolutionError, agentStateNovelId, activeNovelId, applyAgentTaskWindowState])
 
   useEffect(() => {
     const requestedPanel = searchParams.get('panel')
@@ -887,7 +912,7 @@ export default function StudioWorkspace() {
     const nextSearchParams = new URLSearchParams(searchParams)
     nextSearchParams.delete('panel')
     setSearchParams(nextSearchParams, { replace: true })
-  }, [currentNovel, searchParams, setSearchParams])
+  }, [currentNovel, searchParams, setSearchParams, setMobileView])
 
   // 记录最近一次由本地 setQueryData 写入缓存的 payload 对象引用：
   // 下方 studioQuery.data effect 用它区分「本地增量写入」与「真实网络拉取」，
@@ -979,7 +1004,7 @@ export default function StudioWorkspace() {
     setAgentTaskWindows(snapshotTasks)
     setCatalogDocument(snapshot?.catalogDocument ?? null)
 
-    const initialTaskWindow =
+    const initialTaskWindow = phoneLanding ? null :
       freshTaskWindow ??
       selectInitialTask(snapshotTasks, snapshot?.activeTaskId, requestedSessionId)
     applyAgentTaskWindowState(initialTaskWindow)
@@ -1016,7 +1041,11 @@ export default function StudioWorkspace() {
           (taskWindow) => !taskWindow.sessionId || validSessionIds.has(taskWindow.sessionId),
         )
 
-        if (sessions.length === 0) {
+        if (phoneLanding && !sessions.length) {
+        setAgentTaskWindows(aliveSnapshotTasks)
+        return
+      }
+      if (sessions.length === 0) {
           if (requestedSessionId && !requestNewTask && !selectInitialTask(aliveSnapshotTasks, null, requestedSessionId)) throw new Error('目标任务暂不可用，请重试。')
           if (aliveSnapshotTasks.length === snapshotTasks.length && initialTaskWindow) {
             if (deepLink && requestNewTask) rememberResolvedTaskLink(deepLink, initialTaskWindow)
@@ -1056,7 +1085,11 @@ export default function StudioWorkspace() {
           return [...current, buildAgentTaskWindowFromSession(session)]
         }, dedupeAgentTaskWindows(aliveSnapshotTasks)))
 
-        const nextTaskWindow = selectInitialTask(mergedTasks, snapshot?.activeTaskId ?? initialTaskWindow?.id,
+        if(phoneLanding) {
+        setAgentTaskWindows(mergedTasks)
+        return
+      }
+      const nextTaskWindow = selectInitialTask(mergedTasks, snapshot?.activeTaskId ?? initialTaskWindow?.id,
           freshTaskWindow?.id ?? requestedSessionId)
 
         if (!nextTaskWindow && requestedSessionId && !requestNewTask) throw new Error('目标任务暂不可用，请重试。不会自动切换到其它任务。')
@@ -1174,14 +1207,14 @@ export default function StudioWorkspace() {
     const keepCatalog = catalogDocument?.manualTitle || catalogDocument?.manualContent
     const result = snapshotWriter.save(taskScopeOwner, activeNovelId, meaningfulTasks.length || keepCatalog ? {
       tasks: meaningfulTasks,
-      activeTaskId: activeAgentTaskWindowId,
+      activeTaskId: unassigned ? priorActiveTask.current : activeAgentTaskWindowId,
       selectedTreeItemId,
       catalogDocument,
     } : null)
     if (result === 'warn') {
       toast.info('本机未能保存本次工作区快照。关闭前请保存正在编辑的内容。')
     }
-  }, [activeAgentTaskWindowId, activeNovelId, agentStateNovelId, agentTaskWindows, catalogDocument, selectedTreeItemId, taskScopeOwner, agentSessionsResolving, sessionResolutionError, snapshotWriter, toast])
+  }, [activeAgentTaskWindowId, activeNovelId, agentStateNovelId, agentTaskWindows, catalogDocument, selectedTreeItemId, taskScopeOwner, agentSessionsResolving, sessionResolutionError, snapshotWriter, toast, unassigned])
 
   async function handleWorkspaceDialogConfirm() {
     if (!workspaceDialog) {
@@ -1303,7 +1336,9 @@ export default function StudioWorkspace() {
       && typeof display.revision === 'number' ? [{ chapterId: display.chapterId, title: display.chapterTitle,
         revision: display.revision, before: display.before, after: display.after }] : []
   }), [workspaceActivities])
-  const chapterDraftChoice = useChapterSnapshot({ data: chapterQuery.data, selectedChapterId, novelId: activeNovelId, userId: taskUiUserId, scope: taskUiScope,
+  const resolvedChapterCopy = useRef<ReturnType<typeof useChapterPersistence>['resolveCopy']>()
+  const onCopyResolved = useCallback<ReturnType<typeof useChapterPersistence>['resolveCopy']>((id, edits, slot) => resolvedChapterCopy.current?.(id, edits, slot), [])
+  const chapterDraftChoice = useChapterSnapshot({ data: chapterQuery.data, selectedChapterId, novelId: activeNovelId, userId: taskUiUserId, scope: taskUiScope, onCopyResolved,
     hydratedScope: workPanelScope, acceptedChanges: acceptedChapterChanges, recoveryVersion: chapterRecoveryVersion, historyRequest: chapterDraftHistory, draftRef: chapterDraftStateRef, dirtyRef: chapterDirtyRef,
     setDraft: setChapterDraft, setDirty: setChapterDirty, setSaveState: setChapterSaveState,
     setLastSavedAt: setChapterLastSavedAt, setSaveMessage: setChapterSaveMessage })
@@ -1664,7 +1699,7 @@ export default function StudioWorkspace() {
         void refreshMemoryAfterWrite(queryClient, ['studio', 'memory-context', taskUiUserId, activeNovelId, live.activeSessionId])
       }
       if (event.type === 'tool.result' && event.ok) {
-        if (event.toolName === 'style_learn' || event.toolName === 'style_profile_extract') {
+        if (['style_learn', 'style_profile_extract', 'style_create', 'style_apply'].includes(event.toolName)) {
           void queryClient.invalidateQueries({ queryKey: ['studio', activeNovelId, 'style-learning'] })
         }
         if (event.toolName.startsWith('skill_') && !['skill_load', 'skill_catalog', 'skill_run_explain', 'skill_shared_invites'].includes(event.toolName)) {
@@ -2281,7 +2316,7 @@ export default function StudioWorkspace() {
       setWorkInspectorTab('context')
       setWorkRightOpen(true)
     }
-  }, [memorySpotlight, workspacePerspective, setIdeSidebarTab, setIdeTreeOpen, setWorkInspectorTab, setWorkRightOpen])
+  }, [memorySpotlight, setMobileView, workspacePerspective, setIdeSidebarTab, setIdeTreeOpen, setWorkInspectorTab, setWorkRightOpen])
 
   // 当前计划文档命中审查态时，正文区呈现绿(新增)/红(删除) diff（与章节审查一致，fix1）
   const activePlanPendingReview = useMemo(() => {
@@ -2297,6 +2332,9 @@ export default function StudioWorkspace() {
       null,
     [activeAgentTaskWindowId, agentTaskWindows],
   )
+  const viewingTask = !ink?.full && (desktopLayout ? workspacePerspective === 'work' : mobileView === 'assistant')
+  useTaskNotifications(taskUiUserId, viewingTask ? activeAgentTaskWindow?.sessionId ?? agentSessionId : null,
+    studioSettingsOpen, desktopLayout && workspacePerspective === 'work')
   const agentTaskSidebarItems = useMemo(
     () => agentTaskWindows.map((taskWindow) => ({
       id: taskWindow.sessionId ?? taskWindow.id,
@@ -3026,9 +3064,11 @@ export default function StudioWorkspace() {
     })
   }
 
+  const localCopies = useRef<ChapterLocalCopiesHandle>(null)
   const persistChapter = useChapterPersistence({
     activeNovelId, userId: taskUiUserId, scope: taskUiScope, chapterDraft, chapterDirty, chapterDraftStateRef, chapterDirtyStateRef: chapterDirtyRef,
     recoveryPending: Boolean(chapterDraftChoice), onSaveError: toast.error,
+    onReviewCopies: id => localCopies.current?.open(id),
     pendingChapterReviewsRef, setPendingChapterReviews,
     getSavedChapter: id => { const saved = queryClient.getQueryData<Chapter>(['studio-chapter', activeNovelId, id]); return saved ? buildChapterDraft(saved) : null },
     onAuthorSaved: (draft, saved, prior) => {
@@ -3049,6 +3089,7 @@ export default function StudioWorkspace() {
     selectedChapterIdStateRef, promptConfirmPendingChapterReview, setChapterSaveState, setChapterSaveMessage, setChapters, setSelectedTreeItemId, setSelectedChapterId, setChapterDraft, setChapterDirty, setChapterLastSavedAt, setCurrentNovel, syncStudioPayload,
   })
 
+  resolvedChapterCopy.current = persistChapter.resolveCopy
   const novelTransitionOwner = useMemo(() => ({ novelId: activeNovelId, scope: taskUiScope, userId: taskUiUserId }), [activeNovelId, taskUiScope, taskUiUserId])
   const switchWorkspaceNovel = useWorkspaceNovelTransition({
     owner: novelTransitionOwner, novelId: activeNovelId,
@@ -3075,6 +3116,7 @@ export default function StudioWorkspace() {
       checkOwner()
       if (pendingReviewBusyRef.current || novelSaveSettledRef.current) throw new Error('当前变更正在保存，请稍后再切换作品。')
       // Awaited saves may have received newer author input. Never discard it to navigate.
+      persistChapter.assertSettled()
       if (chapterDirtyRef.current || isNovelFormDirty(currentNovelStateRef.current, novelFormStateRef.current)) throw new Error('保存期间收到新输入，请稍后再切换作品。')
       flushPendingReviews(pendingChapterReviewsRef.current)
       // Keep outgoing task selection intact; the existing novel-change hydration
@@ -3416,16 +3458,44 @@ export default function StudioWorkspace() {
     })
   }
 
-  async function handleDeleteChapter() {
-    if (!chapterDraft) {
-      return
+  // Called before opening the prompt and again at dispatch. Dialog callbacks
+  // capture the proposed target, never the go-ahead to remove its newer state.
+  function canDeleteChapter(target: Pick<ChapterDraftState, 'id' | 'revision' | 'status'>, rollback?: ChapterPendingReview) {
+    const current = chaptersStateRef.current.find(item => item.id === target.id)
+    const active = chapterDraftStateRef.current
+    if (!taskUiUserId || useShellStore.getState().sessionUser?.id !== taskUiUserId
+      || chapterStreamOwnerRef.current !== chapterStreamOwner || workspaceOwnerRef.current !== documentOwner
+      || currentNovelStateRef.current?.id !== activeNovelId) return false
+    if ((!current && !(active?.localOnly && active.id === target.id)) || (current && (current.novelId !== activeNovelId
+      || current.revision !== target.revision || current.status === 'published')) || target.status === 'published'
+      || (active?.id === target.id && (active.revision !== target.revision || active.status === 'published'))) {
+      toast.error('章节状态已变化或已发布，请重新核对。')
+      return false
     }
-
-    // 审查拦截仅限待审查的那些章，其他章节可自由删除
-    if (pendingChapterReviews.some((item) => item.chapterId === chapterDraft.id)) {
+    const key = chapterRecoveryKey(taskUiUserId, activeNovelId, target.id)
+    const state = persistChapter.chapterState(target.id)
+    if (state.saving || hasChapterBuffer(key)) {
+      toast.error('章节还有正在输入或保存的内容，请稍后重试。')
+      return false
+    }
+    if (state.choosing) {
+      handleSelectChapter(target.id, { showInWork: true })
+      return false
+    }
+    if (state.failed || state.dirty || novelChapterCopies(taskUiUserId, activeNovelId, target.id).some(item => !item.kept)) {
+      localCopies.current?.open(target.id)
+      toast.error('请先核对这章的本机草稿。')
+      return false
+    }
+    if (pendingChapterReviewsRef.current.some(item => item.chapterId === target.id && item.id !== rollback?.id)) {
       promptConfirmPendingChapterReview('删除章节')
-      return
+      return false
     }
+    return !rollback || (rollback.chapterId === target.id && isCurrentChapterReview(rollback))
+  }
+
+  async function handleDeleteChapter() {
+    if (!chapterDraft || selectedChapterIdStateRef.current !== chapterDraft.id || !canDeleteChapter(chapterDraft)) return
 
     const deletingChapter = chapterDraft
     const currentIndex = chapters.findIndex((chapter) => chapter.id === deletingChapter.id)
@@ -3437,16 +3507,19 @@ export default function StudioWorkspace() {
 
     if (!deletingChapter.localOnly) {
       await deleteChapterDraft(activeNovelId, deletingChapter.id, deletingChapter.revision)
+      if (!canDeleteChapter(deletingChapter)) return
     }
 
     setChapters((current) => removeChapterAndCompact(current, deletingChapter.id))
-    setSelectedChapterId(fallbackChapter?.id ?? null)
-    setEditorChapterSettingsOpen(false)
-    setChapterDraft(null)
-    setChapterDirty(false)
-    setChapterLastSavedAt(null)
-    setChapterSaveState('idle')
-    setChapterSaveMessage(fallbackChapter ? '正在打开章节...' : '章节已删除。')
+    if (selectedChapterIdStateRef.current === deletingChapter.id) {
+      setSelectedChapterId(fallbackChapter?.id ?? null)
+      setEditorChapterSettingsOpen(false)
+      setChapterDraft(null)
+      setChapterDirty(false)
+      setChapterLastSavedAt(null)
+      setChapterSaveState('idle')
+      setChapterSaveMessage(fallbackChapter ? '正在打开章节...' : '章节已删除。')
+    }
 
     if (!deletingChapter.localOnly) {
       queryClient.removeQueries({
@@ -3606,7 +3679,7 @@ export default function StudioWorkspace() {
         : current,
     )
 
-    if (selectedChapterId === snapshot.chapter.id || chapterDraft?.id === snapshot.chapter.id) {
+    if (selectedChapterIdStateRef.current === snapshot.chapter.id) {
       setSelectedChapterId(snapshot.previousSelectedChapterId)
       setChapterDraft(restoredPreviousDraft)
       setChapterDirty(false)
@@ -3693,8 +3766,9 @@ export default function StudioWorkspace() {
           wordCountDelta: restoredChapter.wordCount - review.after.content.length,
         })
       } else {
+        if (!canDeleteChapter(review.after, review)) return
         await deleteChapterDraft(activeNovelId, review.after.id, review.after.revision)
-        if (!stillCurrent()) return
+        if (!stillCurrent() || !canDeleteChapter(review.after, review)) return
         syncLocalRollbackSnapshot(review.rollbackSnapshot)
       }
 
@@ -3738,6 +3812,7 @@ export default function StudioWorkspace() {
   // Agent 面板✕图标的拒绝入口：先弹自定义确认框，确认后才真正撤销
   function handleRequestRejectPendingChapterReview(review: ChapterPendingReview) {
     if (pendingChapterReviewBusy || !isCurrentChapterReview(review)) return
+    if (review.rollbackSnapshot.kind === 'remove_created_chapter' && review.before === null && !canDeleteChapter(review.after, review)) return
 
     const chapterTitle = review.after.title.trim() || '当前章节'
     setWorkspaceDialog({
@@ -4061,6 +4136,8 @@ export default function StudioWorkspace() {
 
     const owner = workspaceOwnerRef.current
     const reviews = [...pendingChapterReviews]
+    const deletions = reviews.filter(review => review.rollbackSnapshot.kind === 'remove_created_chapter' && review.before === null)
+    if (!deletions.every(review => canDeleteChapter(review.after, review))) return
     const planReviews = [...pendingPlanReviewsRef.current]
     setWorkspaceDialog({
       title: '撤销全部变更？',
@@ -4069,6 +4146,7 @@ export default function StudioWorkspace() {
       cancelLabel: '再想想',
       tone: 'danger',
       onConfirm: async () => {
+        if (!deletions.every(review => canDeleteChapter(review.after, review))) return
         for (const review of reviews) {
           if (workspaceOwnerRef.current !== owner) return
           await handleRevertPendingChapterReview(review)
@@ -4326,7 +4404,7 @@ export default function StudioWorkspace() {
       setIdeSidebarTab(tab)
       setIdeTreeOpen(true)
     }
-  }, [workspacePerspective, setIdeSidebarTab, setIdeTreeOpen, setWorkInspectorTab, setWorkRightOpen])
+  }, [workspacePerspective, setIdeSidebarTab, setIdeTreeOpen, setWorkInspectorTab, setWorkRightOpen, setMobileView])
 
   useEffect(() => {
     const destination = studioDestination(searchParams.get('settings'))
@@ -4435,7 +4513,7 @@ export default function StudioWorkspace() {
         && matchesTaskWindow(activeAgentTaskWindow, previousId) && matchesTaskWindow(activeAgentTaskWindow, currentId))) return
     }
     setWorkspacePerspective(historyVisit.perspective)
-    if (!desktopLayout) setMobileView(historyVisit.perspective === 'work' ? 'assistant' : 'editor')
+    if (!desktopLayout && !accountResume?.fields.studioView) setMobileView(historyVisit.perspective === 'work' ? 'assistant' : 'editor')
     // On mount and cross-work navigation the hydration effect already resolves this entry.
     if (previous.key !== location.key && previous.novelId === activeNovelId) {
       const taskId = readRememberedTask(agentTaskWindows, activeAgentTaskWindowId, historyVisit)
@@ -4582,6 +4660,7 @@ export default function StudioWorkspace() {
       return
     }
 
+    if (!canDeleteChapter(chapterDraft)) return
     setWorkspaceDialog({
       title: '确认删除章节',
       description: '章节删除后内容将会丢失，您真的确定要删除吗？',
@@ -4617,10 +4696,7 @@ export default function StudioWorkspace() {
       return
     }
 
-    if (pendingChapterReviews.some((item) => item.chapterId === chapterId)) {
-      promptConfirmPendingChapterReview('删除章节')
-      return
-    }
+    if (!canDeleteChapter(target)) return
 
     const targetTitle = target.title.trim() || `第 ${target.orderInVolume} 章`
     setWorkspaceDialog({
@@ -4637,6 +4713,7 @@ export default function StudioWorkspace() {
 
 
   const { handleCreateLocalVolume, handleMoveChapterInTree, handleMovePlanInTree, handleDeleteChapterById, handleRenameChapterById } = createCatalogActions({
+    canDeleteChapter,
     activeNovelId, volumes, chapters, chapterDirty, chapterDraft, selectedChapterId, savedPlanFiles,
     setVolumes, setChapters, setSelectedChapterId, setServerPlanFiles, setChapterSaveState,
     setChapterSaveMessage, syncStudioPayload, refreshWorkspaceAfterAgentWrite, handleChapterDraftChange, toast,
@@ -4741,13 +4818,16 @@ export default function StudioWorkspace() {
         if (split) localStorage.setItem(`chevoink:work-split-v2:${nextScope}`, split)
       } catch { /* Optional layout persistence. */ }
     }
-    if (taskLocationRef.current.novelId === activeNovelId && taskLocationRef.current.taskId === currentTaskWindow?.id) {
+    if (taskLocationRef.current.novelId === activeNovelId && taskLocationRef.current.taskId === (unassigned ? null : currentTaskWindow?.id)) {
       rememberWorkspaceVisit({ ...makeVisit(currentTaskWindow, workspacePerspective), taskId: sessionId, blankTask: false })
       setAgentSessionId(sessionId)
       activateTaskWindowId(sessionId)
     }
     setAgentTaskWindows((current) => {
       const matched = currentTaskWindow?.id
+      if(unassigned && taskLocationRef.current.novelId===activeNovelId && !current.some(task=>task.id===sessionId)){
+        return [createLocalAgentTaskWindow({id:sessionId,sessionId,title,temporary:false,loaded:true,createdAt:now,updatedAt:now}),...current]
+      }
       if (!matched) return current
       return current.map((taskWindow) => taskWindow.id === matched
         ? { ...taskWindow, id: sessionId, sessionId, localDraftId: taskWindow.localDraftId ?? taskWindow.id, title: taskWindow.customNamed ? taskWindow.title : title,
@@ -4782,13 +4862,15 @@ export default function StudioWorkspace() {
         if (split) localStorage.setItem(`chevoink:work-split-v2:${nextScope}`, split)
       } catch { /* Optional layout persistence. */ }
     }
-    if (taskLocationRef.current.novelId === activeNovelId && taskLocationRef.current.taskId === currentTaskWindow?.id) {
+    if (taskLocationRef.current.novelId === activeNovelId && taskLocationRef.current.taskId === (unassigned ? null : currentTaskWindow?.id)) {
       rememberWorkspaceVisit({ ...makeVisit(currentTaskWindow, workspacePerspective), taskId: createdSession.id, blankTask: false })
       setAgentSessionId(createdSession.id)
       activateTaskWindowId(createdSession.id)
     }
     setAgentTaskWindows((current) =>
-      taskLocationRef.current.novelId !== activeNovelId ? current : current.map((taskWindow) =>
+      taskLocationRef.current.novelId !== activeNovelId ? current : unassigned ?
+        (current.some(task=>task.id===createdSession.id) ? current : [buildAgentTaskWindowFromSession(createdSession),...current])
+        : current.map((taskWindow) =>
         taskWindow.id === currentTaskWindow?.id
           ? {
               ...taskWindow,
@@ -4943,7 +5025,7 @@ export default function StudioWorkspace() {
         onSelectAsset={setSelectedCoverId}
         onApplyAsset={asset => coverSelectMutation.mutate(asset)}
         onDownloadAsset={handleDownloadCoverAsset}
-        onClose={modal ? closeToolPanel : () => setMobileView(mobileBackView)}
+        onClose={modal ? closeToolPanel : pocket.route==='detail'?pocket.back:()=>setMobileView(mobileBackView)}
       />
     )
   }
@@ -5094,7 +5176,20 @@ export default function StudioWorkspace() {
     && pendingMobileNovelAction.epoch === workspaceOwnerRef.current.epoch
     ? mobileActions.find(action => action.key === pendingMobileNovelAction.key)
     : undefined
-  const inkOutlet = <InkWorkspace sessionId={activeAgentTaskWindow?.sessionId ?? undefined} workspace={{
+  // Only send offsets from the same saved, visible chapter. A selection
+  // may outlive a document switch or belong to an unsaved revision.
+  const savedChapter = chapterQuery.data
+  const inkChapter = readingChapter && workPanelReady && !switchingWork && !chapterQuery.isError &&
+    !studioSettings && !chapterStreamingPreview && savedChapter && savedChapter.novelId === activeNovelId &&
+    savedChapter.id === selectedChapterId && selectionChapter?.id === savedChapter.id && !selectionChapter.localOnly &&
+    selectionChapter.revision === savedChapter.revision && selectionChapter.content === savedChapter.content &&
+    Number.isSafeInteger(Date.parse(savedChapter.updatedAt)) && Date.parse(savedChapter.updatedAt) >= 0
+    ? { id: savedChapter.id, savedAt: Date.parse(savedChapter.updatedAt),
+        ...(capturedSelection?.source === selectionSource && editorSelection.start >= 0 &&
+          editorSelection.end > editorSelection.start && editorSelection.end <= savedChapter.content.length &&
+          savedChapter.content.slice(editorSelection.start, editorSelection.end) === editorSelection.text &&
+          { start: editorSelection.start, end: editorSelection.end }) } : undefined
+  const inkOutlet = <InkWorkspace chapter={inkChapter} setting={studioSettings?.section} phone={pocket.phone} sessionId={activeAgentTaskWindow?.sessionId ?? undefined} workspace={{
     owner: taskUiUserId, novelId: activeNovelId, sessionId: agentSessionId, draftScope: taskUiScope,
     ready: workPanelReady && !switchingWork && !agentSessionsResolving && !sessionResolutionError && !workspaceDialogBusy &&
       !studioQuery.isError && activeAgentTaskWindow?.sessionId === agentSessionId,
@@ -5134,6 +5229,17 @@ export default function StudioWorkspace() {
     return 'selected'
   }} />
   const mobileConversationOwner = workspaceOwnerRef.current
+  const chapterCopiesPanel = taskUiUserId && workPanelReady && <ChapterLocalCopies ref={localCopies} key={JSON.stringify([taskUiUserId, activeNovelId])}
+    userId={taskUiUserId} novelId={activeNovelId} chapters={chapters} mobile={!desktopLayout}
+    showTrigger={!ink?.full && !studioSurface && !studioSettingsOpen && !switchingWork && (desktopLayout ||
+      (!mobileMoreOpen && !pocket.visible && (mobileView === 'editor' || mobileView === 'chapters')))}
+    keep={persistChapter.keepLocal} openEditor={({ key, copy, chapterId }) => {
+      if (novelChapterCopies(taskUiUserId, activeNovelId, chapterId).some(entry => entry.copy.slot === copy.slot && !entry.kept)) {
+        reopenChapterCopy(key, copy)
+        bumpChapterRecoveryVersion(version => version + 1)
+        handleSelectWorkChapter(chapterId)
+      }
+    }} />
   return (
     <>
       <div
@@ -5143,8 +5249,39 @@ export default function StudioWorkspace() {
       >
         <SiteAnnouncements scope="studio" ready={workPanelReady && !switchingWork && !agentSessionsResolving && !studioSettingsOpen} />
         {!desktopLayout && inkOutlet}
+        {!desktopLayout && pocket.phone && <>
+          {/* Shared across all four tabs, outside their animated and lazy content. */}
+          {!studioSurface && (pocket.ink || pocket.route === 'tools' || (!pocket.route && mobilePrimary)) && (
+            <button type="button" className="ink-round ink-navigation-trigger" data-studio-mobile-primary-control
+              aria-label="打开创作区导航" aria-controls="studio-mobile-navigation" aria-haspopup="dialog"
+              aria-expanded={mobileMoreOpen} onClick={() => setMobileMoreOpen(true)}
+              {...(mobileMoreOpen ? { inert: '' as const } : {})} />
+          )}
+          <PocketTools nav={pocket} title={novelForm?.title.trim()||currentNovel.title||'未命名作品'}
+            key={activeNovelId} switchingWork={switchingWork} canOpen={allowInspectorTab}
+            metadata={<Suspense fallback={<StudioPaneSkeleton label="正在打开作品管理" />}><MetaPanel
+                  mobile
+                  novelForm={novelForm}
+                  coverUrl={currentNovel.coverUrl}
+                  message={novelSaveState === 'idle' ? '' : novelSaveDisplayMessage}
+                  saving={saveNovelMutation.isPending}
+                  onChange={setNovelForm}
+                  onRequestVisibilityAction={handleRequestNovelVisibilityAction}
+                  onRequestStatusAction={handleRequestNovelStatusAction}
+                  detailPreviewHref={detailPreviewHref}
+                  onOpenCover={()=>{pocket.enter('cover');setMobileView('cover')}}
+                  onCoverFile={handleOpenCoverCropDialog}
+                  onSave={handleSaveNovel}
+                  onRequestDelete={handleRequestDeleteNovel}
+                  deleting={deleteNovelMutation.isPending}
+                  onClose={pocket.back}
+                /></Suspense>} owner={taskUiUserId??undefined} actions={mobileActions} settings={()=>openStudioSettings()} voiceSettings={()=>openStudioSettings('language-packs')} operations={()=>openStudioSettings('operations')}/>
+          <PhoneTabs nav={pocket} />
+        </>}
         {!desktopLayout && <div
           ref={mobileSwipe.root}
+          data-mobile-page={pocket.phone ? mobileView : undefined}
+          data-phone-route={pocket.route||undefined}
           aria-hidden={ink?.full || undefined}
           style={ink?.full ? { visibility: 'hidden' } : undefined}
           data-studio-content-focus tabIndex={-1}
@@ -5154,23 +5291,28 @@ export default function StudioWorkspace() {
           {...mobileSwipe.handlers}
         >
           <div
-            ref={node => { node?.toggleAttribute('inert', mobileMotion && mobileMoreOpen) }}
+            ref={node=>{pocket.content.current=node;node?.toggleAttribute('inert', (mobileMotion||pocket.phone) && (mobileMoreOpen||pocket.visible))}}
             className="studio-mobile-motion-main flex min-h-0 flex-1 flex-col"
           >
           {arrivedMobileNovelAction && <MobileNovelActionHandoff key={arrivedMobileNovelAction.key} run={() => {
             setPendingMobileNovelAction(null)
             arrivedMobileNovelAction.action()
           }} />}
-          {mobileView !== 'cover' && <StudioMobileHeader
+          {mobileView !== 'cover' && <StudioMobileHeader sharedNavigation={pocket.phone}
+              work={pocket.phone&&mobileView==='editor'?{
+                title:novelForm?.title.trim()||currentNovel.title||'未命名作品',
+                busy:switchingWork,open:pocket.openWork,
+              }:undefined}
             view={mobileView}
             animatedTabs={mobileMotion}
             navigationOpen={mobileMoreOpen}
             onOpenNavigation={() => setMobileMoreOpen(true)}
-            onBack={() => setMobileView(mobileBackView)}
-            backLabel={mobileBackView === 'editor' ? '返回写作' : '返回工作台'}
+            onBack={() => pocket.route==="detail" ? pocket.back() : setMobileView(mobileBackView)}
+            backLabel={pocket.route==='detail'?'返回更多':mobileBackView === 'editor' ? '返回写作' : '返回工作台'}
             onExit={() => navigate('/')}
             onSelectView={selectMobileView}
           />}
+          {chapterCopiesPanel}
           <div ref={lockOutgoingContent} aria-busy={switchingWork} className={cn('mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pl-[var(--safe-left,0px)] pr-[var(--safe-right,0px)]', mobileMotion && mobilePrimary && 'studio-mobile-tab-pages')}>
             <Suspense fallback={<StudioPaneSkeleton label="正在打开创作面板" />}>
 
@@ -5242,13 +5384,13 @@ export default function StudioWorkspace() {
 
             {mobileView === 'memory' && !phoneRequired && featureFlags.memory2 ? (
               <div className="min-h-0 flex-1 overflow-hidden border-t border-[var(--border-subtle)]">
-                <MemoryGraph key={currentNovel.id} novelId={currentNovel.id} active={agentRunState.active} />
+                {pocket.phone?<AgentMemoryCenter pocket withGraph initialGraph sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} scrollable={false} onOpenDetail={openContextDetails}/>:<MemoryGraph key={currentNovel.id} novelId={currentNovel.id} active={agentRunState.active} />}
               </div>
             ) : null}
 
             {mobileView === 'context' && !phoneRequired ? (
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-[var(--border-subtle)]">
-                <AgentMemoryCenter sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} scrollable={false} onOpenDetail={openContextDetails} />
+                <AgentMemoryCenter pocket={pocket.phone} withGraph={!!featureFlags.memory2} sessionId={memorySessionId} novelId={currentNovel.id} active={agentRunState.active} scrollable={false} onOpenDetail={openContextDetails} />
               </div>
             ) : null}
 
@@ -5290,14 +5432,15 @@ export default function StudioWorkspace() {
 
           </div>
           <StudioMobileNavigation
-            push={mobileMotion}
+            shortcuts={pocket.phone?<PhoneTabs nav={pocket} drawer/>:undefined}
+            push={mobileMotion && !ink?.full && !pocket.visible}
             open={mobileMoreOpen}
             onClose={() => setMobileMoreOpen(false)}
             onClosed={openFeedbackAfterNavigation}
             onCreateNovel={handleCreateWorkspaceNovel}
             creatingNovel={createNovelMutation.isPending}
-            onOpenSettings={() => openStudioSettings()}
-            accountCard={<StudioMobileAccountCard onManageUsage={() => {
+            onOpenSettings={() => pocket.openSettings(()=>openStudioSettings())}
+            accountCard={<StudioMobileAccountCard pocket={pocket.phone} onManageUsage={() => {
               setMobileMoreOpen(false)
               openStudioSettings('usage')
             }} onOpenProfile={() => {
@@ -5320,9 +5463,10 @@ export default function StudioWorkspace() {
               activeSessionId={agentSessionId ?? activeAgentTaskWindowId}
               onCreateSessionInNovel={handleCreateTaskInNovel}
               onClose={() => setMobileMoreOpen(false)}
-              onSelectNovel={handleSelectWorkspaceNovel}
-              onSelectNovelAction={handleSelectMobileNovelAction}
+              onSelectNovel={id=>{pocket.leave();handleSelectWorkspaceNovel(id)}}
+              onSelectNovelAction={(...args)=>{pocket.leave();handleSelectMobileNovelAction(...args)}}
               onSelectSession={session => {
+                pocket.leave()
                 setMobileView('assistant')
                 setWorkspacePerspective('work')
                 if (session.novelId === activeNovelId) void handleSelectAgentTaskWindow(session.id, { perspective: 'work' })
@@ -5389,6 +5533,7 @@ export default function StudioWorkspace() {
             novelStatus={novelForm?.status}
             onToggleNovelCompletion={handleToggleNovelCompletion}
           />
+          {chapterCopiesPanel}
           <div className="flex min-h-0 flex-1">
             <StudioDesktopRail onOpenSettings={(section, trigger) => {
               settingsTrigger.current = trigger
@@ -5702,6 +5847,11 @@ export default function StudioWorkspace() {
         )}
         <StudioDesktopInvite open={studioSurface?.kind === 'invite'} autoCopy={navigationType === 'PUSH'} onClose={closeStudioSurface} />
         <StudioSettingsDialog
+          directTool={pocket.phone && !pocket.index && studioSettings?.depth===1 &&
+            (studioSettings.section==='operations' || pocket.directTool)
+            ? (pocket.active==='tools' ? 'more' : 'workspace') : undefined}
+          phoneIndex={pocket.phone&&pocket.index}
+          setPhoneIndex={pocket.phone?pocket.setIndex:undefined}
           open={studioSettingsOpen}
           section={studioSettings?.section ?? 'general'}
           focus={studioSettings?.focus}

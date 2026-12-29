@@ -1,0 +1,57 @@
+[data-composer-reference][data-touch-reference] {
+  height:34px;
+  padding-inline:8px 0;
+  vertical-align:middle;
+}
+[data-composer-reference][data-touch-reference]>span:first-child {
+  display:block;
+  margin-right:5px;
+}
+[data-touch-reference]>[data-remove-composer-reference] {
+  height:32px;
+  width:32px;
+  margin:0;
+  border-radius:50%;
+  touch-action:manipulation;
+}
+[data-touch-reference]>[data-remove-composer-reference]>span {
+  display:block;
+  font-size:19px;
+  font-weight:400;
+  line-height:1;
+}
+[data-composer-toolbar] button[data-touch-goal-cancel] {
+  width:34px;
+  height:40px;
+  border-radius:50%;
+  touch-action:manipulation;
+}
+[data-composer-toolbar] span:has(>button[data-touch-goal-cancel]) {
+  gap:4px;
+  margin-right:6px;
+}
+[data-composer-toolbar] button[data-touch-goal-cancel]+button {margin-left:0}
+button[data-touch-goal-cancel]>svg:first-child {display:none}
+button[data-touch-goal-cancel]>svg:last-child {opacity:1;width:17px;height:17px}
+[data-touch-reference]>button:active,
+[data-composer-toolbar] button[data-touch-goal-cancel]:active {
+  background:color-mix(in srgb,currentColor 10%,transparent);
+}
+/* Keep both pieces of model information visible next to the wider cancel button. */
+@media (max-width:409px) {
+  [data-composer-toolbar] span:has(>button[data-touch-goal-cancel]) {
+    margin-right:2px;
+    gap:1px;
+  }
+  [data-pocket-composer] [data-composer-toolbar]:has([data-touch-goal-cancel]) summary[aria-label="模型档位"] {
+    flex-direction:column;
+    justify-content:center;
+    min-width:32px;
+    padding:0;
+    gap:1px;
+    font-size:13px;
+    line-height:1.2;
+  }
+  [data-pocket-composer] [data-composer-toolbar]:has([data-touch-goal-cancel]) summary[aria-label="模型档位"]>svg {display:none}
+  [data-pocket-composer] [data-composer-toolbar]:has([data-touch-goal-cancel]) summary[aria-label="模型档位"]>span {max-width:100%;line-height:1.2}
+}

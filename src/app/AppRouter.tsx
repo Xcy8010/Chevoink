@@ -3,7 +3,7 @@ import { Suspense, useEffect, useLayoutEffect, useRef, useState, type PropsWithC
 import { useQueryClient } from '@tanstack/react-query'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType, type Location } from 'react-router-dom'
 
-import { AppNavigationTypeContext } from '@/app/navigation-type'
+import { AppNavigationTypeContext, AccountTrailContext, usePhoneAccountTrail } from '@/app/navigation-type'
 import { appRoutes } from '@/app/route-config'
 import AccountAccessGate from '@/app/routes/AccountAccessGate'
 import AuthPage from '@/app/routes/AuthPage'
@@ -72,6 +72,13 @@ export function AppRoutes() {
   const checkingSession = useShellStore(state => state.authStatus === 'checking')
   const signedOut = useShellStore(state => state.explicitlySignedOut)
   const guest = useShellStore(state => state.authStatus === 'guest')
+  // Only an initial, unqualified guest visit starts mobile Studio. In-app
+  // navigation to the community, auth returns, deep links and back remain intact.
+  const [phoneLaunch] = useState(() => {
+    if (path || location.search || location.hash || navigationType !== 'POP' || !isMobileClientPlatform()) return null
+    const visit = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
+    return visit?.type === 'back_forward' ? null : location.key
+  })
   const [entryKey] = useState(() => {
     const load = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
     const enteringSite = !path && !location.search && !location.hash && navigationType === 'POP'
@@ -87,6 +94,8 @@ export function AppRoutes() {
   const authPolicy = isAuthPolicyLocation(location)
   const authLocation = authMode ? location : authPolicy ? previousAuth.current : null
   const hasOverlay = Boolean(authMode || studioBlocked)
+  const accountTrail = usePhoneAccountTrail(location, navigationType, viewer ?? null,
+    checkingSession || hasOverlay || authPolicy)
   useLayoutEffect(() => {
     if (authMode) previousAuth.current = location
     else if (!authPolicy) previousAuth.current = null
@@ -106,6 +115,10 @@ export function AppRoutes() {
   const background = hasOverlay ? (canShowPrevious ? previous : fallbackPage) : location
   const closeOverlay = () => navigate(background, { replace: true })
 
+  if (phoneLaunch !== null && phoneLaunch === location.key && !path) {
+    if (checkingSession) return null
+    if (guest) return <Navigate to="/studio" state={{ studioStart: true }} replace />
+  }
   if (webEntry) {
     if (checkingSession) return null
     if (viewer && !isMobileClientPlatform()) return <Navigate to="/studio" replace />
@@ -116,6 +129,7 @@ export function AppRoutes() {
     <AccountAccessGate studioPhoneRequired={studioPhoneRequired}>
       {/* Routes supplies a fixed location to preserve the page under an auth overlay, which masks the router action. */}
       <AppNavigationTypeContext.Provider value={hasOverlay ? null : navigationType}>
+        <AccountTrailContext.Provider value={accountTrail}>
         <Routes location={background}>
           {appRoutes.map((route) => {
             // Reuse the revealed boundary while a web page loads its first chunk.
@@ -145,6 +159,7 @@ export function AppRoutes() {
             />
           })}
         </Routes>
+        </AccountTrailContext.Provider>
       </AppNavigationTypeContext.Provider>
       {authLocation && !checkingSession && <AccountDialogVisibility.Provider value={!authPolicy}>
         {/* The form stays mounted on its original history entry while its legal document is open. */}

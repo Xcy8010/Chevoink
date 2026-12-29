@@ -1,3 +1,5 @@
+import { directReview } from './ink-assistant-direct.fixture.js'
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { describe, expect, it } from 'vitest'
 import { address, fixture, origin, receipt } from './ink-assistant.fixture.js'
 
@@ -52,9 +54,11 @@ describe('only explicit commitments are eligible for result notifications', () =
     expect(await f.service.notification('a', turnId, true, false)).toBeNull()
     expect(await f.service.notification('a', turnId, false, true)).toBeNull()
     expect(await f.service.notification('b', turnId, false, false)).toBeNull()
+    directReview(f, { name: 'agreement_cancel', args: { kind: 'watch', text: '灯光再次出现' } })
+    queueTools(f, [[discover('agreement_cancel')], [nativeCall('agreement_cancel', { agreementId: id })]])
     await f.say('停止关注灯光再次出现', 'book')
     expect(await f.boot().notification('a', turnId, false, false)).toBeNull()
-    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.post).toHaveBeenCalledTimes(4)
   })
 
   it.each([undefined, 2, 0, -1, 1.25, '1', null])('never promotes a suggestion with an absent or invalid index %j', async watch => {

@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { useEffect, useMemo, useRef } from 'react'
 import { Maximize, Minus, Plus } from 'lucide-react'
 import type { MemoryGraphNode } from '../../../../shared/contracts/index.js'
@@ -244,7 +245,7 @@ export default function MemoryGraphGalaxy({ nodes, edges, points, selectedId, on
     redrawRef.current()
   }
   return <div className="memory-galaxy">
-    <canvas ref={canvasRef} tabIndex={0} role="img" aria-label="三维星系关系网，拖动或方向键旋转，滚轮或加减键缩放" />
+    <canvas ref={canvasRef} tabIndex={0} role="img" aria-label={isHandheldUI()?'三维星系关系网，拖动旋转，双指缩放':'三维星系关系网，拖动或方向键旋转，滚轮或加减键缩放'} />
     <div className="memory-graph-controls memory-galaxy-controls" aria-label="星系视图控制">
       <button type="button" title="放大" aria-label="放大星系" onClick={() => zoom(1.25)}><Plus size={16} /></button>
       <button type="button" title="缩小" aria-label="缩小星系" onClick={() => zoom(0.8)}><Minus size={16} /></button>

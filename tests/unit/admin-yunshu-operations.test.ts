@@ -45,6 +45,43 @@ it('shares a sanitized snapshot across usage, record pagination, kind filters, h
   first.records.items[0].modelName = 'caller-change'
   expect((await f.service.operations(query())).records.items[0].modelName).toBe('upstream-model')
 })
+it('does not infer a zero bill from an incomplete page, and recovers after a complete refresh', async () => {
+  const f = fixture()
+  f.fetcher.mockResolvedValueOnce(json([{ token_id: 7 }])).mockResolvedValueOnce(json({ page: 1, page_size: 100, total: 2, items: [] }))
+  const incomplete = await f.service.operations(query({ view: 'cost' }))
+  expect(incomplete).toMatchObject({ paginationComplete: false, cost: { deductionQuota: null, refundQuota: null, netQuota: null } })
+  f.advance()
+  const recovered = await f.service.operations(query({ view: 'cost' }))
+  expect(recovered).toMatchObject({ paginationComplete: true, cost: { deductionQuota: '250000', refundQuota: '0', netQuota: '250000' } })
+})
+
+it('surfaces invalid page identity and clock timeouts as distinct, recoverable failures without exposing provider text', async () => {
+  const f = fixture()
+  f.fetcher.mockResolvedValueOnce(json([{ token_id: 7 }]))
+    .mockRejectedValueOnce(new DOMException('private-detail', 'TimeoutError'))
+    .mockResolvedValueOnce(json({ page: 2, page_size: 100, total: 0, items: [] }))
+    .mockResolvedValueOnce(new Response('private-detail', {status: 502}))
+  for (const reason of ['超时', '分页', '服务暂不可用']) {
+    const failed = await f.service.operations(query())
+    expect(failed).toMatchObject({ state: 'error', observedAt: null, cost: { netQuota: null } })
+    expect(failed.message).toContain(reason)
+    expect(JSON.stringify(failed)).not.toContain('private-detail')
+  }
+  expect((await f.service.operations(query())).cost.netQuota).toBe('250000')
+})
+
+it('retains the last complete same-period snapshot when a drifting refresh changes pagination', async () => {
+  const f = fixture()
+  const original = await f.service.operations(query())
+  f.advance()
+  const items = Array.from({ length: 100 }, (_, i) => row({ request_id: 'new-' + i }))
+  f.fetcher.mockResolvedValueOnce(json({ page: 1, page_size: 100, total: 101, items }))
+    .mockResolvedValueOnce(json({ page: 2, page_size: 100, total: 102, items: [row(), row({ request_id: 'new-101' })] }))
+  const stale = await f.service.operations(query())
+  expect(stale).toMatchObject({ state: 'stale', observedAt: original.observedAt, records: original.records, cost: { netQuota: '250000' } })
+  expect(stale.message).toContain('分页')
+})
+
 it('reports passive stream errors, unknown outcomes and only positive duration samples', async () => {
   const f = fixture([row({ use_time: 2 }), row({ request_id: 'stream-error', use_time: 4, other: JSON.stringify({ stream_status: { status: 'error', end_error: 'private-error' } }) }), row({ request_id: 'unobserved', use_time: 0, is_stream: false }), row({ type: 5, request_id: 'error', use_time: 8 }), row({ type: 6, request_id: 'refund', use_time: 99 })])
   const value = await f.service.operations(query({ view: 'health' }))

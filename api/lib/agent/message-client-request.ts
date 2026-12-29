@@ -24,14 +24,18 @@ export function authorRequestModel(run: RequestRun): AuthorRequestModel | undefi
   }
 }
 
+export function historyRequestSource(record: MessageRecord) {
+  const saved = object(record.run.startRequest)
+  const steering = object(saved?.authorSteering)
+  return steering?.sourceMessageId === record.id ? object(steering.admission) : record.run.messages[0]?.id === record.id ? saved : null
+}
+
 /** Read-only correlation from an already-owned, persisted admission. No request authority is inferred. */
 export function historyClientRequest(record: MessageRecord, userId: string): Pick<AgentUIMessage, 'clientRequestId' | 'liveInput' | 'requestModel'> {
   if (record.role !== 'user' || record.run.userId !== userId) return {}
   if (record.id.startsWith('live-')) return { liveInput: true, clientRequestId: record.id.slice(5) }
-  const saved = object(record.run.startRequest)
-  const steering = object(saved?.authorSteering)
   const first = record.run.messages[0]?.id === record.id
-  const source = steering?.sourceMessageId === record.id ? object(steering.admission) : first ? saved : null
+  const source = historyRequestSource(record)
   const requestModel = first ? authorRequestModel(record.run) : undefined
   return {
     ...(typeof source?.clientRequestId === 'string' ? { clientRequestId: source.clientRequestId } : {}),

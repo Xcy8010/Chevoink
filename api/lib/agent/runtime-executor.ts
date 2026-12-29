@@ -73,7 +73,7 @@ import { loadPersonalizationContext, projectPersonalizedMessages } from './perso
 import { STALE_PERSONALIZATION_REQUEST } from './runtime-personalization.js'
 import { executeDurablePublicWeb, isDurablePublicWebOperation, prepareDurablePublicWeb } from './runtime-public-web.js'
 import { isTextOnlyModel, textOnlyWebQuestionGuidance } from './public-web-verification.js'
-import { markRunInputsConsumed, readPendingRunInputs } from './live-run-input.js'
+import { markRunInputsConsumed, pendingRunInputRows, readPendingRunInputs } from './live-run-input.js'
 import { LIVE_INPUT_CONTINUE_GUIDANCE, LIVE_INPUT_REPLY_GUIDANCE, LIVE_INPUT_RESUME_GUIDANCE, liveInputReference } from './goal-steering-message.js'
 import { isPlainRunContinuation } from '../../../shared/contracts/agent-queue.js'
 import { liveAttachmentToolAllowed } from './runtime-live-attachments.js'
@@ -260,9 +260,16 @@ async function consumeLiveRunInputs(token: RunLeaseToken, signal: AbortSignal) {
     const run = await tx.agentRun.findUniqueOrThrow({ where: { id: token.runId }, select: { novelId: true, sessionId: true,
       modelTier: true, customModelId: true, reasoningEffort: true } })
     const scope = { runId: token.runId, userId: token.userId, novelId: run.novelId, sessionId: run.sessionId }
-    const inputs = await readPendingRunInputs(tx, scope)
-    if (!inputs.length) return null
+    const rows = await pendingRunInputRows(tx, scope)
+    if (!rows.length) return null
     const { frame, configuration } = await readExecutionStateInTransaction(tx, token.taskRootId)
+    // Reconcile dispatched work before reading references. Only a prepared
+    // tool could be redirected, subject to deferUnsentTool's full checks below.
+    if (frame.state.phase !== 'idle' && (!frame.state.pendingOperationId || !await tx.agentOperation.findFirst({
+      where: { id: frame.state.pendingOperationId, taskRootId: token.taskRootId, kind: 'tool', status: 'prepared' }, select: { id: true },
+    }))) return null
+    const inputs = await readPendingRunInputs(tx, scope, rows)
+    if (!inputs.length) return null
     const redirect = inputs.some(input => !isPlainRunContinuation(input))
     const reason = '作者补充了新要求，本次操作未执行。请先阅读最新消息，再决定是否需要执行。'
     if (frame.state.phase !== 'idle') {
@@ -304,6 +311,15 @@ async function consumeLiveRunInputs(token: RunLeaseToken, signal: AbortSignal) {
   return withRunLease(token, async tx => {
     const { frame } = await readExecutionStateInTransaction(tx, token.taskRootId)
     if (frame.snapshotHash !== candidate.frame.snapshotHash || frame.revision !== candidate.frame.revision) return null
+    // Attachment materialization runs outside this transaction. Never commit
+    // a cached excerpt after its revision or permission changed.
+    const referenced = candidate.inputs.filter(item => item.contextRefs?.length)
+    if (referenced.length) {
+      const rows = await pendingRunInputRows(tx, candidate.scope, referenced.map(item => item.id))
+      const current = await readPendingRunInputs(tx, candidate.scope, rows)
+      if (current.length !== referenced.length || current.some((item, index) =>
+        item.id !== referenced[index].id || item.referenceData !== referenced[index].referenceData)) return frame
+    }
     const saved = await saveExecutionStateInTransaction(tx, token, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
       snapshot: { ...frame.state, ...(!continuing ? { liveInputPhase: 'reply' as const,
         liveInputAttachments: [...(frame.state.liveInputPhase === 'reply' ? frame.state.liveInputAttachments ?? [] : []), ...delivered.flatMap(item => item.attachments)] } : {}),

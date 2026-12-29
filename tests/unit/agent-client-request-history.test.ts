@@ -189,3 +189,22 @@ it.each([undefined, 20])('restores returned reasoning and receipts without chang
   expect(JSON.stringify(history)).toContain('private analysis')
   expect(records).toEqual(original)
 })
+
+it.each([undefined, 20])('projects a verified context label in both owned history queries without leaking source data (runLimit=%s)', async runLimit => {
+  const refs = [{ kind: 'create_skill' as const, id: 'create_skill', offset: 0 }]
+  const startRequest = withHumanAdmission({ ...request, contextRefs: refs })
+  const run = { id: 'run', sessionId: 'session', novelId: 'novel', userId: 'owner', startRequest,
+    runtimeProtocolVersion: 0, taskRoot: null, status: 'completed', finishedAt: null, goalExecution: null, messages: [{ id: 'author' }] }
+  const row = { id: 'author', role: 'user', sessionId: 'session', runId: 'run', parts: [{ type: 'text', text: request.prompt }], createdAt: new Date(0), run }
+  db.agentMessage.findMany.mockResolvedValueOnce([row])
+  const names = vi.spyOn(await import('../../api/lib/agent/context-refs'), 'contextRefLabels')
+    .mockImplementationOnce(async (_owner, items) => new Map(items.map(item => [item, '创建技能'])))
+  try {
+    const history = await listLoopSessionMessages('owner', 'session', { runLimit })
+    expect(history.messages[0].contextLabels).toEqual([{ kind: 'create_skill', offset: 0, name: '创建技能' }])
+    expect(names).toHaveBeenCalledTimes(1)
+    expect(history.messages[0].parts).toEqual(row.parts)
+    expect(JSON.stringify(history)).not.toContain('contextRefs')
+    expect(JSON.stringify(history)).not.toContain('humanAdmission')
+  } finally { names.mockRestore() }
+})

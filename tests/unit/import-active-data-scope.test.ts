@@ -48,6 +48,38 @@ beforeEach(() => {
 })
 
 describe('import archival: bounded creative data scope', () => {
+  it('fences a recovery under the shared lock, advancing only the owned active chapter revision', async () => {
+    const committed = vi.fn()
+    const before = { ...chapter, updatedAt: new Date('2026-01-01') }
+    db.chapter.findFirst.mockResolvedValueOnce(before).mockResolvedValueOnce({ ...before, revision: 5 })
+    await expect(updateChapterData('u', 'n', 'c', { expectedRevision: 4, fenceUnconfirmed: true }, committed))
+      .resolves.toMatchObject({ revision: 5, publishedRevision: 2, content: chapter.content, updatedAt: before.updatedAt.toISOString() })
+    expect(db.$queryRaw).toHaveBeenCalledBefore(db.chapter.updateMany)
+    expect(db.chapter.updateMany).toHaveBeenCalledExactlyOnceWith({
+      where: { AND: [{ id: 'c', authorId: 'u', novelId: 'n', revision: 4 }, activeChapterScope('n')] },
+      data: { revision: { increment: 1 }, updatedAt: before.updatedAt },
+    })
+    expect(db.novel.update).not.toHaveBeenCalled()
+    expect(db.chapter.findMany).not.toHaveBeenCalled()
+    expect(committed).not.toHaveBeenCalled()
+  })
+
+  it('rejects unversioned, mixed, stale, no-longer-owned and no-longer-active recovery fences', async () => {
+    const committed = vi.fn()
+    db.chapter.findFirst.mockResolvedValue(chapter)
+    const request = { expectedRevision: 4, fenceUnconfirmed: true as const }
+    for (const payload of [{ fenceUnconfirmed: true as const }, { ...request, content: 'smuggled' }]) {
+      await expect(updateChapterData('u', 'n', 'c', payload, committed)).rejects.toMatchObject({ status: 400 })
+    }
+    await expect(updateChapterData('u', 'n', 'c', { ...request, expectedRevision: 3 }, committed)).rejects.toMatchObject({ status: 409 })
+    db.novel.findUnique.mockResolvedValueOnce(novel).mockResolvedValueOnce({ ...novel, authorId: 'new owner' })
+    await expect(updateChapterData('u', 'n', 'c', request, committed)).rejects.toMatchObject({ code: 'NOVEL_FORBIDDEN' })
+    expect(db.chapter.updateMany).not.toHaveBeenCalled()
+    db.chapter.updateMany.mockResolvedValue({ count: 0 })
+    await expect(updateChapterData('u', 'n', 'c', request, committed)).rejects.toMatchObject({ code: 'CHAPTER_REVISION_CONFLICT' })
+    expect(committed).not.toHaveBeenCalled()
+  })
+
   it('waits for the shared lock before even reading an empty-book default volume', async () => {
     let release!: (rows: Array<{ id: string }>) => void
     db.$queryRaw.mockReturnValue(new Promise(resolve => { release = resolve }))
@@ -147,11 +179,62 @@ describe('import archival: bounded creative data scope', () => {
     for (const key of ['publishedTitle', 'publishedSummary', 'publishedContent', 'publishedRevision', 'publishedWordCount', 'publishedAt']) expect(data[key]).toBeUndefined()
   })
 
+  it.each([undefined, 4])('rechecks a normalized no-op under the import lock without writes or events (expectedRevision=%s)', async expectedRevision => {
+    db.chapter.findFirst.mockResolvedValue(chapter)
+    const committed = vi.fn()
+    const result = await updateChapterData('u', 'n', 'c', {
+      expectedRevision, title: '第1章《Draft title》', content: chapter.content, status: 'published', visibility: 'public',
+    }, committed)
+    expect(result).toMatchObject({ revision: 4, content: chapter.content, publishedRevision: 2 })
+    expect(db.$queryRaw).toHaveBeenCalledOnce()
+    expect(db.chapter.findFirst).toHaveBeenLastCalledWith({ where: { id: 'c', ...activeChapterScope('n'), revision: 4 } })
+    expect(db.chapter.updateMany).not.toHaveBeenCalled()
+    expect(db.chapter.findMany).not.toHaveBeenCalled()
+    expect(db.novel.update).not.toHaveBeenCalled()
+    expect(committed).not.toHaveBeenCalled()
+  })
+
+  it('does not acknowledge identical input against an old or newly archived revision', async () => {
+    const committed = vi.fn()
+    db.chapter.findFirst.mockResolvedValueOnce(chapter).mockResolvedValueOnce(chapter).mockResolvedValueOnce(null)
+    for (const expectedRevision of [3, 4]) {
+      await expect(updateChapterData('u', 'n', 'c', { expectedRevision, content: chapter.content }, committed))
+        .rejects.toMatchObject({ code: 'CHAPTER_REVISION_CONFLICT' })
+    }
+    expect(db.chapter.updateMany).not.toHaveBeenCalled()
+    expect(db.novel.update).not.toHaveBeenCalled()
+    expect(committed).not.toHaveBeenCalled()
+  })
+
+  it('omits indexed text on a status-only full form and emits only a committed revision', async () => {
+    const committed = vi.fn()
+    const payload = { expectedRevision: 4, title: chapter.title, content: chapter.content, status: 'draft' as const, visibility: 'public' as const }
+    db.chapter.findFirst.mockResolvedValueOnce(chapter).mockResolvedValueOnce({ ...chapter, revision: 5, status: 'draft', publishedAt: null })
+    await updateChapterData('u', 'n', 'c', payload, committed)
+    const data = db.chapter.updateMany.mock.calls[0][0].data
+    expect(data).toMatchObject({ status: 'draft', revision: { increment: 1 }, publishedAt: null })
+    for (const field of ['content', 'summary', 'title', 'wordCount', 'visibility']) expect(data).not.toHaveProperty(field)
+    expect(committed).toHaveBeenCalledExactlyOnceWith(5)
+    db.chapter.findFirst.mockResolvedValue(chapter)
+    db.novel.update.mockRejectedValueOnce(new Error('stats write failed'))
+    await expect(updateChapterData('u', 'n', 'c', payload, committed)).rejects.toThrow('stats write failed')
+    expect(committed).toHaveBeenCalledTimes(1)
+  })
+
+  it('saves a same-length replacement and explicit summary removal, preserving the published body', async () => {
+    db.chapter.findFirst.mockResolvedValue({ ...chapter, summary: 'old summary' })
+    await updateChapterData('u', 'n', 'c', { expectedRevision: 4, summary: '', content: 'Other body' })
+    const data = db.chapter.updateMany.mock.calls[0][0].data
+    expect(data).toMatchObject({ content: 'Other body', summary: '', revision: { increment: 1 } })
+    expect(data.wordCount).toBeUndefined()
+    expect(data.publishedContent).toBeUndefined()
+  })
+
   it('recalculates creative counts independently of retained publication date', async () => {
     db.chapter.findMany.mockResolvedValue([{ ...chapter, title: 'Replacement', status: 'draft', wordCount: 3 }])
     db.chapter.findFirst.mockResolvedValue({ publishedAt: chapter.publishedAt })
     await recalculateNovelStats(tx, 'n')
-    expect(db.chapter.findMany).toHaveBeenCalledWith({ where: activeChapterScope('n'), orderBy: { orderIndex: 'asc' } })
+    expect(db.chapter.findMany).toHaveBeenCalledWith({ where: activeChapterScope('n'), orderBy: { orderIndex: 'asc' }, select: { title: true, wordCount: true } })
     expect(db.chapter.findFirst).toHaveBeenCalledWith({ where: { novelId: 'n', status: 'published', publishedAt: { not: null } }, orderBy: { orderIndex: 'desc' }, select: { publishedAt: true } })
     expect(db.novel.update).toHaveBeenCalledWith({ where: { id: 'n' }, data: { chapterCount: 1, wordCount: 3, lastChapterTitle: 'Replacement', lastPublishedAt: chapter.publishedAt } })
   })

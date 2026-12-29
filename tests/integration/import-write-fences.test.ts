@@ -4,7 +4,8 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { prisma } from '../../api/lib/prisma.js'
 import { lockNovelActiveScope } from '../../api/lib/data/novel-write-lock.js'
 import { activeChapterScope } from '../../api/lib/data/internal.js'
-import { createChapterData, getReaderPayloadData, updateChapterData } from '../../api/lib/data/chapter.js'
+import { createChapterData, getChapterData, getReaderPayloadData, updateChapterData } from '../../api/lib/data/chapter.js'
+import { searchProjectData } from '../../api/lib/data/changeset.js'
 import { createVolumeData, getStructureReportData } from '../../api/lib/data/volume.js'
 import { assertAgentManuscriptCurrent } from '../../api/lib/agent/manuscript-scope.js'
 import { prepareStoryCompilation } from '../../api/lib/agent/story-compiler.js'
@@ -54,6 +55,108 @@ async function clean(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe.skipIf(!available)('import write fences: real isolated PostgreSQL', () => {
+  it('prevents a delayed write after an undo fence and does not republish or touch the novel', async () => {
+    const f = await fixture()
+    const commits: number[] = []
+    const request = { expectedRevision: 4, fenceUnconfirmed: true as const }
+    const fence = (author: string) => updateChapterData(author, f.novel.id, f.chapter.id, request, revision => commits.push(revision))
+    try {
+      await expect(fence(randomUUID())).rejects.toMatchObject({ code: 'NOVEL_FORBIDDEN' })
+      await expect(fence(f.user.id)).resolves.toMatchObject({ revision: 5, content: f.chapter.content, publishedRevision: 2 })
+      await expect(fence(f.user.id)).rejects.toMatchObject({ code: 'CHAPTER_REVISION_CONFLICT' })
+      await expect(updateChapterData(f.user.id, f.novel.id, f.chapter.id, { expectedRevision: 4, content: 'late write' }))
+        .rejects.toMatchObject({ code: 'CHAPTER_REVISION_CONFLICT' })
+      expect(await prisma.chapter.findUnique({ where: { id: f.chapter.id } })).toEqual({ ...f.chapter, revision: 5 })
+      expect(await prisma.novel.findUnique({ where: { id: f.novel.id } })).toEqual(f.novel)
+      expect(commits).toEqual([])
+    } finally { await clean(f) }
+  })
+
+  it('allows only one winner when a lost PATCH and the undo fence overlap behind the novel lock', async () => {
+    const f = await fixture()
+    let release!: () => void
+    let locked!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const ready = new Promise<void>(resolve => { locked = resolve })
+    const holding = prisma.$transaction(async tx => {
+      await lockNovelActiveScope(tx, f.novel.id)
+      locked()
+      await gate
+    }, { timeout: 10_000 })
+    const commits: number[] = []
+    const read = () => getChapterData(f.user.id, f.novel.id, f.chapter.id)
+    try {
+      await ready
+      const patch = updateChapterData(f.user.id, f.novel.id, f.chapter.id,
+        { expectedRevision: 4, content: 'late write' }, revision => commits.push(revision))
+      const seen = await read()
+      const fence = updateChapterData(f.user.id, f.novel.id, f.chapter.id,
+        { expectedRevision: 4, fenceUnconfirmed: true }, revision => commits.push(revision))
+      const both = Promise.allSettled([patch, fence])
+      release()
+      const results = await both
+      expect(seen).toMatchObject({ revision: 4, content: f.chapter.content })
+      expect(results.filter(outcome => outcome.status === 'rejected')).toMatchObject([{ reason: { code: 'CHAPTER_REVISION_CONFLICT' } }])
+      expect(commits).toEqual(results[1].status === 'fulfilled' ? [] : [5])
+      expect(await read()).toMatchObject({ revision: 5, content: results[1].status === 'fulfilled' ? f.chapter.content : 'late write' })
+    } finally { release(); await holding; await clean(f) }
+  })
+
+  it('retains both row versions for a no-op, checks ownership and rejects stale identical edits', async () => {
+    const f = await fixture()
+    const commits: number[] = []
+    const versions = () => prisma.$queryRaw<Array<{ chapter: string; novel: string }>>`
+      SELECT c.xmin::text AS chapter, n.xmin::text AS novel
+      FROM chapters c JOIN novels n ON n.id = c.novel_id
+      WHERE c.id = ${f.chapter.id} AND n.id = ${f.novel.id}`
+    try {
+      const before = await versions()
+      expect(before).toHaveLength(1)
+      const save = (userId: string, expectedRevision: number) => updateChapterData(userId, f.novel.id, f.chapter.id, {
+        title: '第1章《Draft title》', content: f.chapter.content, status: 'published', visibility: 'public', expectedRevision,
+      }, revision => commits.push(revision))
+      await expect(save(randomUUID(), 4)).rejects.toMatchObject({ code: 'NOVEL_FORBIDDEN' })
+      await expect(save(f.user.id, 3)).rejects.toMatchObject({ code: 'CHAPTER_REVISION_CONFLICT' })
+      await expect(save(f.user.id, 4)).resolves.toMatchObject({ revision: 4, updatedAt: f.chapter.updatedAt.toISOString() })
+      expect(await versions()).toEqual(before)
+      expect(commits).toEqual([])
+    } finally { await clean(f) }
+  })
+
+  it('has one winning concurrent save, fresh text search and intact public text and paragraph marks', async () => {
+    const f = await fixture()
+    const commits: number[] = []
+    const search = (query: string) => searchProjectData(f.user.id, f.novel.id, {
+      query, fields: ['content'], mode: 'exact', limit: 5, caseSensitive: true,
+    })
+    try {
+      const mark = await prisma.paragraphUnderline.create({ data: {
+        userId: f.user.id, novelId: f.novel.id, chapterId: f.chapter.id, paragraphIndex: 0,
+      } })
+      const candidates = ['bravo body', 'delta body']
+      const outcomes = await Promise.allSettled(candidates.map(content =>
+        updateChapterData(f.user.id, f.novel.id, f.chapter.id, { expectedRevision: 4, content }, revision => commits.push(revision))))
+      expect(outcomes.filter(row => row.status === 'rejected')).toMatchObject([{ reason: { code: 'CHAPTER_REVISION_CONFLICT' } }])
+      expect(commits).toEqual([5])
+      const winner = candidates[outcomes.findIndex(row => row.status === 'fulfilled')]
+      expect(await search('Draft body')).toMatchObject({ total: 0 })
+      expect(await search(winner)).toMatchObject({ total: 1, matches: [{ match: winner, revision: 5 }] })
+      expect(await prisma.$queryRaw`
+        SELECT id FROM chapters WHERE id = ${f.chapter.id}
+          AND to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(summary, '') || ' ' || coalesce(content, ''))
+          @@ plainto_tsquery('simple', ${winner})`).toEqual([{ id: f.chapter.id }])
+      expect((await getReaderPayloadData(f.novel.id, f.chapter.id, null))?.currentChapter.content).toBe('Public body')
+      const draft = await updateChapterData(f.user.id, f.novel.id, f.chapter.id, { expectedRevision: 5, status: 'draft' })
+      expect(draft).toMatchObject({ content: winner, revision: 6, wordCount: winner.length, publishedAt: null })
+      expect(await search(winner)).toMatchObject({ total: 1, matches: [{ revision: 6 }] })
+      expect(await prisma.paragraphUnderline.findUnique({ where: { id: mark.id } })).toEqual(mark)
+      expect(await prisma.chapter.findUnique({ where: { id: f.chapter.id } })).toMatchObject({ publishedContent: 'Public body', publishedRevision: 2 })
+      const republished = await updateChapterData(f.user.id, f.novel.id, f.chapter.id, { expectedRevision: 6, status: 'published', visibility: 'private' })
+      expect(republished).toMatchObject({ publishedRevision: 7, content: winner, status: 'published', visibility: 'private' })
+      expect(await prisma.chapter.findUnique({ where: { id: f.chapter.id } })).toMatchObject({ publishedContent: winner, publishedRevision: 7 })
+    } finally { await clean(f) }
+  })
+
   it('blocks an old-volume create behind the import lock, then rejects instead of making an orphan', async () => {
     const f = await fixture()
     let release!: () => void

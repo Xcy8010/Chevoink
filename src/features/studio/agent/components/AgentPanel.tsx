@@ -1,3 +1,5 @@
+import {localContextLabels} from '../../context-display'
+import { useTouchMessage } from './TouchMessage'
 import SelectionAction from '../../components/SelectionAction'
 import { InkOrigin } from '../../../ink-assistant/InkOrigin'
 import { wakeInkConversation } from '../../../ink-assistant/ink-studio-sync'
@@ -369,6 +371,7 @@ export function AgentPanel({
     scopeKey: sendScope, messages, pendingApproval, pendingQuestion, conversationLoading, collapsed: workConversation.collapsed,
     revealingText: Object.keys(textRevealTargets).length > 0,
   })
+  useTouchMessage(scrollRef, sendScope)
   const refreshPendingQuestion = useCallback(() => {
     if (!questionOwner || !sessionId) return
     // A request issued before a stop, new question or terminal commit may
@@ -595,7 +598,8 @@ export function AgentPanel({
       && (latestId === resumed.previousRunId || !latestId && resumed.runId === live.runId && isRunActive(live.phase))) return
     const sameActive = Boolean(latestId && live.runId === latestId && isRunActive(live.phase))
     const remoteActive = ['running', 'queued', 'awaiting_approval'].includes(head.latestRunStatus ?? '')
-    const missingLiveInput = Boolean(head.liveInputMessageId && observedLiveInput.current !== head.liveInputMessageId)
+    const liveKey = head.liveInputMessageId && JSON.stringify([sessionId, latestId, head.liveInputMessageId, head.liveInputRevision ?? 0])
+    const missingLiveInput = Boolean(liveKey && observedLiveInput.current !== liveKey)
     if (sameActive && (!head.latestRunStatus || remoteActive) && !missingLiveInput) { appliedHistory.current = revision; return }
     if (!head.historyRevision && (!latestId || live.messages.some(message => message.runId === latestId))) return
     // A pause and same-id resume may both happen between two observer polls.
@@ -611,7 +615,7 @@ export function AgentPanel({
     let cancelled = false
     // A slow history read survives repeated wakeups. The scoped key prevents old sessions sharing results.
     void queryClient.fetchQuery({
-      queryKey: ['agent', 'observed-run-history', sessionId, revision],
+      queryKey: ['agent', 'observed-run-history', sessionId, revision, liveKey],
       queryFn: async () => {
         const generation = streamGeneration.current
         const loadedRuns = new Set(live.messages.map(message => message.runId))
@@ -638,7 +642,7 @@ export function AgentPanel({
           captureRemoteViewport()
         }
         now.mergeLiveInputs(sessionId, payload.messages)
-        if (payload.messages.some(message => message.id === head.liveInputMessageId)) observedLiveInput.current = head.liveInputMessageId ?? null
+        if (liveKey && payload.messages.some(message => message.id === head.liveInputMessageId)) observedLiveInput.current = liveKey
         return
       }
       if (shouldKeepLiveSessionMessages(now.runId, now.phase, now.activeSessionId, sessionId)) {
@@ -836,6 +840,26 @@ export function AgentPanel({
 
   // 历史任务对话列表
   const [historyOpen, setHistoryOpen] = useState(false)
+  useEffect(()=>{
+    if(!historyOpen||!mobileIntegratedHeader||window.innerWidth>=768)return
+    const closeIfOutside=(event:MouseEvent)=>{
+      const el=event.target
+      if(!(el instanceof Element)||el.closest('.agent-task-history, [aria-label="展开或收起历史任务对话"], [data-workspace-confirm-dialog]'))return
+      setHistoryOpen(false)
+    }
+    const dismissHistory=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||event.defaultPrevented||event.isComposing||document.querySelector('[data-workspace-confirm-dialog],dialog[open]')||event.target instanceof HTMLInputElement)return
+      event.preventDefault()
+      setHistoryOpen(false)
+      document.querySelector<HTMLButtonElement>('[data-agent-mobile-header] button[aria-haspopup="dialog"]')?.focus({preventScroll:true})
+    }
+    document.addEventListener('click',closeIfOutside,true)
+    document.addEventListener('keydown',dismissHistory)
+    return ()=>{
+      document.removeEventListener('click',closeIfOutside,true)
+      document.removeEventListener('keydown',dismissHistory)
+    }
+  },[historyOpen,mobileIntegratedHeader])
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(false)
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
@@ -1386,7 +1410,7 @@ export function AgentPanel({
 
 
   const handleSend = useCallback(
-    async (prompt: string, attachments: AgentAttachmentMeta[], freedom: CreativeFreedom, selectedQualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string, publicWebQuestion?: string, taskApprovalTools?: string[]) => {
+    async (prompt: string, attachments: AgentAttachmentMeta[], freedom: CreativeFreedom, selectedQualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string, publicWebQuestion?: string, taskApprovalTools?: string[], contextRefs?:import('../../../../../shared/contracts/context-refs').ContextRef[]) => {
       setActionError(null)
       setActionNotice(null)
       deliveryErrorRef.current = null
@@ -1399,13 +1423,13 @@ export function AgentPanel({
       const previousRunId = sendingState.runId
       const targetRunId = isRunActive(sendingState.phase) && sendingState.activeSessionId === sessionId ? previousRunId : null
       if (!targetRunId && goalView.goal?.status === 'paused' && !attachments.length
-        && !pinnedSubagentId && !pinnedSkillIds.length && !publicWebQuestion && !taskApprovalTools?.length
+        && !contextRefs?.length && !pinnedSubagentId && !pinnedSkillIds.length && !publicWebQuestion && !taskApprovalTools?.length
         && isContinuationRequest(prompt)) {
         if (!await handleGoalResume()) throw new Error('未能继续原目标，已保留输入。')
         return
       }
-      const cardCommand = !targetRunId && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
-      const candidateRunId = !targetRunId && !cardCommand && !publicWebQuestion && !pinnedSkillIds.length && !pinnedSubagentId && sessionId && sendingState.loadedSessionId === sessionId && !sendingState.authorEnded
+      const cardCommand = !contextRefs?.length && !targetRunId && !attachments.length && !publicWebQuestion && !pinnedSubagentId && readCreditResetCardCommand(prompt)
+      const candidateRunId = !contextRefs?.length && !targetRunId && !cardCommand && !publicWebQuestion && !pinnedSkillIds.length && !pinnedSubagentId && sessionId && sendingState.loadedSessionId === sessionId && !sendingState.authorEnded
         ? sendingState.resumeableRunId ?? (sendingState.activeSessionId === sessionId && ['paused', 'failed'].includes(sendingState.phase) ? previousRunId : null)
         : null
       const resumeRunId = candidateRunId === sendingState.buttonOnlyResumeId ? null : candidateRunId
@@ -1413,13 +1437,14 @@ export function AgentPanel({
       const picked = !targetRunId && !cardCommand && modelPreference.hasPickedModel()
       const lastCanonicalMessage = sendingState.loadedSessionId === sessionId ? sendingState.messages.at(-1) : undefined
       const signature = JSON.stringify([novelId, requestChapterId, prompt, attachments, freedom, selectedQualityMode, pinnedSkillIds,
-        pinnedSubagentId, publicWebQuestion, taskApprovalTools, modelTier, customModelId, selectedReasoningEffort])
+        pinnedSubagentId, publicWebQuestion, taskApprovalTools, contextRefs, modelTier, customModelId, selectedReasoningEffort])
       const retryKey = JSON.stringify([sessionId, targetRunId, resumeRunId, resumeModel, signature])
       const uncertain = unconfirmedStart(useOutgoingMessages.getState().items, sendScope, novelId, sessionId, signature)
       const clientRequestId = uncertain?.clientRequestId ?? (queueRetry.current?.signature === retryKey ? queueRetry.current.id : deviceRequestId())
       let unconfirmed = uncertain?.unconfirmed
       if (uncertain) useOutgoingMessages.getState().remove(uncertain.id)
-      const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined)
+      const contextLabels = localContextLabels(contextRefs)
+      const outgoingId = useOutgoingMessages.getState().add(sendScope, novelId, sessionId, prompt, attachments, { messageId: lastCanonicalMessage?.id ?? null, runId: lastCanonicalMessage?.runId ?? null }, clientRequestId, targetRunId ?? undefined, contextLabels)
       let ensuredSessionId = unconfirmed?.input.sessionId ?? sessionId
       try {
         if (cardCommand || resumeRunId) queueRetry.current = { signature: retryKey, id: clientRequestId }
@@ -1443,6 +1468,7 @@ export function AgentPanel({
             // Agent 默认最大权限：恒以 build 模式运行（后端路由也有强制兜底）
             mode: 'build' as const,
             prompt,
+            ...(contextRefs?.length ? {contextRefs}:{}),
             ...(publicWebQuestion ? { publicWebQuestion } : {}),
             ...(taskApprovalTools?.length ? { taskApprovalTools } : {}),
             predictNextPrompt: true as const,
@@ -1463,7 +1489,9 @@ export function AgentPanel({
             pinnedSkillIds: pinnedSkillIds.length > 0 ? pinnedSkillIds : undefined,
             pinnedSubagentId,
           }
+          const independent = contextRefs?.some(r=>['skill','style','subagent','web','create_skill','create_style'].includes(r.kind))
           const enqueue = async (requireActiveOnly: boolean) => {
+            if(independent)requireActiveOnly=false
             queueRetry.current = { signature: retryKey, id: clientRequestId }
             const receipt = await enqueueAgentRequest({ id: clientRequestId, input: requireActiveOnly && (targetRunId || !taskApprovalTools?.length) ? liveInputRequest(input) : input,
               ...(requireActiveOnly && targetRunId ? { targetRunId } : requireActiveOnly && !taskApprovalTools?.length ? { requireActiveOnly: true } : {}) })
@@ -1560,7 +1588,7 @@ export function AgentPanel({
         useOutgoingMessages.getState().update(outgoingId, { sessionId: ensuredSessionId, runId: result.runId, status: 'sent' })
         if (viewSession.current !== sessionId && viewSession.current !== ensuredSessionId) return
         if (viewScope.current !== voiceScopeKey && viewSession.current !== ensuredSessionId) return
-        useAgentStore.getState().beginRun(result.runId, prompt, ensuredSessionId, attachments, result.runGoalId, outgoingId, previousRunId, result.requestModel)
+        useAgentStore.getState().beginRun(result.runId, prompt, ensuredSessionId, attachments, result.runGoalId, outgoingId, previousRunId, result.requestModel, contextLabels)
         const admittedState = useAgentStore.getState()
         if (admittedState.runId === result.runId && isRunActive(admittedState.phase)) connect(result.runId, 0, result.connectionStopToken)
       } catch (error) {
@@ -2074,6 +2102,7 @@ export function AgentPanel({
               sessions.map((session) => (
                 <div
                   key={session.id}
+                  data-current={mobileIntegratedHeader&&session.id===sessionId||undefined}
                   className={cn(
                     'group/item flex items-center gap-1 rounded-[10px] px-2 py-1.5 transition-colors hover:bg-[var(--surface-muted)]',
                     session.id === sessionId && 'bg-[var(--surface-muted)]',
@@ -2082,6 +2111,7 @@ export function AgentPanel({
                   {editingSessionId === session.id ? (
                     <input
                       autoFocus
+                      aria-label="对话名称"
                       value={editingTitle}
                       onChange={(event) => setEditingTitle(event.target.value)}
                       onBlur={() => void commitRename()}
@@ -2208,11 +2238,11 @@ export function AgentPanel({
                   {previousModel && message.requestModel && <ModelChangeNotice from={previousModel} to={message.requestModel}
                     models={creditSummaryQuery.data?.models} customModels={customModelsQuery.data?.models} />}
                   <div className={cn('flex min-w-0 max-w-[82%] flex-col items-end gap-1.5 mobile:gap-0.5', !waitingForLiveReply && 'group/message')}
-                    onTouchStart={() => startLongPress(message.id)}
+                    onTouchStart={() => { if (window.innerWidth >= 768) startLongPress(message.id) }}
                     onTouchEnd={cancelLongPress}
                     onTouchMove={cancelLongPress}
                     onTouchCancel={cancelLongPress}>
-                    <AuthorRequestBubble parts={message.parts} onPreview={setAttachmentPreview} />
+                    <AuthorRequestBubble parts={message.parts} contextLabels={message.contextLabels} onPreview={setAttachmentPreview} />
                     {!waitingForLiveReply && messageActions}
                   </div>
                   {message.delivery?.status === 'failed' ? <div className="flex max-w-full items-center gap-2 text-xs text-[var(--text-secondary)]">
@@ -2294,7 +2324,7 @@ export function AgentPanel({
                   {exports?.map(item => <AgentExport key={JSON.stringify([userId, item.url])} item={item} owner={userId} />)}
                   {/* Only confirmed completed replies expose copy and branch actions. */}
                   {isBlockLast && !messageRunActive && !settling && message.completedAt && (finalText || receipt) ? (
-                    <div className="mt-1 flex items-center justify-start gap-0.5">
+                    <div data-message-tools="reply" role="group" aria-label="回复操作" className="mt-1 flex items-center justify-start gap-0.5">
                       <button
                         type="button"
                         onClick={() =>
@@ -2322,6 +2352,10 @@ export function AgentPanel({
                         </button>
                       ) : null}
                       <MessageTime value={message.completedAt} label="完成时间" className="ml-2 opacity-0 transition-opacity group-hover/reply:opacity-100 group-focus-within/reply:opacity-100 mobile:opacity-100" />
+                    </div>
+                  ) : hasAuthorText && !messageRunActive && !wholeMessageIsProcess ? (
+                    <div data-message-tools="created" className="hidden">
+                      <MessageTime value={message.createdAt} label="消息时间" />
                     </div>
                   ) : null}
                 </AgentProcessRegion>
@@ -2547,7 +2581,7 @@ export function AgentPanel({
         onClose={() => { autoCopyInviteRef.current = false; setInviteDialogOpen(false) }}
       />
       {/* 任务重命名弹窗（原 StudioCommandBar 任务三点菜单迁入） */}
-      <StudioPresence kind="dialog">{taskRenaming ? <div className="fixed inset-0 z-[170] flex items-center justify-center bg-black/25 p-4" onMouseDown={() => setTaskRenaming(false)}><form data-studio-motion-panel onSubmit={(event) => { event.preventDefault(); if (taskTitleDraft.trim()) onRenameTask?.(taskTitleDraft.trim()); setTaskRenaming(false) }} onMouseDown={(event) => event.stopPropagation()} className="w-full max-w-md rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-5 shadow-2xl"><h2 className="text-sm font-semibold">编辑任务名称</h2><input autoFocus maxLength={160} value={taskTitleDraft} onChange={(event) => setTaskTitleDraft(event.target.value)} className="mt-4 h-10 w-full rounded-[9px] border border-[var(--border-subtle)] bg-transparent px-3 text-sm outline-none focus:border-[var(--border-strong)]" /><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setTaskRenaming(false)} className="h-9 rounded-[9px] px-3 text-xs hover:bg-[var(--surface-muted)]">取消</button><button type="submit" disabled={!taskTitleDraft.trim()} className="h-9 rounded-[9px] bg-[var(--surface-contrast)] px-4 text-xs font-medium text-[var(--text-contrast)] disabled:opacity-45">保存</button></div></form></div> : null}</StudioPresence>
+      <StudioPresence kind="dialog">{taskRenaming ? <div className="fixed inset-0 z-[170] flex items-center justify-center bg-black/25 p-4" onMouseDown={() => setTaskRenaming(false)}><form data-ink-quick-edit="task" role="dialog" aria-modal="true" aria-label="编辑任务名称" data-studio-motion-panel onSubmit={(event) => { event.preventDefault(); if (taskTitleDraft.trim()) onRenameTask?.(taskTitleDraft.trim()); setTaskRenaming(false) }} onMouseDown={(event) => event.stopPropagation()} className="w-full max-w-md rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-5 shadow-2xl"><h2 className="text-sm font-semibold">编辑任务名称</h2><input autoFocus maxLength={160} value={taskTitleDraft} onChange={(event) => setTaskTitleDraft(event.target.value)} className="mt-4 h-10 w-full rounded-[9px] border border-[var(--border-subtle)] bg-transparent px-3 text-sm outline-none focus:border-[var(--border-strong)]" /><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setTaskRenaming(false)} className="h-9 rounded-[9px] px-3 text-xs hover:bg-[var(--surface-muted)]">取消</button><button type="submit" disabled={!taskTitleDraft.trim()} className="h-9 rounded-[9px] bg-[var(--surface-contrast)] px-4 text-xs font-medium text-[var(--text-contrast)] disabled:opacity-45">保存</button></div></form></div> : null}</StudioPresence>
     </div>
   )
 }

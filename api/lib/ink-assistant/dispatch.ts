@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client'
 import type { createInkService } from './service.js'
 import { inkStorageReady } from './availability.js'
+import { createTraceRetention } from './trace-retention.js'
 
 type Work = Pick<ReturnType<typeof createInkService>, 'status' | 'due' | 'observe' | 'review'>
 type Save = { owner: string; novelId: string; chapterId: string; revision: number }
@@ -29,6 +30,7 @@ export async function claimChecks(db: PrismaClient) {
 // up the committed version after a quiet interval and drop superseded work.
 export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize, now = Date.now, notices?: () => Promise<void>) {
   const recent = new Map<string, Save & { at: number }>()
+  const retain = createTraceRetention(db, now)
   let stopped = false
   const active = new Set<string>()
   const once = (key: string, next: () => Promise<unknown>) => {
@@ -117,6 +119,7 @@ export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize
         return
       }
       await Promise.all([once('due', () => work.due()), once('receipts', reconcile), once('saves', consider), once('review', review), notices && once('notices', notices)])
+      if (!stopped) await once('trace-retention', retain)
     },
     stop() {
       stopped = true

@@ -7,8 +7,9 @@ import { efforts, type AuthorModelOffer, type AuthorModelRequest, type ModelComm
 import { changed, modelTarget, saveSetting, settings, subject, type ModelContext } from './author-model-state.js'
 import { stamp } from './craft-plan.js'
 
-export { authorModelRequest, type AuthorModelOffer, type AuthorModelRequest } from './author-model-request.js'
-type Receipt = { reply: InkReply; novelId?: string; book?: { novelId: string; title: string }; offer?: AuthorModelOffer }
+export { type AuthorModelOffer, type AuthorModelRequest } from './author-model-request.js'
+type Receipt = { reply: InkReply; novelId?: string; book?: { novelId: string; title: string }; offer?: AuthorModelOffer; inspected?: true
+  error?: 'conflict' | 'unavailable'; choice?: 'cancelled' | 'unchanged' }
 type State = Awaited<ReturnType<typeof settings>>
 type Selection = AgentModelSelection | null
 const unavailable = (text: string): Receipt => ({ reply: { text } })
@@ -62,11 +63,11 @@ export async function runAuthorModel(tx: Prisma.TransactionClient, owner: string
   context: ModelContext): Promise<Receipt> {
   const prior = 'offer' in request ? request.offer : undefined
   if (prior && (prior.version !== 1 || prior.owner !== owner || prior.deadline <= context.now ||
-    prior.deadline > context.now + 600_000)) return unavailable(changed)
-  if (request.kind === 'cancel') return unavailable('已取消这次确认，模型设置保持不变。')
+    prior.deadline > context.now + 600_000)) return { ...unavailable(changed), error: 'conflict' }
+  if (request.kind === 'cancel') return { ...unavailable('已取消这次确认，模型设置保持不变。'), choice: 'cancelled' }
   const command = 'offer' in request ? request.offer.command : request
   const resolved = await modelTarget(tx, owner, command, context, prior)
-  if (typeof resolved === 'string') return unavailable(resolved)
+  if (typeof resolved === 'string') return { ...unavailable(resolved), error: 'unavailable' }
   const { target, ask } = resolved
   const { novelId, title, scope } = target
   const topic = subject(target, command)
@@ -81,17 +82,18 @@ export async function runAuthorModel(tx: Prisma.TransactionClient, owner: string
     { ...card, stage: 'read' }, '确认查看')
   const choices = await authorChoices(tx, owner, context.now)
   const state = await settings(tx, owner, target, command)
-  if (command.kind === 'inspect') return receipt(inspect(choices, state, command, topic))
+  if (command.kind === 'inspect') return { ...receipt(inspect(choices, state, command, topic)), inspected: true }
   const pending = prior?.stage === 'apply' || prior?.stage === 'undo'
   const next = pending ? prior.to : select(choices, state, command)
-  if (typeof next === 'string') return receipt(next)
-  if (next === undefined) return receipt(changed)
+  const conflict = (): Receipt => ({ ...receipt(changed), error: 'conflict' })
+  if (typeof next === 'string') return { ...receipt(next), error: 'unavailable' }
+  if (next === undefined) return conflict()
   const selected = option(choices, next)
-  if (next && (!selected || next.reasoningEffort && !selected.supported.includes(next.reasoningEffort))) return receipt(changed)
+  if (next && (!selected || next.reasoningEffort && !selected.supported.includes(next.reasoningEffort))) return conflict()
   const digest = fingerprint(choices, state, next, ask)
   const to = selected ? describeChoice(selected, next?.reasoningEffort ?? selected.preferred) : '跟随上级或平台默认设置'
   if (!pending) {
-    if (key(next) === key(state.stored)) return receipt(topic + '已是该设置。没有修改。')
+    if (key(next) === key(state.stored)) return { ...receipt(topic + '已是该设置。没有修改。'), choice: 'unchanged' }
     const impact = scope === 'session' ? '只影响该会话后续的新请求。' : scope === 'global'
       ? '影响所有继承该设置的作品，保留作品和会话的独立选择。' : '只影响本书，保留会话的独立选择。'
     return receipt(topic + '将从' + current(choices, state).label + '改为' + to + '。' +
@@ -99,13 +101,13 @@ export async function runAuthorModel(tx: Prisma.TransactionClient, owner: string
     { ...card, stage: 'apply', to: next, revision: state.revision, stamp: digest },
     scope === 'global' ? '确认修改全局默认' : scope === 'session' ? '确认修改当前会话' : '确认修改本书默认')
   }
-  if (prior.stamp !== digest || prior.revision !== state.revision) return receipt(changed)
+  if (prior.stamp !== digest || prior.revision !== state.revision) return conflict()
   let saved: State
   try {
     saved = await saveSetting(tx, owner, target, command, state.revision, next)
   } catch (error) {
     if (error instanceof DataAccessError && ['MODEL_ASSIGNMENT_CONFLICT', 'WINDOW_CONFIGURATION_CONFLICT'].includes(error.code)) {
-      return receipt(changed)
+      return conflict()
     }
     throw error
   }

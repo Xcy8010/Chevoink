@@ -1,8 +1,18 @@
+import { editorSelection } from '../../composer-atoms'
+
 /** Reveal the live selection focus inside the input, without scrolling any ancestor
  * or replacing the selection (including backwards selections and IME ranges). */
-export function revealComposerCaret(editor: HTMLDivElement) {
-  if (document.activeElement !== editor || editor.clientHeight === 0 || editor.scrollHeight <= editor.clientHeight) return
-  const selection = window.getSelection()
+export function revealComposerCaret(editor: HTMLDivElement | HTMLTextAreaElement) {
+  if (!editor.matches(':focus') || editor.clientHeight === 0 || editor.scrollHeight <= editor.clientHeight) return
+  if (editor instanceof HTMLTextAreaElement) {
+    const focus = editor.selectionDirection === 'backward' ? editor.selectionStart : editor.selectionEnd
+    const {top,line,padding} = measureTextField(editor, editor.clientWidth, focus)
+    const bottom = top + line
+    if (bottom > editor.scrollTop + editor.clientHeight - padding.bottom) editor.scrollTop = bottom + padding.bottom - editor.clientHeight
+    else if (top < editor.scrollTop + padding.top) editor.scrollTop = top - padding.top
+    return
+  }
+  const selection = editorSelection(editor)
   const node = selection?.focusNode
   if (!node || !editor.contains(node)) return
   const range = document.createRange()
@@ -50,4 +60,39 @@ export function revealComposerCaret(editor: HTMLDivElement) {
   const bottom = box.top + editor.clientTop + editor.clientHeight - (parseFloat(css.paddingBottom) || 0)
   if (rect.bottom > bottom) editor.scrollTop += rect.bottom - bottom
   else if (rect.top < top) editor.scrollTop += rect.top - top
+}
+
+// Textarea selections aren't document Ranges, especially across ShadowRoot
+// boundaries. Measure the same wrapped lines without resizing the live input.
+export function measureTextField(field: HTMLTextAreaElement, width: number, focus?: number) {
+  const style = getComputedStyle(field)
+  const line = parseFloat(style.lineHeight) || 22
+  const padding = { top:parseFloat(style.paddingTop)||0, bottom:parseFloat(style.paddingBottom)||0 }
+  const ruler = document.createElement('div')
+  ruler.setAttribute('aria-hidden','true')
+  ruler.style.cssText = 'position:fixed;inset:0 auto auto 0;visibility:hidden;pointer-events:none;box-sizing:border-box;white-space:pre-wrap;overflow-wrap:break-word;overflow:hidden'
+  Object.assign(ruler.style, {
+    width:width+'px', font:style.font, lineHeight:style.lineHeight, letterSpacing:style.letterSpacing,
+    wordSpacing:style.wordSpacing, wordBreak:style.wordBreak, tabSize:style.tabSize, direction:style.direction,
+    padding:style.padding,
+  })
+  // The sentinel gives a trailing blank line a measurable glyph.
+  const text = document.createTextNode(field.value+'\u200b')
+  ruler.append(text)
+  // Keep shadow editors' probes out of the host document. Appending to
+  // body invalidates ancestor selectors for the entire conversation.
+  const root = field.getRootNode()
+  const container = root instanceof ShadowRoot ? root : document.body
+  container.append(ruler)
+  let top = padding.top
+  if (focus !== undefined) {
+    const range = document.createRange()
+    range.setStart(text,focus)
+    range.setEnd(text,focus+1)
+    const rect = range.getBoundingClientRect?.()
+    if (rect?.height) top += Math.round((rect.top-ruler.getBoundingClientRect().top-padding.top)/line)*line
+  }
+  const height = ruler.offsetHeight
+  ruler.remove()
+  return { height, top, line, padding }
 }

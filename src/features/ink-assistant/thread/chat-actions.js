@@ -3,7 +3,6 @@ import {prepareArrival} from './message-motion.ts'
 
 // Match only the words already in the message. Preserve formatting, code,
 // quoted passages and any other links in this bubble.
-const time=()=>new Date().toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'})
 const cut=s=>Array.from(s).slice(0,74).join('')+(Array.from(s).length>74?'…':'')
 export function messageActions({paper,log,thread,input,name,openPhoto,onReaction,onViewport}){
  const header=thread.querySelector('header'),footer=thread.querySelector('footer')
@@ -11,6 +10,17 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
  let selected=null,overlay=null,stack=null,transcript=null,pressed=null
  let focusFrame=0,topBefore=0,start=null,touchTimer=0,preventNext=null
  const controller=new AbortController()
+ const phone=matchMedia('(max-width:767px)')
+ const stamp=make('time','rx-message-time')
+ function clearStamp(){stamp.remove()}
+ function toggleStamp(b,y){
+   const value=b.title||bubbleOf(b)?.at
+   if(!value||stamp.parentNode===b)return clearStamp()
+   const rect=b.getBoundingClientRect()
+   stamp.style.bottom=rect.height>130?Math.max(10,Math.min(rect.height-27,rect.bottom-y-9))+'px':''
+   stamp.textContent=value;stamp.dateTime=value
+   b.append(stamp)
+ }
  const listen=(node,type,listener,opts)=>node.addEventListener(type,listener,{
    ...(opts===true?{capture:true}:opts),signal:controller.signal
  })
@@ -85,16 +95,17 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    node.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'))
    node.querySelectorAll('.rx-exit').forEach(el=>el.remove())
    node.querySelector('.retry-one')?.removeAttribute('disabled')
+   node.querySelector('.rx-message-time')?.remove()
    node.querySelector('.rx-quote')?.remove()
    const pending=node.querySelector('.rx-badges img:not([src])')
    if(pending){
      node.querySelector('.rx-badges').remove()
      badges(bubbleOf(source),node)
    }
-   node.classList.remove('rx-active','rx-pressing','ink-sending')
-   node.style.removeProperty('--ink-start-width')
+   node.classList.remove('rx-active','rx-pressing')
    return node
  }
+ let pendingArrival,replyPaper=paper,replyLog=log
  function sync(){
    focusFrame=0
    if(!selected||!stack)return
@@ -102,9 +113,10 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const record=byId.get(selected)
    if(!record||!record.b.isConnected)return leave()
    const end=transcript.scrollHeight-transcript.clientHeight-transcript.scrollTop<60
-   const animate=end&&!init&&!passive.matches?prepareArrival(stack,transcript):undefined
+   const animate=end&&!init&&!passive.matches?prepareArrival(stack,transcript,pendingArrival):undefined
+   pendingArrival=undefined
    const tail=[]
-   const after=row=>row.nextElementSibling||(row.parentElement===paper?null:row.parentElement.nextElementSibling)
+   const after=row=>row.nextElementSibling||(row.parentElement===replyPaper?null:row.parentElement.nextElementSibling)
    let parent=after(record.b)
    while(parent){
      if(parent.classList.contains('history-page')){parent=parent.firstElementChild;continue}
@@ -117,7 +129,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    }
    const keep=new Set([record.b,...tail])
    for(const clone of [...stack.children])if(clone.original&&!keep.has(clone.original))clone.remove()
-   if(init)stack.append(make('time','time',record.at.includes(' ')?record.at:'今天 '+record.at))
+   if(init&&record.b.dataset.group)stack.append(make('time','time',record.b.dataset.group))
    for(const b of keep){
      let clone=Array.from(stack.children).find(e=>e.original===b)
      if(clone&&(clone.dataset.msg!==b.dataset.msg||clone.classList.contains('send-failed')!==b.classList.contains('send-failed'))){
@@ -128,7 +140,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
      }
      if(!clone){
        const user=b.matches('.bubble.user')&&b!==record.b
-       if(user&&!stack.querySelector('[data-topic]'))stack.append(make('time','time','今天 '+time()))
+       if(user&&!stack.querySelector('[data-topic]')&&b.dataset.group)stack.append(make('time','time',b.dataset.group))
        clone=duplicate(b);clone.original=b;stack.append(clone)
        if(b===record.b)clone.classList.add('rx-chosen')
      }
@@ -149,7 +161,9 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    // A second reply can begin before the preceding fade-out finishes.
    thread.querySelector('.rx-focus[inert]')?.remove()
    selected=record.id
-   topBefore=log.scrollTop
+   replyPaper=record.b.closest('.event-paper')||paper
+   replyLog=replyPaper===paper?log:replyPaper.parentElement
+   topBefore=replyLog.scrollTop
    overlay=make('div','rx-focus')
    overlay.setAttribute('role','region')
    overlay.setAttribute('aria-label','回复'+identify(b))
@@ -163,10 +177,10 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    overlay.append(bar,transcript)
    thread.insertBefore(overlay,footer)
    thread.classList.add('rx-focusing')
-   log.inert=true;header.inert=true
+   replyLog.inert=true;header.inert=true
    overlay.addEventListener('pointerdown',e=>{if(e.target===transcript||e.target===stack||e.target===bar||e.target===overlay){e.preventDefault();leave()}})
    transcript.onscroll=()=>{panel.close();onViewport()}
-   observer.observe(paper,{childList:true,subtree:true})
+   observer.observe(replyPaper,{childList:true,subtree:true})
    sync()
    const clone=stack.querySelector('.rx-chosen')
    const target=clone.getBoundingClientRect()
@@ -178,11 +192,12 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const written=byId.get(selected)?.started
    panel.close();cancelAnimationFrame(focusFrame);focusFrame=0
    observer.disconnect()
-   selected=null;log.inert=false;header.inert=false
+   selected=null;replyLog.inert=false;header.inert=false
    const was=overlay
    overlay=stack=transcript=null
    thread.classList.remove('rx-focusing')
-   log.scrollTop=written?log.scrollHeight:topBefore
+   replyLog.scrollTop=written?replyLog.scrollHeight:topBefore
+   replyPaper=paper;replyLog=log
    if(passive.matches||!focus)was.remove()
    else{
      was.inert=true
@@ -207,12 +222,12 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
      b.prepend(quote)
    }
  }
- function record(b,by,text,responding,source,at){
+ function record(b,by,text,responding,source,at,prefix=''){
    if(!b)return
    const body=b.querySelector('.content')
    const quoteText=body?.childElementCount?Array.from(body.childNodes,n=>n.textContent).join(' ').replace(/\s+/gu,' ').trim():text
-   const topic=responding
-   const r={id:source.turnId+':'+source.side,b,by,text:quoteText,topic,source,at}
+   const topic=responding&&prefix+responding
+   const r={id:prefix+source.turnId+':'+source.side,b,by,text:quoteText,topic,source,at}
    if(body&&text?.includes('👋')){
      const tree=document.createTreeWalker(body,NodeFilter.SHOW_TEXT)
      for(let part=tree.nextNode();part;part=tree.nextNode()){
@@ -248,13 +263,19 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    start=null;clearTimeout(touchTimer)
  }
  listen(thread,'pointerdown',e=>{
-   if(e.pointerType==='mouse'||!e.isPrimary||e.button!==0)return
+   if(phone.matches){
+     if(!e.isPrimary||e.button!==0){stopTouch();clearStamp();return}
+     preventNext=null
+   }else if(e.pointerType==='mouse'||!e.isPrimary||e.button!==0)return
    const b=e.target.closest('[data-msg]')
    if(!b||e.target.closest('button:not(.story-picture,.picture),a,.rx-panel,.rx-badge'))return
-   stopTouch();start={x:e.clientX,y:e.clientY,id:e.pointerId}
+   stopTouch();start={x:e.clientX,y:e.clientY,id:e.pointerId,b}
+   if(phone.matches&&e.target.closest('button'))start.noTime=true
    touchTimer=setTimeout(()=>{
      const btn=b.querySelector('.rx-react')
      if(!start||!b.isConnected||!btn)return
+     clearStamp()
+     start.noTime=true
      preventNext=b
      present(b,btn,{touch:true,pin:true})
      pressed=b;b.classList.add('rx-pressing')
@@ -264,8 +285,17 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
  listen(thread,'pointermove',e=>{
    if(start&&start.id===e.pointerId&&Math.hypot(e.clientX-start.x,e.clientY-start.y)>9)stopTouch()
  },{passive:true})
- for(const type of ['pointerup','pointercancel','lostpointercapture'])listen(thread,type,stopTouch)
+ listen(thread,'pointerup',e=>{
+   if(phone.matches&&start&&!start.noTime&&start.id===e.pointerId&&start.b.isConnected&&
+     Math.hypot(e.clientX-start.x,e.clientY-start.y)<=9)toggleStamp(start.b,e.clientY)
+   stopTouch()
+ })
+ for(const type of ['pointercancel','lostpointercapture'])listen(thread,type,stopTouch)
+ listen(thread,'scroll',()=>{if(phone.matches){clearStamp();stopTouch()}},true)
+ if(phone.addEventListener)listen(phone,'change',()=>{clearStamp();stopTouch()})
+ listen(window,'blur',()=>{clearStamp();stopTouch()})
  listen(thread,'contextmenu',e=>{
+   if(phone.matches&&e.target.closest('a,button'))return
    if(e.target.closest('[data-msg]')&&(pressed||start||e.pointerType==='touch'))e.preventDefault()
  })
  listen(thread,'pointerover',e=>{
@@ -315,6 +345,10 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
  },true)
  listen(document,'pointerdown',e=>{
    const t=e.composedPath()[0]
+   if(phone.matches){
+     if(!e.isPrimary||e.button!==0)stopTouch()
+     if(!stamp.parentNode?.contains(t)||t.closest?.('button,a'))clearStamp()
+   }
    if(panel.active&&!panel.inside(t))panel.close()
  },true)
  listen(thread,'focusout',e=>{
@@ -322,11 +356,23 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
  })
  listen(log,'scroll',()=>{if(!selected)panel.close()},{passive:true})
  function dismissReactions(){
-   panel.close();stopTouch()
+   clearStamp();panel.close();stopTouch()
  }
  function hide(){dismissReactions();leave(false)}
  return {
    record,hide,dismissReactions,
+   // The same message can appear in the main and activity history at once.
+   // Keep local DOM bookkeeping separate, never change the source sent to the API.
+   activity(){
+     const prefix='activity/'
+     return {
+       replyTarget:this.replyTarget,
+       record:(...args)=>record(...args,prefix),
+       forget:id=>this.forget(prefix+id),
+       paint:(id,...args)=>this.paint(prefix+id,...args),
+     }
+   },
+   arrive(id){if(selected)pendingArrival=id},
    focusedMessages(){
      if(!stack||!transcript||transcript.scrollHeight-transcript.clientHeight-transcript.scrollTop>60)return
      return new Set(Array.from(stack.children,n=>n.dataset.msg).filter(Boolean))
@@ -340,7 +386,8 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    forget(id){
      if(selected===id)leave(false)
      const record=byId.get(id)
-   if(record)byBubble.delete(record.b)
+   if(stamp.parentNode===record?.b)clearStamp()
+     if(record)byBubble.delete(record.b)
      const siblings=replies.get(record?.topic)
      if(siblings){
        siblings.delete(record)

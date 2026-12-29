@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { EyeOff, Settings, Sparkles } from 'lucide-react'
 import { useInk } from './ink-context'
 import { InkShadow } from './InkShadow'
@@ -7,6 +7,8 @@ import { maxPetSize, portraitJourney } from './motion/portrait-journey'
 import { trip } from './motion/trip.js'
 import { touchPet } from './motion/touch.js'
 import { behavior } from './motion/behavior.js'
+import { observeStudioPet, studioHeaderMotion, studioPetSlot } from './motion/studio-pet'
+import './motion/studio-pet.css'
 import workspace from './motion/workspace.css?inline'
 import poses from './motion/player.css?inline'
 
@@ -15,6 +17,7 @@ function Companion() {
   const state = useInk()!
   const { profile } = state.identity!
   const navigate = useNavigate()
+  const studio = /^\/studio(?:\/|$)/.test(useLocation().pathname)
   const latest = useRef(state)
   latest.current = state
   const ref = useRef<HTMLButtonElement>(null)
@@ -31,8 +34,22 @@ function Companion() {
     const journey = portraitJourney(portrait)
     const size = () => Math.round(Math.min(maxPetSize, innerWidth * .38, innerHeight * .34))
     const reduce = matchMedia('(prefers-reduced-motion: reduce)')
+    const handheld = matchMedia('(max-width:767px)')
+    const frame = host.parentElement!
+    const docked = () => studio && handheld.matches
+    let slot: ReturnType<typeof studioPetSlot>
+    let dockX: number | undefined
     let point = latest.current.pet.point
     function position() {
+      host.hidden = docked() && !slot
+      if (docked()) {
+        if (!slot) return
+        const x = dockX ?? (slot.left + slot.right) / 2
+        host.style.setProperty('--size', slot.size + 'px')
+        host.style.left = Math.max(slot.left, Math.min(slot.right, x)) + 'px'
+        host.style.top = slot.top + 'px'
+        return
+      }
       const n = size(), compact = innerWidth < 650
       const active = location.pathname.startsWith('/studio')
       const left = point ? point[0] * innerWidth - n/2 : innerWidth - n - (compact ? 9 : active ? 64 : 22)
@@ -42,14 +59,28 @@ function Companion() {
       host.style.top = Math.max(0, Math.min(innerHeight - n, top)) + 'px'
     }
     function commit() {
+      if (docked()) return
       const rect = host.getBoundingClientRect()
       if (!rect.width || !rect.height) return
       point = [(rect.x + rect.width / 2) / innerWidth, (rect.y + rect.height / 2) / innerHeight]
       position()
       latest.current.setPet({ point })
     }
-    const blocked = () => moving.current || !!menuRef.current || !!document.querySelector('dialog[open], [aria-modal="true"]')
-    position()
+    const blocked = () => moving.current || host.hidden || !!menuRef.current ||
+      !!document.querySelector('dialog[open], [aria-modal="true"]:not([inert] *)')
+    const header = studioHeaderMotion(measure)
+    function measure() {
+      slot = undefined
+      if (docked() && frame.offsetWidth) {
+        const menu = document.querySelector('.studio-workspace > .ink-navigation-trigger')
+        const actions = document.querySelector('[data-mobile-page=assistant] [data-agent-mobile-header]')
+        const movingHeader = header.moving(actions)
+        if (menu && actions && !movingHeader) slot = studioPetSlot(menu.getBoundingClientRect(), actions.getBoundingClientRect(),
+          window.visualViewport?.height ?? innerHeight)
+      } else header.clear()
+      position()
+    }
+    measure()
     const travel = trip(host, journey.paint, () => ({ x: host.offsetLeft, min: 0, max: innerWidth - size(), distance: size() * .95 }),
       commit, () => moving.current)
     const depart = journey.visit({ page: 'pet', target: host, step: travel.step })
@@ -64,13 +95,23 @@ function Companion() {
       chat: () => latest.current.changeMini(true), busy: gesture => { moving.current = !!gesture },
       start: pin,
       move({ rect }, dx, dy) {
-        point = [(rect.x + dx + rect.width/2)/innerWidth, (rect.y + dy + rect.height/2)/innerHeight]
+        if (docked()) dockX = rect.left + dx
+        else point = [(rect.x + dx + rect.width/2)/innerWidth, (rect.y + dy + rect.height/2)/innerHeight]
         position()
       },
       finish() { commit(); travel.resume() },
     })
     perform.current = () => { pin(); art.perform() }
-    function resize() { position(); travel.resize(); setMenu(undefined) }
+    function resize() { measure(); travel.resize(); setMenu(undefined) }
+    let unwatch: (() => void) | undefined
+    function watchPhone() {
+      unwatch?.()
+      unwatch = docked() ? observeStudioPet(frame, resize) : undefined
+    }
+    if (studio) {
+      watchPhone()
+      handheld.addEventListener('change', watchPhone)
+    }
     reposition.current = () => {
       if (moving.current) return
       point = latest.current.pet.point
@@ -78,12 +119,15 @@ function Companion() {
     }
     window.addEventListener('resize', resize)
     return () => {
+      header.clear()
+      if (studio) handheld.removeEventListener('change', watchPhone)
+      unwatch?.()
       window.removeEventListener('resize', resize)
       depart()
       release()
       mind.dispose()
     }
-  }, [portrait])
+  }, [portrait, studio])
   useLayoutEffect(() => { reposition.current?.() }, [x, y, state.novelId])
   useLayoutEffect(() => { portrait.current?.actor.calm(state.pet.quiet) }, [state.pet.quiet, portrait])
   useLayoutEffect(() => {
@@ -98,7 +142,7 @@ function Companion() {
       window.removeEventListener('blur', blur)
     }
   }, [menu])
-  return <div id="float">
+  return <div id="float" data-studio={studio || undefined}>
     <button id="buddy" type="button" ref={ref} aria-label={'与' + profile?.name + '聊天'} aria-expanded="false" aria-haspopup="dialog"
       onContextMenu={e => {
         e.preventDefault()

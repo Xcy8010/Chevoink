@@ -1,3 +1,7 @@
+import { useAccountTrail } from '@/app/navigation-type'
+import {AnnouncementInboxControl} from '@/features/site-content/AnnouncementBell'
+import {ReleaseInboxControl} from '@/features/site-content/ReleaseInbox'
+import {Bell,NotebookText} from 'lucide-react'
 import { ResetCardButton } from '@/features/account/ResetCards'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, Coins, ExternalLink, Gauge, Gift, Sparkles } from 'lucide-react'
@@ -16,7 +20,8 @@ import type { FeedbackKind } from '../../../../shared/contracts'
 import { planOrder, plans } from '../../../../shared/membership'
 
 /** 固定侧栏底栏的个人信息与可展开的用量、邀请入口。 */
-export default function StudioMobileAccountCard({ onManageUsage, onOpenProfile, onFeedback }: {
+export default function StudioMobileAccountCard({ pocket = false, onManageUsage, onOpenProfile, onFeedback }: {
+  pocket?: boolean
   onManageUsage?: () => void
   onOpenProfile?: () => void
   onFeedback?: (kind: FeedbackKind) => void
@@ -26,6 +31,24 @@ export default function StudioMobileAccountCard({ onManageUsage, onOpenProfile, 
   const [inviteCopied, setInviteCopied] = useState(false)
   const autoCopyRef = useRef(false)
   const accountMenu = useRef<HTMLDetailsElement>(null)
+  const resume = useAccountTrail()?.resume
+  const restoringCard = useRef(false)
+  useEffect(() => {
+    if (!pocket || !resume?.cardPending.current) return
+    // The drawer moves focus to its panel during mount. Restore the current
+    // user's disclosure after that focus trap is installed.
+    const frame = requestAnimationFrame(() => {
+      const root = accountMenu.current
+      if (!root) return
+      resume.cardPending.current = false
+      restoringCard.current = true
+      root.open = true
+      root.querySelector('summary')?.focus({ preventScroll: true })
+      const panel = root.querySelector('.studio-mobile-account-panel')
+      if (panel) panel.scrollTop = resume?.scroll.find(item => item.area === '.studio-mobile-account-panel')?.top ?? 0
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pocket, resume])
 
   const creditQuery = useStudioCredits()
   const referralQuery = useQuery({ queryKey: ['credits', 'referral'], queryFn: fetchReferral, staleTime: 60_000, enabled: inviteOpen })
@@ -63,9 +86,31 @@ export default function StudioMobileAccountCard({ onManageUsage, onOpenProfile, 
     if (referralQuery.data?.inviteUrl) void copyInvite()
   }
 
+  useEffect(()=>{
+    const root=accountMenu.current
+    if(!root||!pocket)return
+    const dismiss=(event:Event)=>{
+      if(root.open && event.target instanceof Node && !root.contains(event.target))root.open=false
+    }
+    document.addEventListener('pointerdown',dismiss,true)
+    document.addEventListener('focusin',dismiss)
+    return ()=>{
+      document.removeEventListener('pointerdown',dismiss,true)
+      document.removeEventListener('focusin',dismiss)
+    }
+  },[pocket])
   const nickname = sessionUser?.nickname ?? '创作者'
+  const portrait=sessionUser?.avatarUrl
+    ? <Avatar name={nickname} src={sessionUser.avatarUrl} size="sm" className="ink-account-portrait"/>
+    : <span aria-hidden="true" className="ink-account-portrait">{Array.from(nickname.trim())[0]||'创'}</span>
   return <>
-    <details ref={accountMenu} data-studio-disclosure className="min-w-0 flex-1">
+    <details ref={accountMenu} data-handheld-account={pocket||undefined}
+      onToggle={event=>{if(pocket&&event.currentTarget.open){
+        const panel=event.currentTarget.querySelector('.studio-mobile-account-panel')
+        if(panel && !restoringCard.current) panel.scrollTop=0
+        restoringCard.current=false
+      }}} data-studio-disclosure className="min-w-0 flex-1">
+      {pocket ? <summary aria-label={nickname+'，账户与用量'} className="ink-account-trigger">{portrait}</summary> :
       <summary aria-label={nickname + '，账户与用量'} className="flex min-h-12 cursor-pointer list-none items-center gap-2 rounded-lg pr-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)] [&::-webkit-details-marker]:hidden">
         <Avatar name={nickname} src={sessionUser?.avatarUrl} size="sm" className="h-9 w-9 shrink-0" />
         <span className="min-w-0 flex-1">
@@ -74,8 +119,16 @@ export default function StudioMobileAccountCard({ onManageUsage, onOpenProfile, 
           {quota.menuLabel && <span className="block truncate text-[11px] text-[var(--text-tertiary)]">{quota.menuLabel}</span>}
         </span>
         <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
-      </summary>
+      </summary>}
       <div className="studio-mobile-account-panel max-h-[65dvh] overflow-y-auto absolute inset-x-3 bottom-full z-10 mb-2 rounded-[16px] border border-[var(--border-subtle)] studio-popover-glass p-3 shadow-xl">
+      {pocket&&<header className="ink-account-head">
+        {portrait}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[15px] font-semibold" title={nickname}>{nickname}</span>
+          {sessionUser?.emailAuthEnabled && sessionUser.email && <span className="block truncate text-[11px] text-[var(--text-tertiary)]" title={sessionUser.email}>{sessionUser.email}</span>}
+          {quota.menuLabel && <span className="block truncate text-[11px] text-[var(--text-tertiary)]">{quota.menuLabel}</span>}
+        </span>
+      </header>}
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium text-[var(--text-primary)]">账户与用量</p>
@@ -102,6 +155,21 @@ export default function StudioMobileAccountCard({ onManageUsage, onOpenProfile, 
           : <AccountDestinationLink href="/account/usage" onClick={closeAccountMenu}><Gauge aria-hidden />管理用量<ExternalLink aria-hidden /></AccountDestinationLink>}
         <button type="button" aria-haspopup="dialog" onClick={invite}><Gift aria-hidden />邀请好友</button>
       </div>
+      {pocket&&<>
+        <AnnouncementInboxControl placement="studio-mobile">{ctrl=>
+          <button type="button" aria-label="站内通知" className="ink-account-notice" aria-haspopup="dialog" aria-expanded={ctrl.expanded}
+            aria-controls={ctrl.expanded?ctrl.dialogId:undefined} onClick={event=>ctrl.open(event.currentTarget)}>
+            <Bell aria-hidden/>站内通知{ctrl.hasUnread&&<i aria-label="有未读通知"/>}
+          </button>}
+        </AnnouncementInboxControl>
+        <ReleaseInboxControl placement="studio-mobile">{ctrl=>
+          <button type="button" aria-label="更新日志" className="ink-account-notice" aria-haspopup="dialog" aria-expanded={ctrl.expanded}
+            aria-controls={ctrl.expanded?ctrl.dialogId:undefined} onClick={event=>ctrl.open(event.currentTarget)}>
+            <NotebookText aria-hidden/>更新日志{ctrl.hasUnread&&<i aria-label="有新版本记录"/>}
+          </button>}
+        </ReleaseInboxControl>
+      </>}
+
       <StudioAccountLinks onOpen={closeAccountMenu} onOpenProfile={onOpenProfile} onFeedback={onFeedback} />
       </div>
     </details>

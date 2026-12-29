@@ -12,7 +12,8 @@ type Props = {
   synced: Edits
   updatedAt: string
   conflict: boolean
-  choose: (copy: ChapterCopy | null) => void
+  choose: (copy: ChapterCopy | null, selected?: ChapterCopy) => void | boolean
+  defer?: () => void
   discard: (copy: ChapterCopy) => boolean
 }
 
@@ -34,7 +35,7 @@ function version(time: number | string, text: string) {
   return new Date(time).toLocaleString() + ' · ' + Array.from(text.replace(/\s/g, '')).length + ' 字'
 }
 
-export default function ChapterDraftChoice({ copies, choose, conflict, synced, updatedAt, discard, open = true }: Props) {
+export default function ChapterDraftChoice({ copies, choose, defer, conflict, synced, updatedAt, discard, open = true }: Props) {
   const [slot, setSlot] = useState(copies[0].slot)
   const [selectedVersion, setSelectedVersion] = useState<'synced' | 'local'>('synced')
   const selected = copies.find(copy => copy.slot === slot) ?? copies[0]
@@ -58,10 +59,13 @@ export default function ChapterDraftChoice({ copies, choose, conflict, synced, u
     confirmLabel={confirming ? action === 'discard' ? '确认丢弃' : '已保存，清理草稿' : selectedVersion === 'synced' ? '使用已同步版本' : '恢复本地草稿'}
     showIcon={confirming} tone={confirming ? 'danger' : 'default'} cancelLabel={confirming ? '取消' : '稍后处理'}
     onConfirm={() => {
-      if (!confirming) return choose(selectedVersion === 'local' ? selected : null)
+      if (!confirming) {
+        if (choose(selectedVersion === 'local' ? selected : null, selected) === false) setPending({ id, action: 'error' })
+        return
+      }
       if (discard(selected)) setPending(undefined)
       else setPending({ id, action: 'error' })
-    }} onCancel={() => confirming ? setPending(undefined) : choose(null)}>
+    }} onCancel={() => confirming ? setPending(undefined) : defer && copies.some(item => item.unconfirmed) ? defer() : choose(null)}>
     <div className="mt-5 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="选择章节版本">
       {([
         ['synced', '已同步版本', version(updatedAt, synced.content)],
@@ -96,7 +100,9 @@ export default function ChapterDraftChoice({ copies, choose, conflict, synced, u
         className="mt-2 h-40 w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-default)] p-3 text-sm" />
     </details>
     {selectedVersion === 'local' && conflict && <p className="mt-3 text-xs text-[var(--text-secondary)]">恢复本地草稿会替换标题、简介和正文，保留服务器当前发布状态及可见范围。</p>}
-    {!confirming && <p className="mt-3 text-xs text-[var(--text-secondary)]">选择稍后处理或使用已同步版本，本地草稿仍可在章节设置的「本地草稿记录」中找到。</p>}
+    {!confirming && <p className="mt-3 text-xs text-[var(--text-secondary)]">{copies.some(item => item.unconfirmed)
+      ? '保存结果尚未确认。稍后处理会保留待核对草稿，选择已同步版本只会将所选草稿留在本地。'
+      : '选择稍后处理或使用已同步版本，本地草稿仍可在章节设置的「本地草稿记录」中找到。'}</p>}
     {confirming ? <p role="alert" className="mt-4 text-sm">{action === 'download'
       ? '请先确认 Markdown 文件已下载并能打开。确认后只清理所选本地草稿。'
       : '仅清除所选本地草稿，其他版本不变。此操作无法撤销。'}</p>

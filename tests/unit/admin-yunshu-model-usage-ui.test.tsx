@@ -3,10 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
+import { ApiClientError } from '../../src/app/api-client'
 import type { AdminYunshuModelUsage } from '../../shared/contracts/admin-yunshu-usage.js'
 const mocks = vi.hoisted(() => ({ yunshu: vi.fn(), local: vi.fn() }))
 vi.mock('../../src/features/admin/api', () => ({ getAdminYunshuModelUsage: mocks.yunshu, getAdminTokenManagement: mocks.local }))
-vi.mock('../../src/features/admin/admin-shared', () => ({ formatTokens: (value: number) => String(value) }))
+vi.mock('../../src/features/admin/admin-shared', () => ({ formatTokens: (value: number) => String(value), useAdminSession: () => ({ admin: { id: 'synthetic' } }) }))
 vi.mock('../../src/features/admin/components/AdminYunshuOperations',()=>({default:()=>null}))
 import AdminYunshuModelUsage from '../../src/features/admin/components/AdminYunshuModelUsage'
 import AdminTokenManagementPage from '../../src/features/admin/pages/AdminTokenManagementPage'
@@ -81,11 +82,37 @@ it('keeps a successful snapshot visible after a refresh transport error with no 
 })
 
 it('labels empty and incomplete pagination without inventing a zero-valued model', async () => {
-  mocks.yunshu.mockResolvedValue({...fixture(),models:[],paginationComplete:false})
+  mocks.yunshu.mockResolvedValue({...fixture(),models:[],paginationComplete:false,sources:{configured:1,verified:1,unresolved:0}})
   mount()
-  expect(await screen.findByText('该范围暂无云枢模型用量记录。')).toBeTruthy()
+  expect(await screen.findByText('当前快照未见模型用量记录，需重新核实。')).toBeTruthy()
+  expect(screen.queryByText('该范围暂无云枢模型用量记录。')).toBeNull()
   expect(screen.getByText('分页未完成')).toBeTruthy()
   expect(screen.queryByRole('table')).toBeNull()
+})
+
+it.each([401, 403])('requires verified sources and a successful refresh before calling usage empty after %s', async status => {
+  const empty = { ...fixture(), models: [] }
+  const verified = { ...empty, sources: { configured: 2, verified: 2, unresolved: 0 } }
+  mocks.yunshu.mockResolvedValueOnce(empty).mockResolvedValueOnce(verified)
+    .mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new ApiClientError('private', status))
+    .mockResolvedValueOnce(verified)
+  mount()
+  const refresh = () => fireEvent.click(screen.getByRole('button', { name: '刷新模型用量' }))
+  const uncertain = '当前快照未见模型用量记录，需重新核实。'
+  const confirmed = '该范围暂无云枢模型用量记录。'
+  await screen.findByText(uncertain)
+  refresh()
+  await screen.findByText(confirmed)
+  refresh()
+  await screen.findByText(uncertain)
+  expect(screen.getByRole('alert').textContent).toContain('上次成功快照')
+  expect(screen.queryByText(confirmed)).toBeNull()
+  refresh()
+  await screen.findByText(status === 401 ? '管理后台登录已失效，请重新登录。' : '当前管理员无权查看此数据。')
+  expect(screen.queryByText(uncertain)).toBeNull()
+  refresh()
+  await screen.findByText(confirmed)
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it('leaves total unknown when either Token component is missing', async () => {
@@ -102,9 +129,24 @@ it('does not wait for a failed local usage query and stops external polling afte
   mount(<AdminTokenManagementPage />)
   expect(await screen.findByRole('table')).toBeTruthy()
   expect(await screen.findByText('加载失败，请刷新重试。')).toBeTruthy()
+  const queryKey = ['admin','yunshu-model-usage','today','synthetic']
+  expect(client.getQueryCache().find({queryKey})?.getObserversCount()).toBe(1)
   fireEvent.click(screen.getByRole('button',{name:'调用记录',exact:true}))
   expect(screen.queryByRole('region',{name:'云枢模型用量'})).toBeNull()
-  expect(client.getQueryCache().find({queryKey:['admin','yunshu-model-usage','today']})?.getObserversCount()).toBe(0)
+  expect(client.getQueryCache().find({queryKey})?.getObserversCount()).toBe(0)
+})
+
+it('never renders a different administrator’s fresh usage cache for the same period', async () => {
+  const previous = fixture()
+  previous.models[0].modelName = 'other-admin-private'
+  client.setQueryDefaults(['admin','yunshu-model-usage','today','other-admin'], { gcTime: Infinity })
+  client.setQueryData(['admin','yunshu-model-usage','today','other-admin'], previous)
+  mount()
+  expect(screen.queryAllByText('other-admin-private')).toHaveLength(0)
+  expect(within(await screen.findByRole('table')).getByText('gateway-today')).toBeTruthy()
+  expect(screen.queryAllByText('other-admin-private')).toHaveLength(0)
+  expect(mocks.yunshu).toHaveBeenCalledTimes(1)
+  expect(client.getQueryData(['admin','yunshu-model-usage','today','other-admin'])).toEqual(previous)
 })
 
 it('polls every minute only while the document is visible and focused', async () => {

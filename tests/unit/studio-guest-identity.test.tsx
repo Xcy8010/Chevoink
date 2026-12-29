@@ -1,19 +1,21 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import GuestStudio from '@/features/studio/GuestStudio'
 
 const openGuestStudio = () => render(<MemoryRouter initialEntries={['/studio']}><GuestStudio /></MemoryRouter>)
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   localStorage.removeItem('chevoink:guest-studio:introduction')
 })
 
 it('keeps the writing assistant identity on the guest landing page, in the reply and on reload', () => {
+  vi.useFakeTimers().setSystemTime(new Date(2026, 11, 28, 11))
   const first = openGuestStudio()
-  expect(screen.getByRole('heading', { name: '你好，我是墨域写作助手' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: '墨域写作助手 · 中午好！有什么新想法？' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: '墨域写作助手能帮我做什么？' }))
   expect(screen.getByRole('status', { name: '墨域写作助手正在思考' })).toBeTruthy()
   first.unmount()

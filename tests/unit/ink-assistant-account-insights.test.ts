@@ -1,7 +1,8 @@
+import { inquiry, noAction } from './ink-assistant-personal.fixture.js'
 import type { Prisma } from '@prisma/client'
 import { describe, expect, it, vi } from 'vitest'
-import { accountInquiry, accountSections, readAccountInsights } from '../../api/lib/ink-assistant/account-insights.js'
-import { accountIntent, accountResult, accountToolsAllowed, type Inquiry } from '../../api/lib/ink-assistant/account-context.js'
+import { accountSections, readAccountInsights } from '../../api/lib/ink-assistant/account-insights.js'
+import { accountResult, accountToolsAllowed, type Inquiry } from '../../api/lib/ink-assistant/account-context.js'
 
 // Inventory must use the supplied transaction. There is no global connection
 // or wallet initializer in this fixture.
@@ -39,7 +40,7 @@ describe('account evidence remains bound to the permissions it used', () => {
   it.each(['ask', 'deny'] as const)('stops an already projected profile after a change to %s', async permission => {
     const { tx, db, rules, allowed } = policyFixture()
     rules.push({ toolName: 'account_profile', permission: 'allow' })
-    const intent = accountIntent('我的个人资料有哪些？')!
+    const intent = await inquiry('我的个人资料有哪些？', ['profile'])
     const first = await accountResult(db, owner, intent, now)
     expect(first.facts.个人资料).toMatchObject({ 公开昵称: '海棠', 个人简介: '喜欢雨天' })
     expect(first.readTools).toEqual(['account_profile'])
@@ -106,17 +107,17 @@ describe('account intent is scoped to the current direct question', () => {
     ['查下上星期用了多少', '上周'],
     ['我上个星期的用量有多少', '上周'],
     ['查询一下我上个月的使用情况', '上月'],
-  ])('projects only the requested usage period in %s', (text, period) => {
-    expect(accountInquiry(text)).toEqual(['usage'])
-    expect(accountIntent(text)).toEqual({ sections: ['usage'], page: 1, usageRanges: [period] })
+  ])('projects only the requested usage period in %s', async (text, period) => {
+    expect((await inquiry(text, ['usage'])).sections).toEqual(['usage'])
+    expect(await inquiry(text, ['usage'], { usageRanges: [period] })).toEqual({ sections: ['usage'], page: 1, usageRanges: [period] })
   })
 
-  it('retains the general account summary and limits a period follow-up to usage', () => {
-    expect(accountInquiry('看看我的使用情况')).toEqual(['credits', 'usage'])
-    expect(accountIntent('那最近一个月呢？', { sections: ['credits', 'usage'], page: 3 }))
+  it('retains the general account summary and limits a period follow-up to usage', async () => {
+    expect((await inquiry('看看我的使用情况', ['credits', 'usage'])).sections).toEqual(['credits', 'usage'])
+    expect(await inquiry('那最近一个月呢？', ['usage'], { usageRanges: ['近30天'] }))
       .toEqual({ sections: ['usage'], page: 1, usageRanges: ['近30天'] })
-    expect(accountIntent('对比最近一周和本周的用量')).toEqual({ sections: ['usage'], page: 1, usageRanges: ['近7天', '本周'] })
-    expect(accountIntent('本月和上个月我各用了多少')).toEqual({ sections: ['usage'], page: 1, usageRanges: ['本月', '上月'] })
+    expect(await inquiry('对比最近一周和本周的用量', ['usage'], { usageRanges: ['近7天', '本周'] })).toEqual({ sections: ['usage'], page: 1, usageRanges: ['近7天', '本周'] })
+    expect(await inquiry('本月和上个月我各用了多少', ['usage'], { usageRanges: ['本月', '上月'] })).toEqual({ sections: ['usage'], page: 1, usageRanges: ['本月', '上月'] })
   })
 
   it.each([
@@ -141,8 +142,8 @@ describe('account intent is scoped to the current direct question', () => {
     ['我上次什么时候使用重置卡？', ['resets']],
     ['我的重置卡使用记录', ['resets']],
     ['小墨，看看我的会员到期时间、创作区用量历史、重置卡和重置记录', ['plan', 'usage', 'cards', 'resets']],
-  ] as const)('selects only requested sections for %s', (text, sections) => {
-    expect(accountInquiry(text)).toEqual(sections)
+  ] as const)('selects only requested sections for %s', async (text, sections) => {
+    expect((await inquiry(text, sections)).sections).toEqual(sections)
   })
 
   it.each([
@@ -158,14 +159,14 @@ describe('account intent is scoped to the current direct question', () => {
     '请翻译“查询一下我最近一周的用量”', '帮我看下朋友最近一个月的使用情况',
     '看看过去30天我的银行卡使用情况', '我这周在创作区用了多少时间',
   ])('leaves unrelated and private requests alone for %s', text => {
-    expect(accountInquiry(text)).toEqual([])
+    return noAction(text)
   })
 })
 
 describe('read-only account facts for the assistant', () => {
   it('limits a nickname and expiry query to just those fields, even with a question about companion quota', async () => {
     const { tx, db } = policyFixture()
-    const intent = accountIntent('我的公开昵称和套餐到期时间，小墨还有多少额度？')!
+    const intent = await inquiry('我的公开昵称和套餐到期时间，小墨还有多少额度？', ['profile', 'plan'], { profileFields: ['nickname'] })
     const result = await accountResult(db, owner, intent, now)
     expect(tx.user.findUnique).toHaveBeenCalledExactlyOnceWith({ where: { id: owner }, select: { nickname: true, bio: false, createdAt: false } })
     expect(result.facts.个人资料).toEqual({ 公开昵称: '海棠' })
@@ -174,24 +175,24 @@ describe('read-only account facts for the assistant', () => {
     expect(tx.creditAccount.findUnique.mock.calls[0][0].select).not.toHaveProperty('bonusBalanceMilli')
   })
 
-  it('does not copy a separate chat question into a Studio time range or expand a later page', () => {
-    const question = accountIntent('我的创作区上周用了多少，小墨今天用了多少？') as Inquiry
+  it('does not copy a separate chat question into a Studio time range or expand a later page', async () => {
+    const question = await inquiry('我的创作区上周用了多少，小墨今天用了多少？', ['usage'], { usageRanges: ['上周'] })
     expect(question).toEqual({ sections: ['usage'], page: 1, usageRanges: ['上周'] })
-    expect(accountIntent('下一页', question)).toEqual({ ...question, page: 2 })
-    expect(accountIntent('请查创作区本月的用量和小墨还剩多少额度')).toEqual({ sections: ['usage'], page: 1, usageRanges: ['本月'] })
-    expect(accountIntent('我的公开昵称是什么，小墨的简介是什么？')).toEqual({ sections: ['profile'], page: 1, profileFields: ['nickname'] })
+    expect(await inquiry('下一页', question.sections, { ...question, page: 2 })).toEqual({ ...question, page: 2 })
+    expect(await inquiry('请查创作区本月的用量和小墨还剩多少额度', ['usage'], { usageRanges: ['本月'] })).toEqual({ sections: ['usage'], page: 1, usageRanges: ['本月'] })
+    expect(await inquiry('我的公开昵称是什么，小墨的简介是什么？', ['profile'], { profileFields: ['nickname'] })).toEqual({ sections: ['profile'], page: 1, profileFields: ['nickname'] })
   })
 
   it.each([
-    ['今天', '2024-03-02', '2024-03-02'], ['昨天', '2024-03-01', '2024-03-01'],
-    ['本周', '2024-02-26', '2024-03-02'], ['上个星期', '2024-02-19', '2024-02-25'],
-    ['这个月', '2024-03-01', '2024-03-02'], ['上月', '2024-02-01', '2024-02-29'],
-    ['最近7天', '2024-02-25', '2024-03-02'], ['过去三十天', '2024-02-02', '2024-03-02'],
-    ['最近一周', '2024-02-25', '2024-03-02'], ['最近一个月', '2024-02-02', '2024-03-02'],
-  ])('counts only %s in Beijing time, including the leap day and Monday boundary', async (phrase, start, end) => {
+    ['今天', '2024-03-02', '2024-03-02', '今天'], ['昨天', '2024-03-01', '2024-03-01', '昨天'],
+    ['本周', '2024-02-26', '2024-03-02', '本周'], ['上个星期', '2024-02-19', '2024-02-25', '上周'],
+    ['这个月', '2024-03-01', '2024-03-02', '本月'], ['上月', '2024-02-01', '2024-02-29', '上月'],
+    ['最近7天', '2024-02-25', '2024-03-02', '近7天'], ['过去三十天', '2024-02-02', '2024-03-02', '近30天'],
+    ['最近一周', '2024-02-25', '2024-03-02', '近7天'], ['最近一个月', '2024-02-02', '2024-03-02', '近30天'],
+  ])('counts only %s in Beijing time, including the leap day and Monday boundary', async (phrase, start, end, period) => {
     const { db, tx } = policyFixture()
     const at = Date.parse('2024-03-01T16:30:00Z')
-    const result = await accountResult(db, owner, accountIntent('我的创作区' + phrase + '用了多少')!, at)
+    const result = await accountResult(db, owner, await inquiry('我的创作区' + phrase + '用了多少', ['usage'], { usageRanges: [period] }), at)
     expect(result.facts.创作区用量历史).toMatchObject({ 北京时间: start + ' 至 ' + end, 有已结算消耗: false })
     expect(result.facts.创作区用量历史).not.toHaveProperty('近30天合计')
     const sql = tx.$queryRaw.mock.calls.at(-1)![0] as Prisma.Sql
@@ -207,24 +208,24 @@ describe('read-only account facts for the assistant', () => {
     tx.$queryRaw.mockImplementation(async query => Array.isArray(query) ? [] : [
       { amount: 120n, date: '2026-12-28' }, { ...row, date: '2026-12-27' }, { ...row, date: '2026-12-20' },
     ])
-    const intent = accountIntent('比较创作区今天和昨天的用量') as Inquiry
+    const intent = await inquiry('比较创作区今天和昨天的用量', ['usage'], { usageRanges: ['今天', '昨天'] })
     const info = await accountResult(db, owner, intent, now)
     expect(info.facts.创作区用量历史).toMatchObject({ 区间: [
       { 北京时间: '2026-12-28 至 2026-12-28', 有已结算消耗: true, 消耗趋势: '上升', 对比区间: '昨天' },
       { 北京时间: '2026-12-27 至 2026-12-27', 有已结算消耗: true },
     ] })
     expect(tx.$queryRaw.mock.calls.filter(([query]) => !Array.isArray(query))).toHaveLength(1)
-    const another = await accountResult(db, owner, accountIntent('那上周呢？', intent)!, now)
+    const another = await accountResult(db, owner, await inquiry('那上周呢？', ['usage'], { usageRanges: ['上周'] }), now)
     expect(another.facts.创作区用量历史).toMatchObject({ 北京时间: '2026-12-21 至 2026-12-27', 有已结算消耗: true })
-    expect(accountIntent('那上周呢？')).toBeUndefined()
-    expect(accountIntent('“上周呢？”', intent)).toBeUndefined()
-    expect(accountIntent('那小墨上周呢？', intent)).toBeUndefined()
+    await noAction('那上周呢？')
+    await noAction('“上周呢？”')
+    await noAction('那小墨上周呢？')
   })
 
   it('finds the last redemption by use date even if newer grants are unused', async () => {
     const { db, tx } = policyFixture()
     tx.creditResetCard.findMany.mockResolvedValueOnce([{ grantedAt: since, expiresAt: later, usedAt: since, useKey: 'manual:private-receipt' }])
-    const intent = accountIntent('我最近一次使用重置卡是什么时候')!
+    const intent = await inquiry('我最近一次使用重置卡是什么时候', ['resets'], { latestUse: true })
     const result = await accountResult(db, owner, intent, now)
     expect(tx.creditResetCard.findMany).toHaveBeenCalledExactlyOnceWith({
       where: { userId: owner, usedAt: { not: null } }, select: expect.objectContaining({ usedAt: true, useKey: true }),

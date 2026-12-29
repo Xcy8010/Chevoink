@@ -1,4 +1,6 @@
 import { MembershipTag } from '../components/PlanFilter'
+import { InkUser } from '../ink/InkUser'
+import { profileLink } from '../ink/display'
 import { UserRestrictionPanel } from '../governance/GovernanceRestrictionsView'
 import AdminUserIdentityDialog from '../components/AdminUserIdentityDialog'
 import { AdminActions } from '../components/CreditActions'
@@ -22,6 +24,7 @@ const ROLE_LABELS: Record<string, string> = {
 
 export default function AdminUserDetailPage() {
   const location = useLocation()
+  const inkOpen = new URLSearchParams(location.search).get('tab') === 'ink'
   const returnTo = (location.state as { adminReturnTo?: string } | null)?.adminReturnTo
   const { userId = '' } = useParams()
   const toast = useToast()
@@ -108,11 +111,14 @@ export default function AdminUserDetailPage() {
               </div>
 
               <nav aria-label="用户关联管理" className="admin-user-links">
+                <Link to={inkOpen ? location.pathname : profileLink(userId)} state={location.state}
+                  aria-expanded={inkOpen}>小墨</Link>
                 <Link to={`/admin/users/${userId}/creation-records`}>创作记录</Link>
                 <Link to={`/admin/credits?search=${encodeURIComponent(userId)}`}>额度与套餐</Link>
                 <Link to={`/admin/orders?ordersQuery=${encodeURIComponent(userId)}&refundsQuery=${encodeURIComponent(userId)}`}>订单与退款</Link>
                 <Link to={`/admin/logs?targetType=user&object=${encodeURIComponent(userId)}`}>操作审计</Link>
               </nav>
+              {inkOpen && user.id === userId && <InkUser key={userId} userId={userId} />}
               <details className="mt-4"><summary className="min-h-11 cursor-pointer py-3 text-sm">联系方式与账户信息</summary><dl className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
                 {[
                   ['手机号', user.phone ?? '未绑定'],

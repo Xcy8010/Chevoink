@@ -11,7 +11,14 @@ import {
 } from '../voice/voice-pack-download'
 
 export type VoiceInputStatus = 'checking' | 'idle' | 'needs-download' | 'downloading' | 'requesting-permission' | 'recording' | 'transcribing' | 'deleting' | 'error'
-export type VoiceInputOptions = { scopeKey: string; disabled: boolean; onTranscript: (text: string) => void; onNotice?: (message: string) => void }
+export type VoiceInputOptions = {
+  scopeKey: string
+  disabled: boolean
+  onStart?: () => void
+  surface?: () => HTMLElement | null
+  onTranscript: (text: string, submit?: true) => void
+  onNotice?: (message: string) => void
+}
 export type VoiceInputController = {
   state: VoiceInputStatus
   /** Composer compatibility alias of state. */
@@ -28,7 +35,7 @@ export type VoiceInputController = {
   retryCheck?: () => void
   disabled: boolean
   start: () => Promise<void>
-  stop: () => Promise<void>
+  stop: (action?: 'send') => Promise<void>
   cancel: () => void
   download: () => Promise<void>
   cancelDownload: () => void
@@ -90,7 +97,7 @@ function errorMessage(error: unknown): string {
   return '语音输入失败，请重试。'
 }
 
-/** Local PCM capture only. The sole output is a draft callback, never a send action. */
+/** Local PCM capture only. Only an explicit send stop can flag the transcript for submission by its owner. */
 export function useVoiceInput(options: VoiceInputOptions): VoiceInputController {
   const pack = useSyncExternalStore(subscribePack, readPack)
   const requested = useRef(false)
@@ -140,6 +147,17 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
     if (phase.current === 'downloading') cancelVoicePackDownload()
     resetInput()
   }, [resetInput])
+
+  useLayoutEffect(() => {
+    if (!['requesting-permission','recording','transcribing'].includes(status)) return
+    const node = latest.current.surface?.()
+    if (!node || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting && node.isConnected) resetInput()
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [resetInput,status])
 
   const valid = useCallback((id: number, scope: string) => mounted.current && generation.current === id && latest.current.scopeKey === scope && !latest.current.disabled, [])
 
@@ -219,7 +237,7 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
     }
   }, [fail, invalidate, transition, valid])
 
-  const stop = useCallback(async () => {
+  const stop = useCallback(async (action?: 'send') => {
     const recording = capture.current
     if (phase.current !== 'recording' || !recording) return
     if (document.hidden || latest.current.disabled) { cancel(); return }
@@ -245,12 +263,13 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
       capture.current = null
       setLevels(EMPTY_LEVELS)
       if (!samples.length) throw new Error('没有录到音频，请重新录制。')
-      const text = await transcribeAudio(samples, sampleRate, controller.current?.signal)
+      const text = (await transcribeAudio(samples, sampleRate, controller.current?.signal)).trim()
       if (!valid(id, scope) || document.hidden) return
       controller.current = null
       transition('idle')
       setElapsed(0)
-      if (text.trim()) latest.current.onTranscript(text.trim())
+      if (text && action === 'send' && samples.length < sampleRate * MAX_SECONDS) latest.current.onTranscript(text, true)
+      else if (text) latest.current.onTranscript(text)
       else if (latest.current.onNotice) latest.current.onNotice('没有识别到语音，请靠近麦克风后重试。')
       else { setError('没有识别到语音，请靠近麦克风后重试。'); transition('error') }
     } catch (cause) {
@@ -279,6 +298,7 @@ export function useVoiceInput(options: VoiceInputOptions): VoiceInputController 
     setError(null)
     setElapsed(0)
     setLevels(EMPTY_LEVELS)
+    latest.current.onStart?.()
     transition('requesting-permission')
     try {
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) {

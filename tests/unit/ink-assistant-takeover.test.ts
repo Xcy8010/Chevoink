@@ -1,3 +1,4 @@
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { command, fixture, target, address } from './ink-assistant.fixture.js'
@@ -12,9 +13,20 @@ const start = '帮我新建一本小说《海潮》并写好大纲，背景是�
 async function writer() {
   const f = fixture()
   const resumeCandidate = vi.fn<NonNullable<StudioBridge['resumeCandidate']>>(async () => point)
+  f.studio.taskState.mockResolvedValue(null)
   Object.assign(f.studio, { resumeCandidate })
+  const step = async (req: ReturnType<typeof command>, name: string, args: object) => {
+    queueTools(f, [[discover(name)], [nativeCall(name, args)]], '请核对。')
+    const reply = await f.service.execute('a', req)
+    const confirm = command({ kind: 'actionConfirm', offerId: req.id })
+    return { reply, confirm, accept: () => f.service.execute('a', confirm) }
+  }
+  const request = () => step(command({ kind: 'chat', text: resume }), 'studio_task_manage',
+    { action: 'resume', session: target.title, book: target.novelTitle })
+  const choose = (text = '第二个') => step(command({ kind: 'chat', text }), 'studio_target_choose', { index: 2 })
+  const status = () => step(command({ kind: 'chat', text: '帮我接手当前暂停的任务', ...address }), 'studio_task_status', { current: true })
   await f.adopt()
-  return { ...f, resumeCandidate }
+  return { ...f, resumeCandidate, step, request, choose, status }
 }
 
 describe('writing from the private assistant, using the author’s own instruction', () => {
@@ -30,12 +42,14 @@ describe('writing from the private assistant, using the author’s own instructi
     const first = command({ kind: 'chat', text: start })
     f.studio.hasBook.mockResolvedValue(false)
     f.studio.target.mockImplementation(async () => f.studio.send.mock.calls.at(-1)?.[1].target ?? null)
-    await f.service.execute('a', first)
+    const action = await f.step(first, 'novel_initialize', { title: '海潮' })
+    expect(f.studio.send).not.toHaveBeenCalled()
+    await action.accept()
     await f.boot().execute('a', first)
     expect(f.studio.send).toHaveBeenCalledOnce()
     const delivery = f.studio.send.mock.calls[0][1]
     expect(delivery).toMatchObject({ prompt: start, protocol: 1, initialize: true, newSession: true })
-    const accepted = { ...f.store.read().entries.get(first.id)!, phase: 'pending' as const }
+    const accepted = { ...f.store.read().entries.get(action.confirm.id)!, phase: 'pending' as const }
     expect(matchesAuthor(accepted, delivery)).toBe(true)
     const payload = queuePayload(delivery)
     expect(payload).toMatchObject({ mode: 'build', agentQuestionProtocol: 2, agentWritingProtocol: 1 })
@@ -47,15 +61,16 @@ describe('writing from the private assistant, using the author’s own instructi
   })
   it('reaches the selected original checkpoint only once, ignoring the editor on a different work', async () => {
     const f = await writer()
-    const first = command({ kind: 'chat', text: resume })
-    await f.service.execute('a', first)
+    const { confirm: first, accept } = await f.request()
+    expect(f.studio.send).not.toHaveBeenCalled()
+    await accept()
     await f.boot().execute('a', first)
     expect(f.resumeCandidate).toHaveBeenCalledWith('a', target)
     expect(f.studio.send).toHaveBeenCalledOnce()
     const d = f.studio.send.mock.calls[0][1]
-    expect(d).toEqual({ queueId: first.id, sender: '小墨', prompt: resume, mode: 'delegate', target, resume: point })
+    expect(d).toEqual({ queueId: first.id, protocol: 1, sender: '小墨', prompt: resume, mode: 'delegate', target, resume: point })
     expect(matchesAuthor({ ...f.store.read().entries.get(first.id)!, phase: 'pending' }, d)).toBe(true)
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledTimes(3)
   })
   it('binds the original instruction when the user chooses the second matching session', async () => {
     const f = await writer()
@@ -64,10 +79,10 @@ describe('writing from the private assistant, using the author’s own instructi
     const read = await f.studio.readable('a', { sessions: new Set([target.sessionId, other.sessionId]), books: new Set(), chapters: new Set() })
     read.sessions.set(other.sessionId, other.novelId)
     f.studio.readable.mockResolvedValue(read)
-    const reply = await f.say(resume)
+    const { reply } = await f.request()
     expect(reply.component).toMatchObject({ kind: 'target' })
     expect(f.studio.send).not.toHaveBeenCalled()
-    await f.say('第二个')
+    await (await f.choose()).accept()
     expect(f.studio.send.mock.calls[0]?.[1]).toMatchObject({ prompt: resume, target, resume: point })
   })
   it('keeps both the original author order and the narrowed title picker through repeated disambiguation', async () => {
@@ -77,19 +92,21 @@ describe('writing from the private assistant, using the author’s own instructi
     const read = await f.studio.readable('a', { sessions: new Set([target.sessionId, other.sessionId]), books: new Set(), chapters: new Set() })
     read.sessions.set(other.sessionId, other.novelId)
     f.studio.readable.mockResolvedValue(read)
-    await f.say(resume)
+    await f.request()
     await f.say(target.title)
+    const original = (await f.view()).turns.find(t => t.message === resume)!
     await f.say('「' + target.title + '」')
     expect(f.studio.send).not.toHaveBeenCalled()
-    await f.say('第二个')
+    const choice = await f.step(command({ kind: 'chat', text: '第二个', replyTo: { turnId: original.id, side: 'ink' } }), 'studio_target_choose', { index: 2 })
+    await choice.accept()
     expect(f.studio.send).toHaveBeenCalledOnce()
     const delivery = f.studio.send.mock.calls[0][1]
     expect(delivery).toMatchObject({ prompt: resume, target, resume: point })
     const turns = f.store.read().entries
     const entry = { ...turns.get(delivery.queueId)!, phase: 'pending' as const }
-    const narrowed = turns.get(entry.targetFrom!)!
+    const narrowed = turns.get(entry.confirmedAction!.source)!
     const first = turns.get(narrowed.targetFrom!)!
-    expect([entry.turn.message, narrowed.turn.message, first.turn.message]).toEqual(['第二个', '「' + target.title + '」', resume])
+    expect([entry.turn.message, narrowed.turn.message, first.turn.message]).toEqual(['确认执行', '第二个', resume])
     const tx = { $queryRaw: async (_parts: unknown, owner: string, id: string) =>
       owner === 'a' && turns.has(id) ? [{ data: turns.get(id) }] : [] } as unknown as Prisma.TransactionClient
     const verify = () => verifyResumeSource(tx, 'a', entry, delivery)
@@ -98,10 +115,10 @@ describe('writing from the private assistant, using the author’s own instructi
       source.hidden = true
       expect(await verify()).toBe(false)
       source.hidden = false
-      const card = source.turn.reply.component
-      source.turn.reply.component = { kind: 'target', options: [other] }
+      const card = first.turn.reply.component
+      first.turn.reply.component = { kind: 'target', options: [other] }
       expect(await verify()).toBe(false)
-      source.turn.reply.component = card
+      first.turn.reply.component = card
     }
     first.turn.message = '只是看一下，不要恢复'
     expect(await verify()).toBe(false)
@@ -117,32 +134,36 @@ describe('writing from the private assistant, using the author’s own instructi
   it('will not renumber the second choice after access to the first is revoked', async () => {
     const f = await writer()
     f.studio.lookup.mockResolvedValue([{ ...target, sessionId: 'no-longer-visible' }, target])
-    await f.say(resume)
-    await f.say('第二个')
+    await f.request()
+    await (await f.choose()).accept()
     expect(f.studio.send).not.toHaveBeenCalled()
   })
   it.each(['completed','running','queued','question','approval','attention','ended','missing'] as const)('keeps existing %s work untouched', async state => {
     const f = await writer()
     f.resumeCandidate.mockResolvedValue(state)
-    const reply = await f.say(resume)
+    const { reply } = await f.status()
     expect(reply.text).not.toBe('')
-    if (state !== 'missing') expect(reply.component).toMatchObject({ kind: 'session', ...address })
+    expect(reply.links).toContainEqual({ kind: 'session', ...address, title: target.title })
+    expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)?.[0].messages.at(-1))).toContain(state)
+    const rejected = await f.request()
+    expect(rejected.reply.component).toBeUndefined()
     expect(f.studio.send).not.toHaveBeenCalled()
   })
   it('does not disclose the status of an inspected task without task metadata access', async () => {
     const f = await writer()
     f.studio.accountAllowed.mockImplementation(async (_owner, tools) => !tools.includes('task_context_list'))
-    const result = await f.act({ kind: 'chat', text: '帮我接手当前暂停的任务', ...address })
-    expect(result.links).toEqual([{ kind: 'settings', page: 'permissions' }])
+    const result = await f.status()
+    expect(result.reply.links).toBeUndefined()
+    expect(f.studio.taskState).not.toHaveBeenCalled()
     expect(f.resumeCandidate).not.toHaveBeenCalled()
     expect(f.studio.send).not.toHaveBeenCalled()
   })
   it('checks status without starting, respects quota, and never executes a quoted command', async () => {
     const f = await writer()
-    await f.act({ kind: 'chat', text: '帮我接手当前暂停的任务', ...address })
+    await f.status()
     expect(f.resumeCandidate).toHaveBeenCalledOnce()
     f.state.limit = { reply: { text: '要等额度恢复。' } }
-    expect((await f.say(resume)).text).toContain('额度')
+    expect((await (await f.request()).accept()).text).toContain('额度')
     f.state.limit = null
     await f.say('这里有句台词“' + resume + '”，看看语气')
     expect(f.studio.send).not.toHaveBeenCalled()

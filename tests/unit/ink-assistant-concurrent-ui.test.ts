@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { createElement, useLayoutEffect } from 'react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { createElement, useLayoutEffect, useSyncExternalStore } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InkComposer } from '@/features/ink-assistant/InkComposer'
 import { inkApi } from '@/features/ink-assistant/ink-client'
@@ -9,6 +9,8 @@ import { InkContext, type InkSessionState } from '@/features/ink-assistant/ink-c
 import { useInkThread, type InkThread } from '@/features/ink-assistant/use-ink-thread'
 import { useInkDraftScope } from '@/features/ink-assistant/thread/use-ink-draft'
 import { messageActions } from '@/features/ink-assistant/thread/chat-actions.js'
+import { createInkOutbox } from '@/features/ink-assistant/thread/ink-outbox'
+import { useMessageSequence } from '@/features/ink-assistant/thread/use-message-sequence'
 import { prepareArrival } from '@/features/ink-assistant/thread/message-motion'
 import { transcript } from '@/features/ink-assistant/thread/transcript'
 import type { InkCommand, InkReply, InkSource, InkTurn, InkView } from '../../shared/contracts/ink-assistant'
@@ -111,6 +113,79 @@ afterEach(() => {
 })
 
 describe('independent assistant messages', () => {
+  it('reveals one delivery at a time, even across refetches and an intervening send', () => {
+    vi.useFakeTimers()
+    const panel = paper()
+    const page = head()
+    const items = ['介绍和能力', '对了，之前我说错了。', '还有一件事。']
+    const replies = items.map((text, i) => ({ id: 'part' + i, at, reply: { text } }))
+    page.turns.push(...replies)
+    page.unread = replies.map(({ id }, i) => ({ sequence: i + 2, key: id + ':ink' }))
+    page.inbox.received = 4
+    const outbox = createInkOutbox('writer', 1)
+    const hook = renderHook((outgoing?: { id: string; until: number }) =>
+      useMessageSequence(outbox, { ...useSyncExternalStore(outbox.subscribe, outbox.read), arrival: outgoing }, page.turns, page), { reactStrictMode: true })
+    function check(count: number) {
+      const ui = hook.result.current
+      panel.list.render(ui.turns, undefined, undefined, ui.composing, false, ui.typing)
+      const bubbles = Array.from(panel.page.querySelectorAll('.bubble.ink:not(.waiting)'), node => node.textContent)
+      expect(bubbles).toEqual([first.reply.text, ...items.slice(0, count)])
+      expect(!!panel.page.querySelector('.waiting')).toBe(count < 3)
+      expect(ui.displayed?.received).toBe(count + 1)
+    }
+    check(1)
+    act(() => vi.advanceTimersByTime(350))
+    page.inbox.seen = 2
+    page.unread = page.unread.slice(1)
+    page.turns.push({ id: 'new', at, message: '接着说', reply: { text: '' }, pending: true })
+    hook.rerender({ id: 'new', until: Date.now() + 350 })
+    expect(hook.result.current.turns.map(row => row.id)).toEqual(['first', 'part0', 'new'])
+    act(() => vi.advanceTimersByTime(360))
+    check(1)
+    act(() => vi.advanceTimersByTime(400))
+    check(2)
+    hook.rerender()
+    check(2)
+    act(() => vi.advanceTimersByTime(1200))
+    page.turns.pop()
+    hook.rerender()
+    check(3)
+    panel.close()
+  })
+
+  it('pauses in a hidden tab, skips seen history and resets the timer on account change', () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const page = head()
+    page.turns.push({ id: 'next', at, reply: { text: '补充' } })
+    page.inbox = { epoch: 1, received: 2, seen: 0 }
+    page.unread = [{ sequence: 1, key: 'first:ink' }, { sequence: 2, key: 'next:ink' }]
+    const box = createInkOutbox('writer', 1)
+    const mount = () => renderHook((outbox: typeof box) =>
+      useMessageSequence(outbox, useSyncExternalStore(outbox.subscribe, outbox.read), page.turns, page), { initialProps: box })
+    const popup = mount()
+    expect(popup.result.current.turns).toHaveLength(1)
+    popup.unmount()
+    page.inbox.seen = 1
+    const hook = mount()
+    expect(hook.result.current.turns).toHaveLength(1)
+    hidden.mockReturnValue(true)
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    act(() => vi.advanceTimersByTime(5000))
+    expect(hook.result.current.turns).toHaveLength(1)
+    hidden.mockReturnValue(false)
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(hook.result.current.turns).toHaveLength(2)
+    page.inbox.seen = 0
+    hook.rerender(createInkOutbox('other', 1))
+    expect(hook.result.current.turns).toHaveLength(1)
+    page.inbox.seen = 2
+    page.unread = []
+    hook.rerender(box)
+    expect(hook.result.current.turns).toHaveLength(2)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('posts four drawing requests immediately, keeps their positions across partial echoes and shows the late result once', async () => {
     const ui = session(), view = paper()
     ui.send(prompts[0])

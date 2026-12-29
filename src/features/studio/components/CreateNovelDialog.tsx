@@ -23,7 +23,7 @@ export default function CreateNovelDialog({ open, busy, onCancel, onCreate }: Pr
   return createPortal(
     <StudioPresence kind="dialog">{open && (
     <div className="studio-workspace fixed inset-0 z-[175] flex items-center justify-center bg-black/25 p-4 backdrop-blur-[2px]" onMouseDown={() => { if (!busy) onCancel() }}>
-      <form data-studio-motion-panel className="w-full max-w-md rounded-[18px] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-5 shadow-[0_26px_80px_rgba(15,23,42,.24)]" onMouseDown={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); onCreate(normalizedTitle) }}>
+      <form data-ink-quick-edit="book" role="dialog" aria-modal="true" aria-label="新建作品" data-studio-motion-panel className="w-full max-w-md rounded-[18px] border border-[var(--border-subtle)] bg-[var(--surface-default)] p-5 shadow-[0_26px_80px_rgba(15,23,42,.24)]" onMouseDown={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); onCreate(normalizedTitle) }}>
         <div className="flex items-start gap-3">
           <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[11px] bg-[var(--surface-muted)]"><BookOpenText className="h-5 w-5" /></span>
           <div className="min-w-0 flex-1"><h2 className="text-base font-semibold">新建作品</h2><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">作品会拥有独立的任务、对话与创作内容，之后仍可随时重命名。</p></div>

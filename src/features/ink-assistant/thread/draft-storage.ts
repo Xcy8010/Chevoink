@@ -12,6 +12,7 @@ type FileId = string | null
 type Saved = {
   value: string
   picker?: string
+  references?:Composition['writing']['references']
   files: FileId[]
   edit?: { value: string; files: FileId[] }
 }
@@ -41,7 +42,7 @@ export function keepComposition(draft: DraftScope, device: string | null) {
   async function restore(raw: string) {
     const secret = await localKey()
     const saved: Saved = JSON.parse(await decryptTab(secret, scope, raw))
-    const restored: Composition & { issue?: string } = { writing: { value: saved.value, picker: saved.picker } }
+    const restored: Composition & { issue?: string } = { writing: { value: saved.value, picker: saved.picker,references:saved.references } }
     if (!saved.files.length && !saved.edit) return restored
     const { localFiles, editImage, photo } = await import('./ink-originals')
     const load = async (ids: FileId[]) => {
@@ -90,7 +91,7 @@ export function keepComposition(draft: DraftScope, device: string | null) {
     const files = writing.files ?? []
     const edits = edit?.editFiles ?? []
     const revision = ++version
-    if (!writing.value && !files.length && !edit) {
+    if (!writing.value && !writing.references?.length && !files.length && !edit) {
       const handoff = pendingChatSave(draft.outbox)
       if (handoff) await handoff
       if (active && revision === version) clear()
@@ -109,7 +110,7 @@ export function keepComposition(draft: DraftScope, device: string | null) {
         }
         return value
       }))
-      const index: Saved = { value: writing.value, picker: writing.picker, files: await ids(files) }
+      const index: Saved = { value: writing.value, picker: writing.picker, references:writing.references, files: await ids(files) }
       if (edit) index.edit = { value: edit.value, files: await ids(edits) }
       if (!active || revision !== version) return
       const cipher = await encryptTab(secret, scope, JSON.stringify(index))
@@ -139,7 +140,7 @@ export function keepComposition(draft: DraftScope, device: string | null) {
   if (raw) {
     const value = raw
     void draft.restore(() => restore(value))
-  } else if (previous.edit || previous.writing.value || previous.writing.files) void save(previous)
+  } else if (previous.edit || previous.writing.value || previous.writing.references?.length || previous.writing.files) void save(previous)
   return () => {
     active = false
     unsubscribe()

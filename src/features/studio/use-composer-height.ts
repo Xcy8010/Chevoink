@@ -130,6 +130,8 @@ export function useComposerHeight<T extends HTMLElement>(layout: string) {
       const from = painted
       painted = end
       if (!previous || !from?.height || !end.height || !changed || motion?.matches) return
+      // Explicit expand/collapse is animated by the editable viewport itself.
+      if (previous.layout === 'expanded' || nextLayout === 'expanded') return
       // An editing field grows in whole lines immediately. Animating the outer
       // box to a smaller intermediate height lets live text and the caret
       // escape the surface or collide with the toolbar. Use natural layout

@@ -37,7 +37,7 @@ describe.runIf(available)('小墨按当前写作会话发现操作，确认后�
       const service = createInkService({ ...f, store, studio: { ...studio, plan: f.studio.plan, check: f.studio.check }, now: () => f.state.now })
       await service.execute(owner, command({ kind: 'adopt', name: 'Nova', look: 'ink' }))
       f.post.mockResolvedValueOnce({ ...receipt(''), calls: [{ type: 'function', id: 'select-operation',
-        function: { name: 'ink_studio', arguments: JSON.stringify({ action: 'prepare', keyword: 'chapter_rename' }) } }] })
+        function: { name: 'ink_studio', arguments: JSON.stringify({ action: 'prepare', keyword: 'chapter_rename', current: true }) } }] })
         .mockResolvedValueOnce(receipt('只改开篇标题，交给「改短标题」处理吗？'))
       const req = command({ kind: 'chat', novelId, sessionId, text: prompt })
       const offer = await service.execute(owner, req)

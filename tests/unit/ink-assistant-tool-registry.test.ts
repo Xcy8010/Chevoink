@@ -1,3 +1,7 @@
+import { projectCatalog } from '../../api/lib/ink-assistant/studio-catalog.js'
+import { studioLookup } from '../../api/lib/ink-assistant/studio-tools.js'
+import type { RecordEntry } from '../../api/lib/ink-assistant/store.js'
+import { fixture } from './ink-assistant.fixture.js'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { agentRegistry, applySessionToolPolicy, getAgentDefinition, getToolsForAgent, governedPolicyKey } from '../../api/lib/agent/agents.js'
@@ -91,7 +95,7 @@ describe('小墨交办所沿用的写作工具权限', () => {
       volume: ['volume_create', 'chapter_move_to_volume'], changeSet: ['entity_resolve', 'changeset_apply'],
       memory2: ['memory_event_save', 'memory_review_list'], skill2: ['skill_catalog', 'skill_load', 'skill_install_writing'],
       storyCompiler: ['chapter_bridge_commit', 'continuity_validate'], humanityQuality: ['quality_analyze', 'quality_report_get'],
-      craftLibrary: ['craft_search', 'style_profile_extract', 'style_learn'], researchDossier: ['first_three_prototype_build', 'research_dossier_get'],
+      craftLibrary: ['craft_search', 'style_profile_extract', 'style_learn', 'style_create', 'style_apply'], researchDossier: ['first_three_prototype_build', 'research_dossier_get'],
     }
     const all = names(getToolsForAgent(main, 'build', enabled))
     for (const [flag, samples] of Object.entries(families)) {
@@ -102,5 +106,39 @@ describe('小墨交办所沿用的写作工具权限', () => {
       }
       expect(reduced).toContain('chapter_read')
     }
+  })
+})
+
+describe('paginated Studio discovery from the executable registry', () => {
+  it.each(modes)('returns every permitted %s operation exactly once without IDs or private configuration', async mode => {
+    vi.stubEnv('NOVEL_IMPORT_ENABLED', 'true')
+    const allowed = applySessionToolPolicy(getToolsForAgent(main, mode), mode, fullPolicy, 'full_access')
+    const catalog = projectCatalog(allowed, mode, true, true)
+    expect(catalog.map(item => item.name)).toEqual(names(allowed))
+    const f = fixture()
+    Object.assign(f.studio, { catalog: vi.fn(async () => catalog) })
+    const entry: RecordEntry = { phase: 'pending', epoch: 0, version: 1, fingerprint: 'test', studioFocus: {},
+      turn: { id: 'test', at: new Date(f.state.now).toISOString(), message: '可以使用哪些工具？', reply: { text: '' } } }
+    const visible = []
+    for (let page = 1; page <= Math.ceil(catalog.length / 16); page++) {
+      const result = await studioLookup(f.studio, 'a', entry, { action: 'catalog', mode, page }, '小墨', f.state.now)
+      if (!('工具' in result) || !result.工具) throw new Error('Missing registry page')
+      expect(result.匹配).toBe(catalog.length)
+      expect(result.工具.length).toBeLessThanOrEqual(16)
+      visible.push(...result.工具)
+    }
+    expect(visible.map(([name]) => name)).toEqual(names(allowed))
+    expect(JSON.stringify(visible)).not.toMatch(/parameters|userId|modelConfig|toolPolicy|sessionId|novelId/u)
+    for (const [name, title, access, handoff] of visible) {
+      const tool = getToolByName(name)!
+      expect(title).toBe(tool.title)
+      expect(access).toBe(tool.alwaysConfirm || tool.dangerous || tool.permission[mode] === 'ask' ? '需确认' : tool.readOnly ? '读取' : '操作')
+      if (['session_rename', 'novel_rename', 'chapter_rename', 'entity_rename_preview', 'style_create'].includes(name)) expect(handoff).toBe('可交办')
+      if (['novel_publish', 'cover_apply', 'account_profile', 'read_file', 'view_image', 'task_scope_bind', 'style_apply'].includes(name)) {
+        expect(handoff).toBe('需在对应流程执行')
+      }
+    }
+    expect(projectCatalog(allowed, mode, false, false).some(item => item.name === 'chapter_review_batch')).toBe(false)
+    expect(f.studio.send).not.toHaveBeenCalled()
   })
 })

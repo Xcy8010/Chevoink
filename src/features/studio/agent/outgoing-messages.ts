@@ -17,7 +17,7 @@ type OutgoingState = {
   items: OutgoingMessage[]
   requestClocks: RequestClock[]
   observeEvent: (event: AgentStreamEvent) => void
-  add: (scope: string, novelId: string, sessionId: string | null, prompt: string, attachments: AgentAttachmentMeta[], anchor?: Pick<OutgoingAnchor, 'messageId' | 'runId'>, clientRequestId?: string, targetRunId?: string) => string
+  add: (scope: string, novelId: string, sessionId: string | null, prompt: string, attachments: AgentAttachmentMeta[], anchor?: Pick<OutgoingAnchor, 'messageId' | 'runId'>, clientRequestId?: string, targetRunId?: string, contextLabels?: AgentUIMessage['contextLabels']) => string
   update: (id: string, patch: Partial<Pick<OutgoingMessage, 'sessionId' | 'runId' | 'status' | 'error' | 'unconfirmed'>>) => void
   remove: (id: string) => void
   reconcile: (messages: AgentUIMessage[], scope: string, novelId: string, sessionId: string | null) => void
@@ -50,9 +50,9 @@ export const useOutgoingMessages = create<OutgoingState>((set, get) => ({
     })
     return requestClocks.every((clock, index) => clock === state.requestClocks[index]) ? state : { requestClocks }
   }),
-  add: (scope, novelId, sessionId, prompt, attachments, anchor = { messageId: null, runId: null }, clientRequestId = deviceRequestId(), targetRunId) => {
+  add: (scope, novelId, sessionId, prompt, attachments, anchor = { messageId: null, runId: null }, clientRequestId = deviceRequestId(), targetRunId, contextLabels) => {
     const id = `local-outgoing-${deviceRequestId()}`
-    const message: AgentUIMessage = { id, clientRequestId, runId: targetRunId ?? id, ...(targetRunId ? { liveInput: true as const } : {}), role: 'user', createdAt: new Date().toISOString(), parts: [
+    const message: AgentUIMessage = { id, clientRequestId, ...(contextLabels?.length ? {contextLabels} : {}), runId: targetRunId ?? id, ...(targetRunId ? { liveInput: true as const } : {}), role: 'user', createdAt: new Date().toISOString(), parts: [
       { type: 'text', text: prompt }, ...attachments.map(attachment => ({ type: 'attachment' as const, kind: attachment.kind, name: attachment.name, url: attachment.url, size: attachment.size })),
     ] }
     const previous = [...get().items].reverse().find(item => item.novelId === novelId && (item.scope === scope || Boolean(sessionId && item.sessionId === sessionId)))

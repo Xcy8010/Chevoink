@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { formatDurableToolObservation, matchesToolObservation, runtimeError, runtimeJsonHash, type RuntimeTx } from './runtime-common.js'
 import { verifySnapshotContent } from './runtime-state.js'
+import { expandFrame, frameBlockSize, frameDelta, frameRange, frameStamp as stamp, loadFrameBases } from './runtime-frame-storage.js'
 
 type Observation = {
   sourceRevision: number; operationId: string; callId: string; action: string; output: string; resultHash: string
@@ -17,24 +18,25 @@ const verified = new Map<string, { inline: boolean; until: number }>()
 const capacity = 16_384
 const lifetime = 5 * 60_000
 
-const stamp = Prisma.sql`concat_ws('/', current_database(), pg_postmaster_start_time()::text,
-  pg_relation_filenode(f.tableoid)::text, f.xmin::text, f.ctid::text)`
-
 export async function verifyToolObservations(tx: RuntimeTx, taskRootId: string, observations: Observation[]) {
   const inline = new Set<string>()
   if (!observations.length) return inline
-  const revisions = observations.flatMap(item => [item.sourceRevision + 1, item.sourceRevision + 2])
+  // Read tuple identities only. A warm hit must notice an altered checkpoint,
+  // missing intermediate link or changed state event without detoasting JSON.
+  const block = (n: number) => frameRange(n - n % frameBlockSize, n)
+  const revisions = [...new Set(observations.flatMap(item => [...block(item.sourceRevision + 1), ...block(item.sourceRevision + 2)]))]
   const rows = await tx.$queryRaw<FrameStamp[]>`
     SELECT f.revision, ${stamp} AS stamp, f.snapshot_hash AS hash, f.previous_hash AS previous,
       p.snapshot_hash AS predecessor, o.payload AS event
     FROM agent_execution_frames f
-    JOIN agent_execution_frames p ON p.task_root_id = f.task_root_id AND p.revision = f.revision - 1
-    JOIN agent_execution_outbox o ON o.task_root_id = f.task_root_id AND o.type = 'execution.state.saved'
+    LEFT JOIN agent_execution_frames p ON p.task_root_id = f.task_root_id AND p.revision = f.revision - 1
+    JOIN agent_execution_outbox o ON o.task_root_id = f.task_root_id AND o.type = 'execution.state.saved' AND o.run_id = f.origin_run_id
       AND o.event_key = 'state:' || f.task_root_id || ':' || f.revision::text
     WHERE f.task_root_id = ${taskRootId} AND f.revision IN (${Prisma.join(revisions)})`
   const frames = new Map(rows.map(row => [row.revision, row]))
   for (const row of rows) {
-    if (row.previous !== row.predecessor || runtimeJsonHash(row.event) !== runtimeJsonHash({
+    if ((row.revision > 0 ? !row.predecessor || row.previous !== row.predecessor : row.previous !== null)
+      || runtimeJsonHash(row.event) !== runtimeJsonHash({
       revision: row.revision, snapshotHash: row.hash, previousHash: row.previous,
     })) return runtimeError('RUNTIME_RECEIPT_INVALID', '工具执行记录与原始快照不一致。')
   }
@@ -42,7 +44,8 @@ export async function verifyToolObservations(tx: RuntimeTx, taskRootId: string, 
   for (const item of observations) {
     const pending = frames.get(item.sourceRevision + 1), reduced = frames.get(item.sourceRevision + 2)
     if (!pending || !reduced) return runtimeError('RUNTIME_RECEIPT_INVALID', '缺少工具执行记录。')
-    const key = runtimeJsonHash({ taskRootId, pending, reduced, operationId: item.operationId, callId: item.callId,
+    const witnesses = [...block(pending.revision), ...block(reduced.revision)].map(n => frames.get(n)?.stamp ?? null)
+    const key = runtimeJsonHash({ taskRootId, pending, reduced, witnesses, operationId: item.operationId, callId: item.callId,
       action: item.action, resultHash: item.resultHash })
     const match = verified.get(key)
     if (!match || match.until <= Date.now()) misses.push({ item, key })
@@ -61,10 +64,19 @@ export async function verifyToolObservations(tx: RuntimeTx, taskRootId: string, 
     const snapshots = await tx.$queryRaw<Array<{ revision: number; stamp: string; body: string }>>`
       SELECT f.revision, ${stamp} AS stamp, f.snapshot::text AS body
       FROM agent_execution_frames f WHERE f.task_root_id = ${taskRootId} AND f.revision IN (${Prisma.join(ids)})`
-    const states = new Map(snapshots.map(row => {
+    const pageFrames = snapshots.map(row => {
       const expected = frames.get(row.revision)
       if (!expected || expected.stamp !== row.stamp) return runtimeError('RUNTIME_STATE_CONFLICT', '工具记录已变化，请重新读取。')
-      return [row.revision, verifySnapshotContent(JSON.parse(row.body), expected.hash)]
+      const snapshot: unknown = JSON.parse(row.body)
+      return { expected, snapshot, delta: frameDelta(taskRootId, row.revision, snapshot) }
+    })
+    const bases = await loadFrameBases(tx, taskRootId, pageFrames.flatMap(({ delta }) => delta ? [delta] : []), verifySnapshotContent)
+    for (const base of bases.values()) {
+      if (frames.get(base.revision)?.stamp !== base.stamp) return runtimeError('RUNTIME_STATE_CONFLICT', '工具检查点已变化，请重新读取。')
+    }
+    const states = new Map(pageFrames.map(({ expected, snapshot, delta }) => {
+      const full = delta ? expandFrame(snapshot, delta, bases.get(delta.baseRevision)) : snapshot
+      return [expected.revision, verifySnapshotContent(full, expected.hash)]
     }))
     for (const { item, key } of page) {
       const pending = states.get(item.sourceRevision + 1), reduced = states.get(item.sourceRevision + 2)

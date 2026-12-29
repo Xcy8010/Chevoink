@@ -1,0 +1,74 @@
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
+import type { ModelReasoningEffort as Effort } from '../../../../../shared/contracts/index.js'
+
+export const effortNames: Record<Effort,string> = {
+  none:'即时', minimal:'最少', low:'低', medium:'中', high:'高', xhigh:'极高', max:'最高'
+}
+export type Place = 'center' | 'base'
+type Opts = {scope:string, invalid:boolean, sheet:boolean, editor:RefObject<HTMLDivElement>, setSheet:(open:boolean)=>void}
+
+export function useComposerMotion({scope, invalid, sheet, editor, setSheet}:Opts) {
+  const [place, move] = useState<Place|null>(null)
+  const activePlace=useRef(place)
+  activePlace.current=place
+  const [editing,setEditing] = useState(false)
+  const savedRange = useRef<Range>()
+  const lastHeight = useRef(0)
+  const valid = !invalid && !sheet
+  const pop = useStudioPresence(valid ? place : null, 186)
+  const cancel = useCallback(() => {
+    move(null)
+    setSheet(false)
+    setEditing(false)
+  },[setSheet])
+  useLayoutEffect(()=>{
+    if (invalid) cancel()
+  },[invalid,cancel])
+  useLayoutEffect(()=>{
+    cancel()
+    const reset=()=>{
+      if (innerWidth >= 768 || document.querySelector('.ink-tools, #ink-studio-outlet')) cancel()
+    }
+    const onResize=()=>{
+      reset()
+      const height=window.visualViewport?.height ?? innerHeight
+      if (height>lastHeight.current+108 && editor.current===document.activeElement && !activePlace.current) editor.current?.blur()
+      lastHeight.current=height
+    }
+    lastHeight.current=window.visualViewport?.height ?? innerHeight
+    window.addEventListener('resize',reset)
+    window.addEventListener('ink:tab',cancel)
+    window.visualViewport?.addEventListener('resize',onResize)
+    return ()=>{
+      window.removeEventListener('resize',reset)
+      window.removeEventListener('ink:tab',cancel)
+      window.visualViewport?.removeEventListener('resize',onResize)
+    }
+  },[scope,cancel,editor])
+  const remember=()=>{
+    const sel=getSelection()
+    if(sel?.rangeCount && editor.current?.contains(sel.anchorNode)) savedRange.current=sel.getRangeAt(0).cloneRange()
+  }
+  function close(){
+    const restore=place==='center'
+    move(null)
+    if(!restore)return
+    // Keep the native focus chain synchronous on iOS, retain both the draft and the insertion point.
+    editor.current?.focus({preventScroll:true})
+    const range=savedRange.current
+    if(range&&editor.current?.contains(range.startContainer)){
+      const sel=getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+    }
+  }
+  return {
+    editing, place:pop.rendered, closing:pop.phase==='closing', sheet,
+    onFocus:()=>{if(innerWidth<768)setEditing(true)}, onBlur:()=>setEditing(false),
+    remember, close,
+    start:()=>{remember();editor.current?.blur();move('center')},
+    list:()=>{move('base');setSheet(true)},
+    settings:cancel,
+  }
+}

@@ -1,3 +1,5 @@
+import { readAdminView } from '../admin-read'
+import AdminContentListState from '../components/AdminContentListState'
 import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
@@ -12,30 +14,33 @@ import TextInput from '../components/AdminTextInput'
 import { useToast } from '@/components/ui/toast-context'
 import { ApiClientError } from '@/app/api-client'
 import { listAdminNovels, restoreAdminNovel, takeDownAdminNovel } from '../api'
-import { AdminCard, AdminConfirmDialog, AdminPageHeader, AdminPager, AdminPanelState, StatusPill } from '../AdminLayout'
-import { formatDateTime, isNovelTakenDown, NOVEL_STATUS_LABELS } from '../admin-shared'
+import { AdminCard, AdminConfirmDialog, AdminPageHeader, AdminPager, StatusPill } from '../AdminLayout'
+import { formatDateTime, isNovelTakenDown, NOVEL_STATUS_LABELS, useAdminSession } from '../admin-shared'
 import type { AdminNovelRow } from '../../../../shared/contracts/index.js'
 
 export default function AdminNovelsPage() {
   const location = useLocation()
   const toast = useToast()
   const queryClient = useQueryClient()
+  const { admin } = useAdminSession()
   const [search, setSearch] = useAdminQueryState('search', '')
   const [keyword, setKeyword] = useState(search)
   const [status, setStatus] = useAdminQueryState('status', '')
   const [page, setPage] = useAdminNumberQuery('page', 1)
   const [pageSize, setPageSize] = useAdminNumberQuery('pageSize', 10)
-  const [pendingTakeDown, setPendingTakeDown] = useState<AdminNovelRow | null>(null)
+  const [selection, setPendingTakeDown] = useState<AdminNovelRow | null>(null)
 
   const query = useQuery({
-    queryKey: ['admin', 'novels', search, status, page, pageSize],
-    queryFn: () =>
+    retry: false,
+    queryKey: ['admin', 'novels', search, status, page, pageSize, admin?.id],
+    enabled: Boolean(admin?.id),
+    queryFn: ctx => readAdminView(ctx, () =>
       listAdminNovels({
         search: search || undefined,
         status: status || undefined,
         page,
         pageSize,
-      }),
+      })),
   })
 
   const handlePageSizeChange = (size: number) => {
@@ -67,6 +72,7 @@ export default function AdminNovelsPage() {
   })
 
   const data = query.data
+  const pendingTakeDown = selection && data?.items.includes(selection) ? selection : null
 
   return (
     <div>
@@ -83,6 +89,9 @@ export default function AdminNovelsPage() {
             }}
           >
             <TextInput
+              type="search"
+              aria-label="搜索作品"
+              maxLength={160}
               value={keyword}
               placeholder="书名 / 作者名"
               onChange={(event) => setKeyword(event.target.value)}
@@ -90,6 +99,7 @@ export default function AdminNovelsPage() {
             <Button type="submit" variant="primary">
               搜索
             </Button>
+            {search && <Button variant="ghost" type="button" onClick={() => { setKeyword(''); setSearch(''); setPage(1) }}>清除</Button>}
             <AdminFilters active={!!status}><AdminMultiFilter label="状态" value={status} options={[['draft','草稿'],['published','连载中'],['completed','已完结'],['archived','已归档']]} onChange={choice => {
               setStatus(choice)
               setPage(1)
@@ -98,9 +108,7 @@ export default function AdminNovelsPage() {
       </AdminCard>
 
       <AdminCard>
-        <AdminPanelState
-          state={query.isLoading ? 'loading' : query.isError ? 'error' : data && data.items.length === 0 ? 'empty' : 'ready'}
-        >
+        <AdminContentListState query={query} page={page} firstPage={() => setPage(1)}>
           {data ? (
             <>
               <div className="wb-directory wb-novels">
@@ -134,7 +142,7 @@ export default function AdminNovelsPage() {
               />
             </>
           ) : null}
-        </AdminPanelState>
+        </AdminContentListState>
       </AdminCard>
 
       <AdminConfirmDialog

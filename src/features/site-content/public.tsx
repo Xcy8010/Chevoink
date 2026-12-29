@@ -1,3 +1,5 @@
+import { useAccountTrail } from '@/app/navigation-type'
+import { SiteLink } from '@/components/EmbeddedRouteLink'
 import { useContext, useRef, useState } from 'react'
 import { StudioAccountDialogContext } from '@/features/account/studio-phone-access'
 import type { PublicSiteContent } from '../../../shared/contracts/site-content'
@@ -93,8 +95,12 @@ export function SiteAnnouncements({ scope, ready = true }: { scope: 'home' | 'st
   />
 }
 export function SiteInformation() {
+  const trail = useAccountTrail()
+  const infoLink = (href: string, label: string) => trail && /^\/account(?:\/|$)/i.test(href)
+    ? <SiteLink key={href} to={href}>{label}</SiteLink>
+    : <a key={href} href={href}>{label}</a>
   const {data}=usePublicSiteContent()
   const settings=data?.settings
   if (!settings) return null
-  return <footer className="space-y-3 border-t border-[var(--border-subtle)] py-6 text-sm text-[var(--text-secondary)]"><div className="flex items-center gap-3">{settings.logoUrl ? <img src={settings.logoUrl} alt="" className="h-8 w-8 object-contain"/> : null}<strong>{settings.name}</strong></div>{settings.about ? <p className="whitespace-pre-wrap">{settings.about}</p> : null}<nav className="flex flex-wrap gap-4">{settings.navigation.map(link=><a key={link.url} href={link.url}>{link.label}</a>)}<a href="/account/docs">{settings.docsLabel}</a></nav>{settings.contact.details ? <p className="whitespace-pre-wrap">{settings.contact.details}</p>:null}{settings.contact.url ? <a className="block underline" href={settings.contact.url}>{settings.contact.label || '联系我们'}</a>:null}<p className="whitespace-pre-wrap">{settings.footer}</p></footer>
+  return <footer className="space-y-3 border-t border-[var(--border-subtle)] py-6 text-sm text-[var(--text-secondary)]"><div className="flex items-center gap-3">{settings.logoUrl ? <img src={settings.logoUrl} alt="" className="h-8 w-8 object-contain"/> : null}<strong>{settings.name}</strong></div>{settings.about ? <p className="whitespace-pre-wrap">{settings.about}</p> : null}<nav className="flex flex-wrap gap-4">{settings.navigation.map(link=>infoLink(link.url, link.label))}{infoLink("/account/docs", settings.docsLabel)}</nav>{settings.contact.details ? <p className="whitespace-pre-wrap">{settings.contact.details}</p>:null}{settings.contact.url ? <a className="block underline" href={settings.contact.url}>{settings.contact.label || '联系我们'}</a>:null}<p className="whitespace-pre-wrap">{settings.footer}</p></footer>
 }

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { finishTrace, startTrace } from './run-trace.js'
 import type { InkReaction } from '../../../shared/contracts/ink-assistant.js'
 import { addressedText } from '../../../shared/ink-work-intent.js'
 import { allowance, deferUnknown, hasActiveRequest, reserve, type Policy } from './allowance.js'
 import { quietNow } from './attention.js'
 import { dialogueCopy, safeFeedbackQuestion } from './conversation-copy.js'
 import { recallable } from './archive.js'
+import { privateReceipt } from './history.js'
 import { sourceFor } from './dialogue.js'
 import { delivered, followUp, snapshot } from './inbox.js'
 import { dialogueCapacity, fit, type InkModel } from './model.js'
@@ -19,10 +21,10 @@ export async function currentFeedback(tx: ControlJournal, owner: string, studio:
   if (target.side === 'user' || !account.profile || account.version !== version || now - at > 60_000 ||
       account.drawing || hasActiveRequest(account.budget) || quietNow(account.silence, now, false, account.quietOnce) ||
       snapshot(account).received !== received) return
-  if (offer.latest && offer.latest !== (await tx.recent(1))[0]?.turn.id) return
+  if (offer.latest && offer.latest !== await tx.latestVisibleId()) return
   const source = await sourceFor(tx, studio, owner, target)
   const tag = source?.row.turn.reactions?.[target.side]
-  if (!source || !recallable(account, source.row, source.row.scope) || !tag?.emoji || tag.revision !== revision || source.row.asked) return
+  if (!source || privateReceipt(source.row) || !recallable(account, source.row, source.row.scope) || !tag?.emoji || tag.revision !== revision || source.row.asked) return
   let previous = source.row.turn.message
   const parent = source.row.turn.resultOf
   if (parent) {
@@ -67,7 +69,7 @@ export async function planFeedback(store: InkStore, studio: StudioBridge, model:
       pool: 'proactive', ceiling, tariff }, policy)) return
     await tx.issue(id)
     await tx.save({ turn: { id, at: new Date(now).toISOString(), reply: { text: '' } }, epoch: a.epoch,
-      version: a.version, phase: 'pending', feedback: offer, hidden: true, fingerprint: 'feedback:' + id })
+      version: a.version, phase: 'pending', feedback: offer, trace: startTrace('proactive', now), hidden: true, fingerprint: 'feedback:' + id })
     return { id, draft: { ...proposal, ceiling, maxOutput } }
   })
 }
@@ -78,6 +80,7 @@ export async function finishFeedback(tx: ControlJournal, owner: string, studio: 
   const question = dialogueCopy(row.accepted?.trim() ?? '')
   row.phase = 'done'
   row.turn.reply = { text: '' }
+  finishTrace(row, now)
   delete row.accepted
   await tx.save(row)
   if (!valid || !offer || !question || !/[?？][\s”」]*$/u.test(question)) return

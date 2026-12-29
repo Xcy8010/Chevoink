@@ -1,6 +1,14 @@
+import { useShortcuts } from './studio-shortcuts'
+import { usePocketNavigation } from './use-pocket-navigation'
+import { useAccountField } from '@/app/navigation-type'
+import {Mark,PhoneTabs,PocketTools} from './PocketTools'
+import {GuestPhoneComposer} from './GuestPhoneComposer'
+import {useStudioGreeting} from '@/features/studio/LocalGreeting'
+import { ComposerExpansion } from './ComposerExpansion'
+import { useComposerExpansion } from './use-composer-expansion'
 import { useComposerHeight } from './use-composer-height'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowUp, ArrowUpRight, BookOpen, CircleHelp, LifeBuoy, Maximize2, Menu, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, Settings2, SquarePen, X } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, BookOpen, CircleHelp, LifeBuoy, Menu, PanelLeftClose, PanelLeftOpen, Plus, Settings2, SquarePen, X } from 'lucide-react'
 import { SiteLink as Link } from '@/components/EmbeddedRouteLink'
 import { useLocation } from 'react-router-dom'
 import AuthPromptDialog from '@/components/ui/AuthPromptDialog'
@@ -38,12 +46,15 @@ function GuestReply({ animate }: { animate: boolean }) {
 function GuestComposer({ draft, setDraft, promptLogin }: {
   draft: string; setDraft: (text: string) => void; promptLogin: () => void
 }) {
+  const { modEnter } = useShortcuts()
   const field = useRef<HTMLTextAreaElement>(null)
+  const composing = useRef(false)
   const ruler = useRef<HTMLSpanElement>(null)
   const [wraps, setWraps] = useState(false)
   const [enlarged, setEnlarged] = useState(false)
   const multiline = draft.includes('\n') || (!!draft && wraps)
   const expanded = multiline && enlarged
+  const toggleExpansion = useComposerExpansion(field, expanded, setEnlarged)
   const shell = useComposerHeight<HTMLFormElement>(expanded ? 'expanded' : multiline ? 'multiline' : 'inline')
   useLayoutEffect(() => {
     const node = ruler.current
@@ -61,29 +72,47 @@ function GuestComposer({ draft, setDraft, promptLogin }: {
     <span ref={ruler} aria-hidden="true" className="gs-draft-ruler">{draft}</span>
     <button type="button" className="gs-attach" aria-label="添加创作资料" onClick={promptLogin}><Plus /></button>
     <div className="gs-draft-field">
-      <textarea ref={field} rows={1} aria-label="Agent 提示词" placeholder="描述任务，或粘贴原文" value={draft}
+      <textarea ref={field} enterKeyHint={modEnter?'enter':'send'} rows={1} aria-label="Agent 提示词" placeholder="描述任务，或粘贴原文" value={draft}
+        onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
         onChange={event => setDraft(event.target.value)} onKeyDown={event => {
-          if (event.nativeEvent.isComposing) return
-          if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); promptLogin() }
-          if (event.key === 'Escape' && expanded) { event.preventDefault(); setEnlarged(false) }
+          if (composing.current || event.nativeEvent.isComposing || event.keyCode===229) return
+          if (event.key === 'Enter' && !event.shiftKey && (!modEnter || event.ctrlKey || event.metaKey)) {
+            event.preventDefault()
+            if (!event.repeat && draft.trim()) promptLogin()
+          }
+          if (event.key === 'Escape' && expanded) { event.preventDefault(); toggleExpansion() }
         }} />
-      {multiline && <button type="button" className="gs-expand" aria-label={expanded ? '收起输入框' : '展开输入框'} aria-expanded={expanded}
-        onMouseDown={event => event.preventDefault()} onClick={() => { setEnlarged(!expanded); field.current?.focus({ preventScroll: true }) }}>
-        {expanded ? <Minimize2 /> : <Maximize2 />}
-      </button>}
+      {multiline && <ComposerExpansion className="gs-expand" expanded={expanded} toggle={toggleExpansion}/>}
     </div>
     <button type="submit" className="gs-send" aria-label="发送"><ArrowUp /></button>
   </form>
 }
 
 export default function GuestStudio() {
+  const {greeting,prompt} = useStudioGreeting()
   const { pathname, search } = useLocation()
   const [guestDraft, setGuestDraft] = useState(readGuestDraft)
   const returnPath = guestStudioReturnPath(pathname, search, guestDraft)
   const redirect = encodeURIComponent(returnPath)
   const [gate, setGate] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
-  const [drawer, setDrawer] = useState(false)
+  const [drawer, setDrawer] = useAccountField('guestDrawer', false)
+  type GateTarget='studio'|'editor'|'ink'|'messages'|'settings'
+  const [target,setTarget]=useState<GateTarget>('studio')
+  const nav=usePocketNavigation({view:'assistant',select:()=>{},menu:setDrawer,drawer,settings:gate})
+  const pocket={...nav,change:(tab:Parameters<typeof nav.change>[0])=>{
+    if(tab==='ink'||tab==='editor'){requireSignIn(tab);return}
+    nav.change(tab)
+  }}
+  const prompts={
+    studio:['登录后使用墨域写作助手','登录后即可创建作品、保存稿件和对话。'],
+    editor:['登录后开始写作','登录后即可打开作品，编辑和保存章节。'],
+    ink:['登录后与小墨聊天','登录后即可使用你的私人助理，继续和小墨的对话。'],
+    messages:['登录后即可查看消息','登录后，即可查看私聊、互动提醒和更新通知。'],
+    settings:['登录后使用创作区设置','登录后即可管理你的账号和创作偏好。'],
+  } as const
+  const [gateTitle,gateCopy]=prompts[target]
+  const destination=target==='messages'?'/messages':target==='ink'?'/studio?assistant=ink':returnPath
   const draft = guestDraft?.text ?? ''
   const setDraft = (text: string) => setGuestDraft(writeGuestDraft(text))
   const [demo, setDemo] = useState<'idle' | 'thinking' | 'answered' | 'restored'>(() => {
@@ -106,7 +135,9 @@ export default function GuestStudio() {
     dialog.showModal()
     return () => dialog.close()
   }, [drawer])
-  function promptLogin() {
+  function promptLogin(){requireSignIn('studio')}
+  function requireSignIn(reason:GateTarget) {
+    setTarget(reason)
     setDrawer(false)
     setGate(true)
   }
@@ -116,9 +147,9 @@ export default function GuestStudio() {
       <nav aria-label="创作区导航">
         <button onClick={promptLogin}><SquarePen />新对话</button>
         <button onClick={promptLogin}><BookOpen />我的作品</button>
-        <AccountExternalLink href="/account/docs?doc=faq" onClick={() => setDrawer(false)}><LifeBuoy />帮助<ArrowUpRight /></AccountExternalLink>
-        <AccountExternalLink href="/account/docs" onClick={() => setDrawer(false)}><CircleHelp />用户指南<ArrowUpRight /></AccountExternalLink>
-        <button onClick={promptLogin}><Settings2 />创作区设置</button>
+        <AccountExternalLink href="/account/docs?doc=faq" onClick={() => { if (!nav.phone) setDrawer(false) }}><LifeBuoy />帮助<ArrowUpRight /></AccountExternalLink>
+        <AccountExternalLink href="/account/docs" onClick={() => { if (!nav.phone) setDrawer(false) }}><CircleHelp />用户指南<ArrowUpRight /></AccountExternalLink>
+        <button onClick={()=>requireSignIn(nav.phone?'settings':'studio')}><Settings2 />创作区设置</button>
       </nav>
       <div className="gs-account">
         <strong>我的创作空间</strong>
@@ -128,14 +159,14 @@ export default function GuestStudio() {
     </>
   }
 
-  return <section className="gs studio-workspace" aria-label="访客创作区" data-collapsed={collapsed}>
+  const studio=<section className="gs studio-workspace" aria-label="访客创作区" data-collapsed={collapsed}>
     <aside className="gs-aside">
       <header><span>启创墨域</span><button aria-label={collapsed ? '展开侧栏' : '收起侧栏'} onClick={() => setCollapsed(!collapsed)}>{collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}</button></header>
       {!collapsed && navigation()}
     </aside>
-    <main className="gs-main" data-chat={demo !== 'idle'}>
+    <main {...(nav.phone&&nav.visible?{inert:'' as const}:{})} className="gs-main" data-chat={demo !== 'idle'}>
       <header className="gs-top">
-        <button className="gs-menu" aria-label="打开导航" onClick={() => setDrawer(true)}><Menu /></button>
+        <button className="gs-menu ink-round" aria-label="打开导航" onClick={() => setDrawer(true)}>{nav.phone?<Mark name="Menu"/>:<Menu/>}</button>
         <div><Link to={'/login?redirect=' + redirect}>登录</Link><Link to={'/register?redirect=' + redirect}>免费注册</Link></div>
       </header>
       {demo !== 'idle' && <div className="gs-thread" role="log" aria-live="polite">
@@ -145,15 +176,27 @@ export default function GuestStudio() {
       </div>}
       <div className="gs-compose-wrap">
         {demo === 'idle' && <div className="gs-intro">
-          <h1>你好，我是墨域写作助手</h1>
+          <h1 className="studio-greeting" aria-label={`墨域写作助手 · ${greeting}${prompt}`}><span>{greeting}</span><span>{prompt}</span></h1>
           <button className="gs-example" onClick={showIntroduction}>{question}</button>
         </div>}
-        <GuestComposer draft={draft} setDraft={setDraft} promptLogin={promptLogin} />
+        {nav.phone?<GuestPhoneComposer draft={draft} setDraft={setDraft} promptLogin={promptLogin}/>:
+          <GuestComposer draft={draft} setDraft={setDraft} promptLogin={promptLogin}/>}
       </div>
     </main>
-    <dialog ref={mobileNav} className="gs-drawer" aria-label="创作区导航菜单" onCancel={() => setDrawer(false)}>
-      <header><strong>启创墨域</strong><button aria-label="关闭导航" onClick={() => setDrawer(false)}><X /></button></header>{navigation()}
+    <dialog ref={mobileNav} className="gs-drawer" aria-label="创作区导航菜单" onClick={e=>{
+      if(e.target===e.currentTarget && e.clientX>=e.currentTarget.getBoundingClientRect().right)setDrawer(false)
+    }} onCancel={() => setDrawer(false)}>
+      <header><strong>启创墨域</strong><button aria-label="关闭导航" onClick={() => setDrawer(false)}><X /></button></header>
+      {nav.phone&&<PhoneTabs nav={pocket} drawer/>}{navigation()}
     </dialog>
-    <AuthPromptDialog studioLabels redirectPath={returnPath} open={gate} onClose={() => setGate(false)} title="登录后使用墨域写作助手" description="登录后即可创建作品、保存稿件和对话。" />
+    <AuthPromptDialog studioLabels redirectPath={destination} open={gate} onClose={() => setGate(false)}
+      title={gateTitle} description={gateCopy}/>
   </section>
+  if(!nav.phone)return studio
+  return <div className="guest-pocket">
+    <div data-mobile-page="assistant" ref={nav.content}>{studio}</div>
+    <PocketTools nav={pocket} actions={[]} title="" operations={promptLogin} settings={()=>requireSignIn('settings')}
+      guestInbox={()=>requireSignIn('messages')} voiceSettings={promptLogin}/>
+    <PhoneTabs nav={pocket}/>
+  </div>
 }

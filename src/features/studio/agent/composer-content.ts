@@ -74,7 +74,11 @@ export function referenceKindLabel(reference: ComposerReference): string {
 
 /** 按输入框中的真实位置组装提示词；已从 DOM 删除的引用不会进入请求。 */
 export function buildComposerPrompt(draft: string, references: ComposerReference[]): string {
-  const normalized = normalizeComposerReferences(references)
+  return composeMessage(draft,references).prompt
+}
+
+export function composeMessage(draft:string,references:ComposerReference[]) {
+  const normalized = normalizeComposerReferences(references).filter(ref=>!ref.context)
   // The tray is drawn above the editor and numbered in insertion order.
   // Keep those same ordinals even when inline document references are present.
   const excerpts = normalized.filter(reference => reference.excerpt)
@@ -99,14 +103,25 @@ export function buildComposerPrompt(draft: string, references: ComposerReference
       + '；选文字符数：' + reference.text.length + ']'
     return label + '\n' + reference.text + '\n[/用户引用 ' + ordinal + ']\n\n'
   })
+  const prefix = parts.join('').length
+  const additions:{offset:number;length:number}[]=[]
   for (const reference of ordered) {
     const offset = Math.max(cursor, Math.min(draft.length, reference.offset))
     parts.push(draft.slice(cursor, offset))
     parts.push(`\n\n[${referenceKindLabel(reference)}引用：${reference.name}${referencePromptSuffix(reference)}]\n${reference.text}\n\n`)
+    additions.push({ offset,length:parts[parts.length-1].length })
     cursor = offset
   }
   parts.push(draft.slice(cursor))
-  return parts.join('').trim()
+  const raw = parts.join('')
+  const prompt = raw.trim()
+  const leading = raw.length-raw.trimStart().length
+  function mapOffset(offset:number, before=false) {
+    let value = prefix + offset - leading
+    for (const part of additions) if (part.offset<offset || !before && part.offset===offset) value+=part.length
+    return Math.max(0,Math.min(prompt.length,value))
+  }
+  return {prompt,mapOffset}
 }
 
 /** Presentation only. The original prompt is still used for provider input,

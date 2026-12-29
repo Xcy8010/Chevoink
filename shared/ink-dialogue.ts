@@ -7,6 +7,8 @@ export function choiceMessage(action: InkAction) {
     case 'profileAvatarConfirm': return '确认更换公开头像'
     case 'draftBook': return action.accept ? '确认新建作品' : '取消'
     case 'global-memory': return action.accept ? '确认这次操作' : '取消'
+    case 'actionConfirm': return '确认执行'
+    case 'actionCancel': return '取消操作'
     case 'studioConfirm': return '确认交办'
     case 'studioCancel': return '取消交办'
     case 'authorModelConfirm': return '确认'
@@ -21,18 +23,9 @@ export function choiceMessage(action: InkAction) {
   }
 }
 
-// Quiet acknowledgements are never an instruction or permission. Callers
-// check the preceding reply first (no question, approval or pending action).
-export function casualReaction(value: string) {
-  const s = value.trim().replace(/[\s。！!~～呀啦啊哦]+$/u, '')
-  if (/^(?:收到[了]?|明白了?|好[的哒嘞]?|知道了|了解|行|没问题|ok|okay|got it|👌|👍)$/iu.test(s)) return '👌'
-  if (/^(?:谢|谢谢[你了]?|多谢|辛苦[你了]*|感谢|太好|喜欢|爱你|比心|🥰|❤️|🩷)$/u.test(s)) return '🩷'
-  if (/^(?:哈哈+|笑死我了|😂|🤣)$/u.test(s)) return '😂'
-  return null
-}
-
-
 export const workLabels = {
+  books: '正在查找作品', tasks: '正在检查创作进度', preferences: '正在核对设置',
+  recalling: '正在查找记忆', information: '正在整理资料',
   thinking: '正在思考', checking: '正在核对原文', reading: '正在读章节',
   drawing: '正在画图', cover: '正在画封面', searching: '正在查资料',
   writing: '正在写作', organizing: '正在整理线索', assigning: '正在交办任务',

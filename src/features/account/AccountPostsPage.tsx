@@ -2,7 +2,7 @@ import AccountLoading from './AccountLoading'
 import { isWebClient } from '@/lib/web-client'
 import { useQuery } from '@tanstack/react-query'
 import { Bookmark, BookOpen, Heart, LoaderCircle, MessageCircle, RefreshCcw, Star, Wrench } from 'lucide-react'
-import { useState } from 'react'
+import { useAccountField } from '@/app/navigation-type'
 import { SiteLink as Link } from '@/components/EmbeddedRouteLink'
 
 import { requestJson } from '@/app/api-client'
@@ -81,7 +81,7 @@ function NovelCover({ novel }: { novel: NovelCard }) {
 
 export default function AccountPostsPage() {
   const user = useShellStore((state) => state.sessionUser)
-  const [tab, setTab] = useState<TabId>('posts')
+  const [tab, setTab] = useAccountField<TabId>('postTab', 'posts')
 
   const postsQuery = useQuery({
     queryKey: ['account', 'my-posts', user?.id ?? 'anonymous'],

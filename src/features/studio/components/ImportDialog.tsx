@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { useStudioDismiss } from './use-studio-presence'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileText, LoaderCircle, Upload } from 'lucide-react'
@@ -552,7 +553,7 @@ function ImportDialogSession(props: ImportDialogProps) {
       {restored && job?.restore?.receipt && <p role="status">已恢复 {job.restore.receipt.restoredVolumeCount} 卷 {job.restore.receipt.restoredChapterCount} 章。</p>}
       {!job && !file && jobs.length > 0 && <details aria-label="可恢复任务" className="space-y-2"><summary className="cursor-pointer text-sm">导入记录</summary>{jobs.map(item => <button type="button" key={item.jobId} className={`${button} block w-full break-all text-left`} disabled={!!busy} onClick={() => resume(item)}>{item.source?.filename ?? `任务 ${item.jobId.slice(0, 8)}`} · {importStatusLabel(item.status)}</button>)}</details>}
       {!job && !file && !props.agentAttachment && !uncertain && !receipt && <div onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }} onDrop={event => { event.preventDefault(); selectFile(event.dataTransfer.files) }} className="rounded-xl border-2 border-dashed border-[var(--border-subtle)] p-5 text-center">
-        <Upload className="mx-auto mb-3 h-6 w-6" /><p className="text-sm">拖入文件或点击选择</p>
+        <Upload className="mx-auto mb-3 h-6 w-6" /><p className="text-sm">{isHandheldUI()?'轻点下方按钮选择文件':'拖入文件或点击选择'}</p>
         <p className="mt-1 text-xs text-[var(--text-tertiary)]">支持 {formats.filter(extension => capabilities?.formats.some(format => format.extension.replace(/^\./, '').toLowerCase() === extension && format.enabled)).map(extension => `.${extension}`).join(' ')}</p>
         <button type="button" className={`${button} mt-3`} disabled={!!busy} onClick={() => picker.current?.click()}>{file ? '重新选择文件' : '选择文件'}</button>
       </div>}

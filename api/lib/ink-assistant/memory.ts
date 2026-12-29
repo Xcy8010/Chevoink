@@ -30,12 +30,14 @@ export function when(due: number, zone: string) {
     minute: '2-digit', hourCycle: 'h23' }).format(due)
 }
 
-export function settings(account: Account, action: InkAction, now: number): InkReply | undefined {
+export function settings(account: Account, action: InkAction, now: number,
+  silenceTarget?: 'daily' | 'once' | 'all'): InkReply | undefined {
   const prior = noteFor(action, account)
   switch (action.kind) {
     case 'adopt':
       if (account.profile) return { text: '我们已经认识了，改名字或换形象就好。' }
       account.observationsAfter = now
+      account.adoptedAt = now
       account.profile = { name: action.name, look: action.look }
       account.version++
       return { text: '初次见面，你想让我怎么称呼你？', component: { kind: 'greeting' } }
@@ -67,7 +69,13 @@ export function settings(account: Account, action: InkAction, now: number): InkR
         account.version++
         return { text: '这一次我只把消息留在聊天里，平时的免打扰设置不变。' }
       }
-      delete account.quietOnce
+      // A settings-page save intentionally replaces both schedules. A
+      // conversational edit carries the independently approved target.
+      if (silenceTarget !== 'daily') delete account.quietOnce
+      if (silenceTarget === 'once') {
+        account.version++
+        return { text: '' }
+      }
       account.silence = action.silence
       account.version++
       return { text: action.silence ? '这段时间我会把消息留在对话里。' : '好，提醒跟随设备的免打扰设置。' }

@@ -139,7 +139,10 @@ export function historyWindow(paper: HTMLElement, reply: () => InkSource | undef
         block.view = { node, page: create(node) }
         mounted.add(block)
         paper.insertBefore(node, cursor)
-      } else cursor = block.view.node.nextElementSibling
+      } else {
+        if (cursor !== block.view.node) paper.insertBefore(block.view.node, cursor)
+        cursor = block.view.node.nextElementSibling
+      }
       if (redraw || entering) {
         block.view.node.setAttribute('aria-live', block.end === rows.length ? 'polite' : 'off')
         block.view.page.render(rows.slice(block.start, block.end), ...controls, rows[block.start - 1], block.end === rows.length)

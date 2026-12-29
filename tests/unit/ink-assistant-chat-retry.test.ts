@@ -1,3 +1,4 @@
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { ProviderRefusal } from '../../api/lib/ink-assistant/model.js'
@@ -9,7 +10,7 @@ const failure = (request: string, attempt = request) => ({ request, epoch: 0, at
 const gateway = '1'.repeat(23) + 'x'.repeat(16)
 
 describe('retrying only the failed private assistant message', () => {
-  it('resumes after a paid lookup without replaying the first call, moving the answer or replacing the last question', async () => {
+  it('resends after a paid lookup without replaying the first call or replacing the last question', async () => {
     const f = fixture()
     await f.adopt()
     const request = command({ kind: 'chat', text: '我在写的故事是不是有一个跟信件有关的？' })
@@ -31,16 +32,25 @@ describe('retrying only the failed private assistant message', () => {
     const input = failure(request.id, failed.retryAttempt)
     f.studio.library.mockResolvedValueOnce({ ...data, facts: { 作品: ['已经改名'] } })
     expect((await f.service.retry('a', input)).failure).toBe('stale')
+    expect((await f.view()).turns).toEqual(before.turns)
     expect(f.post).toHaveBeenCalledTimes(3)
+    const firstResponseMs = f.store.read().entries.get(request.id)?.trace?.firstResponseMs
+    expect(firstResponseMs).toBe(0)
+    f.state.now += 2500
     f.post.mockResolvedValueOnce(receipt('找到了，叫《雾港来信》。'))
     const reply = await f.boot().retry('a', input)
     expect(reply.text).toContain('雾港来信')
     expect(f.model.prepare.mock.calls.at(-1)![0].messages).toEqual(previous)
     expect(f.post).toHaveBeenCalledTimes(4)
     expect(f.store.read().charges).toHaveLength(3)
+    expect(f.store.read().charges.filter(c => c.turnId === request.id)).toHaveLength(2)
+    expect(f.store.read().entries.get(request.id)?.tools?.steps.map(s => s.name)).toEqual(['ink_find'])
     expect(f.studio.send).not.toHaveBeenCalled()
     const after = await f.view()
-    expect(after.turns.map(item => item.id)).toEqual(before.turns.map(item => item.id))
+    expect(after.turns.slice(0, -1)).toEqual(before.turns.filter(item => item.id !== request.id))
+    expect(after.turns.at(-1)).toMatchObject({ id: request.id, resentAt: new Date(f.state.now).toISOString() })
+    expect(after.turns.at(-1)?.modelReadAt).toBe(new Date(f.state.now).toISOString())
+    expect(f.store.read().entries.get(request.id)?.trace?.firstResponseMs).toBe(firstResponseMs)
     expect(after.turns.find(t => t.id === request.id)?.reply).toEqual(reply)
   })
 
@@ -56,18 +66,58 @@ describe('retrying only the failed private assistant message', () => {
     expect(f.model.prepare).not.toHaveBeenCalled()
   })
 
-  it('reports a committed profile edit even without a model and only retries the reply', async () => {
+  it('never edits with no model and preserves one pending preview when final model commentary fails', async () => {
     const f = fixture()
     await f.adopt()
-    f.studio.account.mockResolvedValueOnce({ changed: 'profile', facts: { 修改: '已修改' } })
+    f.studio.account.mockResolvedValueOnce({ profileVersion: 'v1', facts: {} }).mockResolvedValueOnce({ changed: 'profile', facts: { 修改: '已修改' } })
     f.state.tariff = null
     const request = command({ kind: 'chat', text: '修改账号昵称为 Sol' })
     const result = await f.service.execute('a', request)
-    expect(result).toMatchObject({ delivery: 'not-sent', settingsChanged: 'profile' })
-    expect((await f.boot().status('a', request.id, 0)).settingsChanged).toBe('profile')
+    expect(result).toMatchObject({ delivery: 'not-sent', failure: 'unavailable' })
+    expect(f.studio.account).not.toHaveBeenCalled()
     f.state.tariff = tariff
-    expect((await f.service.retry('a', failure(request.id))).settingsChanged).toBe('profile')
+    queueTools(f, [[discover('account_profile_update')], [nativeCall('account_profile_update', { nickname: 'Sol' })]])
+    f.post.mockRejectedValueOnce(new ProviderRefusal(403))
+    const changed = await f.service.retry('a', failure(request.id))
+    expect(changed.component).toMatchObject({ kind: 'action', detail: expect.stringContaining('Sol') })
+    expect(changed.settingsChanged).toBeUndefined()
     expect(f.studio.account).toHaveBeenCalledOnce()
+    expect((await f.service.retry('a', failure(request.id))).component).toEqual(changed.component)
+    expect(f.post).toHaveBeenCalledTimes(3)
+    const click = command({ kind: 'actionConfirm', offerId: request.id })
+    const saved = await f.service.execute('a', click)
+    expect(saved.settingsChanged).toBe('profile')
+    expect(await f.boot().execute('a', click)).toEqual(saved)
+    expect(f.studio.account).toHaveBeenCalledTimes(2)
+    expect(f.studio.account.mock.calls[1][1]).toEqual({ settings: { profile: { nickname: 'Sol' }, expectedProfileVersion: 'v1' } })
+    expect(f.post).toHaveBeenCalledTimes(3)
+  })
+
+  it('acknowledges a legacy committed profile receipt without replaying the edit', async () => {
+    const f = fixture()
+    await f.adopt()
+    f.state.tariff = null
+    const request = command({ kind: 'chat', text: '修改账号昵称为 Sol' })
+    await f.service.execute('a', request)
+    await f.store.locked('a', async tx => {
+      const entry = (await tx.entry(request.id))!
+      entry.chatRetry!.acknowledgeProfile = true
+      entry.tools = { committed: true, steps: [{ name: 'account_profile_update', state: 'ok', at: f.state.now }] }
+      entry.settingsChanged = 'profile'
+      entry.turn.reply.settingsChanged = 'profile'
+      entry.readTools = ['account_profile']
+      await tx.save(entry)
+    })
+    f.state.tariff = tariff
+    f.studio.accountAllowed.mockResolvedValueOnce(false)
+    expect((await f.service.retry('a', failure(request.id))).failure).toBe('stale')
+    expect(f.post).not.toHaveBeenCalled()
+    const status = await f.boot().status('a', request.id, 0)
+    expect(status.settingsChanged).toBe('profile')
+    expect(status.retryAttempt).toBeTruthy()
+    expect((await f.service.retry('a', failure(request.id, status.retryAttempt))).settingsChanged).toBe('profile')
+    expect(f.studio.account).not.toHaveBeenCalled()
+    expect(f.model.prepare.mock.calls.at(-1)?.[0].tools).toBeUndefined()
     expect(f.post).toHaveBeenCalledOnce()
   })
 
@@ -94,10 +144,11 @@ describe('retrying only the failed private assistant message', () => {
     expect(f.post).toHaveBeenCalledOnce()
     f.post.mockResolvedValueOnce(receipt('今天想聊点什么？'))
     const next = failure(first.id, updated.retryAttempt!)
+    f.state.now += 100
     await Promise.all([f.boot().retry('a', next), f.service.retry('a', next)])
     const after = await f.view()
     expect(after.turns).toHaveLength(before.turns.length)
-    expect(after.turns.at(-1)).toMatchObject({ id: first.id, message: 'hi', at: row.at, reply: { text: '今天想聊点什么？' } })
+    expect(after.turns.at(-1)).toMatchObject({ id: first.id, message: 'hi', at: row.at, resentAt: new Date(f.state.now).toISOString(), reply: { text: '今天想聊点什么？' } })
     expect((await f.boot().retry('a', next))).toEqual(after.turns.at(-1)?.reply)
     expect(await f.service.execute('a', first)).toEqual(after.turns.at(-1)?.reply)
     expect(f.post).toHaveBeenCalledTimes(2)
@@ -126,8 +177,9 @@ describe('retrying only the failed private assistant message', () => {
     expect(result.text).toContain('盐痕')
     expect(f.model.prepare.mock.calls.at(-1)![0].messages).toEqual(prompt)
     const after = await f.view()
-    expect(after.turns.map(t => t.id)).toEqual(before.turns.map(t => t.id))
-    expect(after.turns.at(-1)).toEqual(before.turns.at(-1))
+    expect(after.turns.slice(0, -1)).toEqual(before.turns.filter(t => t.id !== second.id))
+    expect(after.turns.at(-2)).toEqual(before.turns.at(-1))
+    expect(after.turns.at(-1)).toMatchObject({ id: second.id, at: before.turns.at(-2)!.at, replyTo: { turnId: first.id, side: 'ink' } })
     expect(after.turns.find(t => t.id === second.id)?.reply).toEqual(result)
     expect(JSON.stringify(f.store.read().entries.get(second.id))).not.toContain(document.text)
   })

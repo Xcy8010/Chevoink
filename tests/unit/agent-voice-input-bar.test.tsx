@@ -42,6 +42,15 @@ describe('AgentVoiceInputBar', () => {
     expect(screen.queryByRole('button', { name: /^发送/ })).toBeNull()
   })
 
+  it('uses the same transcription-only stop for Esc and a separate explicit send button in the composer', () => {
+    const controller = voice({ state:'recording' })
+    render(<AgentVoiceInputBar voice={controller} allowSend/>)
+    fireEvent.keyDown(window,{key:'Escape'})
+    expect(controller.stop).toHaveBeenCalledExactlyOnceWith()
+    fireEvent.click(screen.getByRole('button',{ name:'发送听写消息' }))
+    expect(controller.stop).toHaveBeenLastCalledWith('send')
+  })
+
   it('offers cancellation during transcription and has no record/send action', () => {
     const controller = voice({ state: 'transcribing' })
     render(<AgentVoiceInputBar voice={controller} />)

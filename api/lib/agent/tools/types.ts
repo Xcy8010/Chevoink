@@ -26,6 +26,10 @@ export type ToolContext = {
   /** Server-resolved input allowance after reserving the model's output and safety margin. */
   attachmentInputBudgetTokens?: number
   /** Original user files frozen at admission; never trust a model URL or a copied transcript. */
+  styleAuthor?: {
+    rootId: string; texts: string[]; selection?: import('../style-selection.js').StyleSelection
+    answer?: { operationId: string | null; question: string; answer: string } | null
+  }
   writingSkillSource?: string
   styleFiles?: { name:string; url:string }[]
   styleStudy?: import('../style-agent.js').PreparedStyleStudy
@@ -152,6 +156,7 @@ export type ToolContext = {
 }
 
 export type ToolResult = {
+  styleCandidate?: import('../style-selection.js').StyleCandidate
   /** Trusted return-only terminal reply; never interpreted from output text. */
   terminalResponse?: import('../task-response.js').TaskResponse
   /** True only when the wait for an authenticated author answer expired. */

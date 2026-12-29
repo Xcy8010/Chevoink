@@ -88,6 +88,7 @@ export function uniqueGatewayLink<T extends {kind:string; localId:string; reques
 }
 
 export async function readGovernanceReconciliation(page:number, signal:AbortSignal, userId?:string, actionId?:string, gatewayId?:string): Promise<GovernanceReconciliation> {
+  signal.throwIfAborted()
   if (gatewayId && (userId || actionId)) throw new DataAccessError(400, 'VALIDATION_ERROR', '请单独使用云枢请求编号查询。')
   const focused = Boolean(userId || actionId)
   const skip = (page-1)*20
@@ -96,11 +97,13 @@ export async function readGovernanceReconciliation(page:number, signal:AbortSign
     prisma.agentProviderAttempt.findMany({where:{operation:{taskRoot:{userId}},...(actionId?{OR:[{id:actionId},{operationId:actionId}]}:{})},orderBy:[{createdAt:'desc'},{id:'asc'}],skip,take:21,select:{id:true,createdAt:true,operation:{select:{taskRoot:{select:{userId:true}}}}}}),
   ]) : [[],[]]
   const selected = [...usage.slice(0,20).map(v=>({...v,kind:'usage'})),...attempts.slice(0,20).map(v=>({kind:'attempt',id:v.id,createdAt:v.createdAt,userId:v.operation.taskRoot.userId}))]
-  const links = focused ? await prisma.yunshuRequestLink.findMany({where:{OR:selected.map(v=>({kind:v.kind,localId:v.id}))}}) : []
+  signal.throwIfAborted()
+  const links = selected.length ? await prisma.yunshuRequestLink.findMany({where:{OR:selected.map(v=>({kind:v.kind,localId:v.id}))}}) : []
   const requested = gatewayId ? new Set([gatewayId]) : focused ? new Set(links.map(v=>v.requestId)) : undefined
   const upstream = await getAdminYunshuOperations({period:'month',page:focused?1:page,pageSize:focused?100:20,kind:'all',view:'records'},signal,requested)
   const rows: ReconciliationRow[] = []
   for (const row of upstream.records.items) {
+    signal.throwIfAborted()
     const links = row.requestId ? await prisma.yunshuRequestLink.findMany({where:{requestId:row.requestId},take:2}) : []
     const link = links.length === 1 ? links[0] : null
     const inverse = link ? await prisma.yunshuRequestLink.findMany({where:{kind:link.kind,localId:link.localId},take:2,select:{requestId:true}}) : []
@@ -122,12 +125,22 @@ export async function readGovernanceReconciliation(page:number, signal:AbortSign
     rows.push(observation)
   }
   for (const item of selected) {
+    signal.throwIfAborted()
     const witnessed = links.filter(v=>v.localId===item.id && v.kind===item.kind)
     if (witnessed.some(v=>rows.some(r=>r.upstreamId===v.requestId))) continue
     const goal = await readGoalReceipt(item.userId, (item.kind === 'usage' ? 'legacy:' : 'durable:') + item.id)
     rows.push({goal,userId:item.userId,actionId:item.id,upstreamId:witnessed[0]?.requestId??null,observedAt:item.createdAt.toISOString(),
       state:'unknown',reason:'所选业务在本期可见上游日志中缺少唯一对应记录',expectedMilli:null,chargedMilli:null,refundMilli:null})
   }
+  signal.throwIfAborted()
   const fixedFees = await readFixedFeeReceipts(page, userId, actionId)
-  return { state:upstream.state, retryAt:upstream.retryAt, paginationComplete:upstream.paginationComplete, fixedFees:fixedFees.items, observedAt:upstream.observedAt,message:upstream.message,page:focused?page:upstream.records.page,hasMore:focused?usage.length>20 || attempts.length>20 || fixedFees.hasMore:upstream.records.hasMore,rows }
+  const truncated = focused && upstream.records.hasMore
+  return {
+    state: upstream.state, accessFailure: upstream.accessFailure, retryAt: upstream.retryAt, observedAt: upstream.observedAt,
+    paginationComplete: upstream.paginationComplete && !truncated,
+    message: truncated ? upstream.message + ' 当前业务关联的日志超过单页上限，请按请求编号核对。' : upstream.message,
+    page: focused || !upstream.observedAt ? page : upstream.records.page,
+    hasMore: focused ? usage.length > 20 || attempts.length > 20 || fixedFees.hasMore : upstream.records.hasMore,
+    fixedFees: fixedFees.items, rows,
+  }
 }

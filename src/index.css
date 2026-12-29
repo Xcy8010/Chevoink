@@ -1190,8 +1190,8 @@ html[data-studio-resizing='true'] .studio-resizable-panel[data-sidebar-folding='
 
 /* One horizontal grid for the conversation and floating controls, with a narrower reading column. */
 .agent-conversation-body { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); flex: 1; min-height: 0; }
-/* Fade only the scrolling text at the title edge, inside the initial 16px gutter. */
-.agent-conversation-header + .agent-conversation-body::before {
+/* Desktop task titles stay opaque, with a small fade below the toolbar. */
+.agent-conversation-header[data-task-header] + .agent-conversation-body::before {
   --agent-edge-color: var(--surface-default);
   content: '';
   position: absolute;
@@ -1204,25 +1204,17 @@ html[data-studio-resizing='true'] .studio-resizable-panel[data-sidebar-folding='
   backdrop-filter: blur(2px);
   mask-image: linear-gradient(to bottom, black, rgb(0 0 0 / 58%) 36%, transparent);
 }
-.agent-conversation-header[data-agent-mobile-header] {
-  border-bottom-color: transparent;
-}
-.agent-conversation-header[data-agent-mobile-header]::after {
-  content: '';
-  position: absolute;
-  bottom: -1px;
-  inset-inline: 0;
-  height: 1px;
-  transform: scaleY(.5);
-  transform-origin: bottom;
-  background: var(--border-subtle);
-  pointer-events: none;
-}
-.agent-conversation-header[data-agent-mobile-header] + .agent-conversation-body::before {
-  --agent-edge-color: var(--app-bg);
-  height: 12px;
-}
 .work-agent-compact .agent-conversation-body::before { content: none; }
+/* Only the phone transcript extends behind its floating controls. */
+.agent-conversation-header[data-agent-mobile-header] + .agent-conversation-body:not([data-centered-welcome]) > .agent-conversation-scroll {
+  margin-top: calc(-1 * var(--agent-overlap, 0px));
+  padding-top: calc(var(--agent-overlap, 0px) + 16px);
+  scroll-padding-top: var(--agent-overlap, 0px);
+  mask-image: linear-gradient(#00000014, #00000059 var(--agent-mid, 0px),
+    #0000009c calc(var(--agent-mid, 0px) + 27px), #000000c4 calc(var(--agent-mid, 0px) + 46px),
+    #000000e8 calc(var(--agent-mid, 0px) + 64px), #000 calc(var(--agent-mid, 0px) + 83px));
+}
+.agent-conversation-header[data-agent-mobile-header] { border-bottom-color: transparent; }
 .agent-conversation-width { width: 100%; max-width: 952px; min-width: 0; margin-inline: auto; }
 .agent-reading-column { width: 100%; max-width: 48rem; margin-inline: auto; }
 .agent-conversation-scroll { grid-area: 1 / 1; clip-path: inset(0 0 var(--agent-composer-gap, 16px)); padding: 16px 0 calc(var(--agent-footer-height, 180px) + 16px); scroll-padding-bottom: calc(var(--agent-footer-height, 180px) + 16px); }

@@ -1,3 +1,4 @@
+import { PhoneChapters } from '@/features/studio/Handheld'
 import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
@@ -107,6 +108,7 @@ type ChapterSidebarProps = {
 }
 
 export default function ChapterSidebar(props: ChapterSidebarProps) {
+  if(props.embedded&&window.innerWidth<768)return <PhoneChapters key={props.taskScope} data={props}/>
   return <ScopedChapterSidebar key={props.taskScope} {...props} />
 }
 

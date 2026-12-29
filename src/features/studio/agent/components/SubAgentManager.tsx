@@ -1,3 +1,5 @@
+import { usePocketViewport } from '@/lib/handheld'
+import { useFilterLane } from '@/features/studio/use-filter-lane'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { useStudioPresence, studioInert } from '@/features/studio/components/use-studio-presence'
 import { useCallback, useEffect, useMemo, useState, type ComponentType } from 'react'
@@ -153,6 +155,8 @@ function LogsDialog({ logs: currentLogs, onClose }: { logs: AgentSubtaskLogsView
 export default function SubAgentManager({ novelId, sessionId, chapterId }: { novelId: string; sessionId: string | null; chapterId?: string | null }) {
   const [items, setItems] = useState<AgentSubtaskView[]>([])
   const [activeRole, setActiveRole] = useState<'all' | AgentSubtaskRole>('all')
+  const isPocket=usePocketViewport()
+  const rolesLane=useFilterLane(activeRole, String(items.length), isPocket)
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<AgentSubtaskView | null>(null)
   const [logs, setLogs] = useState<AgentSubtaskLogsView | null>(null)
@@ -229,10 +233,18 @@ export default function SubAgentManager({ novelId, sessionId, chapterId }: { nov
 
       {error ? <p role="alert" className="mt-4 rounded-xl border border-[var(--border-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">{error}</p> : null}
 
+      {isPocket ? (
+        <nav ref={rolesLane} className="ink-glide ink-role-filter" aria-label="子 Agent 分类">
+          <i aria-hidden="true"/>
+          <button type="button" aria-pressed={activeRole==='all'} onClick={()=>setActiveRole('all')}>全部 {items.length}</button>
+          {roleOrder.map(role=><button key={role} type="button" aria-pressed={activeRole===role} onClick={()=>setActiveRole(role)}>{roleMeta[role].label} {items.filter(item=>item.role===role).length}</button>)}
+        </nav>
+      ) : (
       <div className="mt-5 flex gap-1 overflow-x-auto border-b border-[var(--border-subtle)] pb-2" aria-label="子 Agent 分类">
         <button type="button" onClick={() => setActiveRole('all')} className={cn('h-8 shrink-0 rounded-[8px] px-3 text-xs transition-colors', activeRole === 'all' ? 'bg-[var(--surface-muted)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]/70')}>全部 {items.length}</button>
         {roleOrder.map((role) => <button key={role} type="button" onClick={() => setActiveRole(role)} className={cn('h-8 shrink-0 rounded-[8px] px-3 text-xs transition-colors', activeRole === role ? 'bg-[var(--surface-muted)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]/70')}>{roleMeta[role].label} {items.filter((item) => item.role === role).length}</button>)}
       </div>
+      )}
 
       {loading ? <div className="flex min-h-56 items-center justify-center text-xs text-[var(--text-tertiary)]"><LoaderCircle className="mr-2 h-4 w-4 animate-spin" />正在加载子 Agent</div> : null}
       {!loading && roleGroups.map((group) => {

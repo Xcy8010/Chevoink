@@ -89,7 +89,7 @@ export async function stylesPlan(book: Book, command: Extract<CraftCommand, { ki
         if (command.enable ? after.length !== 1 || after[0].id !== target.id : after.length !== 0) {
           throw new DataAccessError(409, 'STYLE_REFERENCE_CHANGED', stale)
         }
-        return title + '已' + verb + name + '。'
+        return { text: title + '已' + verb + name + '。', committed: true }
       },
     },
   }
@@ -115,8 +115,8 @@ export async function samplePlan(book: Book, command: Extract<CraftCommand, { ki
       label: '确认有权使用并保存', stamp: stamp(chapters),
       async commit() {
         const result = await extractAuthorStyleProfile({ userId: owner, novelId, title: command.name, chapterIds: chapters.map(c => c.id) }, tx)
-        return '已保存私人文笔「' + safeName(result.title) + '」，共 ' + result.stats.sampleCount + ' 份样章、' +
-          result.stats.sampleChars + ' 个有效字符。尚未学习或启用。'
+        return { committed: true, text: '已保存私人文笔「' + safeName(result.title) + '」，共 ' + result.stats.sampleCount + ' 份样章、' +
+          result.stats.sampleChars + ' 个有效字符。尚未学习或启用。' }
       },
     },
   }

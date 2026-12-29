@@ -1,8 +1,9 @@
 import type { Prisma } from '@prisma/client'
 import { describe, expect, it, vi } from 'vitest'
-import { libraryRequest, type LibraryQuery } from '../../api/lib/ink-assistant/catalog-query.js'
+import type { LibraryQuery } from '../../api/lib/ink-assistant/catalog-query.js'
 import { readLibrary } from '../../api/lib/ink-assistant/library.js'
-import { taskHistoryRequest } from '../../api/lib/ink-assistant/task-history-query.js'
+import { queryFor } from '../../api/lib/ink-assistant/lookup-tools.js'
+import { nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { historyText, publicText } from '../../api/lib/ink-assistant/task-history-copy.js'
 import { historyRows, keywordBatch, type HistoryRow } from '../../api/lib/ink-assistant/task-history-rows.js'
 import type { ToolCall } from '../../api/lib/ink-assistant/model.js'
@@ -10,7 +11,6 @@ import { command, fixture, receipt } from './ink-assistant.fixture.js'
 
 vi.mock('../../api/lib/agent/personalization.js', () => ({ readPersonalizationRules: async () => [] }))
 
-const request = (text: string, previous?: LibraryQuery) => libraryRequest(text, 'active-book', 'active-thread', previous)
 describe('author-directed writing task history', () => {
   it.each([
     ['帮我总结《夜航》里「出海」这个任务会话', 'summary'],
@@ -22,20 +22,26 @@ describe('author-directed writing task history', () => {
     ['这个任务为什么停了', 'failures'],
     ['我在所有任务会话里还有哪些待办', 'todos'],
     ['当前会话有哪些需要我答复的事', 'pending'],
-  ])('routes %s to %s', (text, view) => {
-    expect(request(text)?.taskHistory?.view).toBe(view)
+  ])('executes a model-selected history view for %s (%s)', async (text, view) => {
+    const f = fixture()
+    await f.adopt()
+    queueTools(f, [[nativeCall('ink_find', { area: 'task_history', view })]])
+    await f.say(text)
+    expect(f.studio.library).toHaveBeenCalledWith('a', { page: 1, tasks: true, taskHistory: { view } })
   })
 
   it('keeps literal searches, selected scope, item indices and original page positions separate', () => {
-    const query = request('在《夜航》的会话「起点」中搜索“删掉上一章”')
+    const query = queryFor({ area: 'task_history', book: '夜航', session: '起点', keyword: '删掉上一章', view: 'messages' })!
+    query.taskHistory!.pins = [{ index: 11, key: 'opaque' }]
     expect(query).toMatchObject({ titles: ['夜航'], title: '起点', page: 1, keyword: '删掉上一章', taskHistory: { view: 'messages' } })
     expect(query?.session).toBeUndefined()
-    const first = request('看看第11条原文', query)
+    const first = queryFor({ area: 'task_history', item: 11 }, query)
     expect(first).toMatchObject({ page: 1, title: '起点', taskHistory: { view: 'messages', item: 11 } })
-    expect(request('下一页', first)).toMatchObject({ title: '起点', page: 2, taskHistory: { item: 11 } })
-    expect(request('当前任务会话的历史')).toMatchObject({ session: 'active-thread', novelId: 'active-book' })
-    expect(request('这本书所有任务会话的历史')).toMatchObject({ novelId: 'active-book' })
-    expect(taskHistoryRequest('查当前会话的历史')).toEqual({ page: 1, missing: 'session' })
+    expect(queryFor({ area: 'task_history', page: 2 }, first)).toMatchObject({ title: '起点', page: 2, taskHistory: { item: 11 } })
+    const action = { kind: 'chat' as const, text: '当前任务会话的历史', sessionId: 'active-thread', novelId: 'active-book' }
+    expect(queryFor({ area: 'task_history', current: 'session' }, undefined, action)).toMatchObject({ session: 'active-thread', novelId: 'active-book' })
+    expect(queryFor({ area: 'task_history', current: 'book' }, undefined, action)).toMatchObject({ novelId: 'active-book' })
+    expect(queryFor({ area: 'task_history', current: 'session' })).toBeUndefined()
     const raw = 'x%_\\\''
     const db = { $queryRaw: vi.fn() }
     historyRows(db as unknown as Prisma.TransactionClient, 'owner', { page: 1, keyword: raw })
@@ -46,8 +52,11 @@ describe('author-directed writing task history', () => {
   })
 
   it.each(['不要查看任务会话的历史', '翻译“当前会话的原文”', '如果我说“你能查当前会话历史吗”', '小墨，我们之前说了什么',
-    '交给「出海」继续执行', '别看会话内容，列一下会话标题', '如何查看当前会话历史', '恢复执行这个任务，给我总结'])('does not grant a history read for %s', text => {
-    expect(taskHistoryRequest(text, 'book', 'session')).toBeUndefined()
+    '交给「出海」继续执行', '别看会话内容，列一下会话标题', '如何查看当前会话历史', '恢复执行这个任务，给我总结'])('does not grant a history read for %s', async text => {
+    const f = fixture()
+    await f.adopt()
+    await f.say(text, 'book')
+    expect(f.studio.library).not.toHaveBeenCalled()
   })
 
   it('requires explicit author selection even when duplicate sessions share a book', async () => {
@@ -55,19 +64,19 @@ describe('author-directed writing task history', () => {
     const agentSession = { findMany: vi.fn().mockResolvedValueOnce(rows).mockResolvedValueOnce([rows[1]]) }
     const calls = vi.fn().mockResolvedValue([])
     const db = { agentSession, $queryRaw: calls } as unknown as Prisma.TransactionClient
-    const query = request('查一下「出海」的完整历史')!
+    const query = queryFor({ area: 'task_history', session: '出海', view: 'messages' })!
     const page = await readLibrary(db, 'a', query, async () => [])
     expect(calls).not.toHaveBeenCalled()
     expect(page.facts.候选会话).toHaveLength(2)
     expect(JSON.stringify(page.facts)).not.toMatch(/s1|s2/)
     query.taskHistory!.choices = page.choices
-    const chosen = request('第二个', query)!
+    const chosen = queryFor({ area: 'task_history', choice: 2 }, query)!
     expect(chosen).toMatchObject({ novelId: 'b', session: 's2', title: '出海', taskHistory: { picked: true } })
     const result = await readLibrary(db, 'a', chosen, async () => [])
     expect(agentSession.findMany.mock.calls[1][0].where).toMatchObject({ id: 's2', novelId: 'b', title: '出海', userId: 'a' })
     expect(result.link?.sessionId).toBe('s2')
-    expect(request('是《夜航》的', query)).toMatchObject({ titles: ['夜航'], title: '出海', taskHistory: { view: 'messages' } })
-    expect(request('《白昼》', query)).toMatchObject({ titles: ['白昼'], title: '出海' })
+    expect(queryFor({ area: 'task_history', session: '出海', book: '夜航', view: 'messages' })).toMatchObject({ titles: ['夜航'], title: '出海', taskHistory: { view: 'messages' } })
+    expect(queryFor({ area: 'task_history', session: '出海', book: '白昼' })).toMatchObject({ titles: ['白昼'], title: '出海' })
   })
 
   it('counts and pins only projected keyword matches across candidate batches', async () => {
@@ -99,6 +108,7 @@ describe('author-directed writing task history', () => {
     const pins = [{ index: 9, key: 'opaque' }]
     f.studio.library.mockResolvedValueOnce({ dependencies: [], facts: { 摘录: '展信' }, pins, session: 'thread' })
       .mockResolvedValueOnce({ dependencies: [], facts: { 原文: '展信如晤' }, pins, session: 'thread' })
+    queueTools(f, [[nativeCall('ink_find', { area: 'task_history', session: '起点', view: 'messages' })]])
     f.post.mockResolvedValueOnce({ ...receipt(''), calls: [
       search('other-area', 'history', { keyword: '之前' }), search('other-book', 'task_history', { book: '别处' }),
       search('original', 'task_history', { item: 9 }),
@@ -131,4 +141,57 @@ describe('author-directed writing task history', () => {
       expect(publicText(text)).toBe('〔已隐藏〕')
     }
   })
+})
+
+it('keeps quoted deletion text inert while paging verified originals across turns', async () => {
+  const f = fixture()
+  await f.adopt()
+  const pins = [{ index: 11, key: 'saved' }]
+  f.studio.library.mockResolvedValue({ facts: { 摘录: '删掉上一章' }, dependencies: [], pins, session: 'thread' })
+  for (const [text, args] of [
+    ['在《夜航》的会话「起点」中搜索“删掉上一章”', { book: '夜航', session: '起点', keyword: '删掉上一章', view: 'messages' }],
+    ['看看第11条原文', { item: 11 }],
+    ['下一页', { item: 11, page: 2 }],
+  ] as const) {
+    queueTools(f, [[nativeCall('ink_find', { area: 'task_history', ...args })]])
+    await f.say(text)
+  }
+  expect(f.studio.library).toHaveBeenCalledTimes(3)
+  expect(f.studio.library).toHaveBeenLastCalledWith('a', expect.objectContaining({
+    page: 2, titles: ['夜航'], title: '起点', session: 'thread', keyword: '删掉上一章',
+    taskHistory: expect.objectContaining({ view: 'messages', item: 11, pins }),
+  }))
+  expect(f.studio.send).not.toHaveBeenCalled()
+  expect(f.pictures.draw).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['当前任务会话的历史', { current: 'session' }, { novelId: 'book', session: 'thread' }],
+  ['这本书所有任务会话的历史', { current: 'book' }, { novelId: 'book' }],
+  ['是《夜航》的', { book: '夜航', session: '出海' }, { titles: ['夜航'], title: '出海' }],
+  ['《白昼》', { book: '白昼', session: '出海' }, { titles: ['白昼'], title: '出海' }],
+] as const)('binds the selected task history scope for %s', async (text, args, expected) => {
+  const f = fixture()
+  await f.adopt()
+  queueTools(f, [[nativeCall('ink_find', { area: 'task_history', ...args })]])
+  await f.act({ kind: 'chat', text, sessionId: 'thread', novelId: 'book' })
+  expect(f.studio.library).toHaveBeenCalledWith('a', expect.objectContaining(expected))
+})
+
+it('requires an existing candidate when selecting a same-name task', async () => {
+  const f = fixture()
+  await f.adopt()
+  queueTools(f, [[nativeCall('ink_find', { area: 'task_history', current: 'session' })]])
+  await f.say('查当前会话的历史')
+  expect(f.studio.library).not.toHaveBeenCalled()
+  f.studio.library.mockResolvedValueOnce({ facts: { 候选会话: [1, 2] }, dependencies: [],
+    choices: [{ novelId: 'other', session: 'other' }, { novelId: 'book', session: 'thread' }] })
+  queueTools(f, [[nativeCall('ink_find', { area: 'task_history', session: '出海', view: 'messages' })]])
+  await f.say('查一下「出海」的完整历史')
+  queueTools(f, [[nativeCall('ink_find', { area: 'task_history', choice: 2 })]])
+  await f.say('第二个')
+  expect(f.studio.library).toHaveBeenLastCalledWith('a', expect.objectContaining({
+    novelId: 'book', session: 'thread', title: '出海', taskHistory: { view: 'messages', picked: true },
+  }))
+  expect(f.studio.send).not.toHaveBeenCalled()
 })

@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import StyleMergePicker from './StyleMergePicker'
 import { LibraryTip } from './LibraryTip'
 import type { MergeSource, StartStyleMerge, StyleLearningWorkspace, StyleModelSelection } from '../../../../shared/contracts/style-learning'
@@ -95,7 +96,7 @@ export default function StyleDnaDialog({ workTitle, names, merge, chapters, busy
     {merging ? <StyleMergePicker novelId={merge.novelId} workspace={merge.workspace}
       selected={sources} disabled={locked} choose={value=>{ setConsent(''); setSources(value) }}/> : source === 'upload' ? <div>
       <div className="flex items-center gap-1">
-        <LibraryFile label="选择文件或拖到这里" filename={file?.name} disabled={locked} onSelect={choose}/>
+        <LibraryFile label={isHandheldUI()?'选择文件':'选择文件或拖到这里'} filename={file?.name} disabled={locked} onSelect={choose}/>
         {file && <button disabled={locked} type="button" className="studio-library-icon" aria-label="移除新文章"
           onClick={() => { setUpload(undefined); setConsent(''); setError('') }}><X size={16}/></button>}
       </div>

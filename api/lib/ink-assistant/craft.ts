@@ -15,14 +15,15 @@ import { skillsPlan } from './craft-skills.js'
 import { samplePlan, stylesPlan } from './craft-styles.js'
 import { studyPlan } from './craft-study.js'
 
-export { craftRequest, type CraftOffer, type CraftRequest } from './craft-request.js'
+export { type CraftOffer, type CraftRequest } from './craft-request.js'
 export { type PreparedStudy } from './craft-plan.js'
 export { prepareStudy } from './craft-study.js'
 
 type Context = { turnId: string; novelId?: string; sessionId?: string; now: number; study?: PreparedStudy }
-type Receipt = { reply: InkReply; novelId?: string; offer?: CraftOffer; book?: { novelId: string; title: string } }
+type Receipt = { reply: InkReply; novelId?: string; offer?: CraftOffer; book?: { novelId: string; title: string }
+  choice?: 'read' | 'committed'; error?: 'conflict' | 'denied' | 'unavailable' }
 const restricted = '当前会话或工具设置不允许这项操作。'
-const unavailable = (text: string): Receipt => ({ reply: { text } })
+const unavailable = (text: string, error: Receipt['error'] = 'unavailable'): Receipt => ({ reply: { text }, error })
 
 function toolsFor(command: CraftCommand) {
   if (command.kind === 'sample') return { read: 'chapter_read', change: 'style_profile_extract' }
@@ -75,7 +76,7 @@ const preconditions: Record<string, string> = {
 
 export async function runCraft(tx: Prisma.TransactionClient, owner: string, request: CraftRequest, context: Context): Promise<Receipt> {
   const prior = request.kind === 'confirm' ? request.offer : undefined
-  if (prior && (!pending(owner, prior, context.now) || prior.stage === 'page')) return unavailable(stale)
+  if (prior && (!pending(owner, prior, context.now) || prior.stage === 'page')) return unavailable(stale, 'conflict')
   const command = request.kind === 'confirm' ? request.offer.command : request
   const page = command.kind === 'shelf' ? command.source : undefined
   const id = prior?.novelId ?? page?.novelId ?? (command.bookTitle ? undefined : context.novelId)
@@ -83,7 +84,7 @@ export async function runCraft(tx: Prisma.TransactionClient, owner: string, requ
   await assertStudioAccountAccess(owner, undefined, tx)
   const rules = await readPersonalizationRules(owner, tx, 'share')
   if (command.bookTitle && rules.some(rule => rule.toolName === 'account_novels' && rule.permission !== 'allow')) {
-    return unavailable(restricted)
+    return unavailable(restricted, 'denied')
   }
   const applying = prior?.stage === 'apply'
   if (applying) {
@@ -104,7 +105,7 @@ export async function runCraft(tx: Prisma.TransactionClient, owner: string, requ
     command.bookTitle && context.novelId && context.novelId !== novelId ? undefined : context.sessionId
   const book = { tx, owner, novelId, title }
   const permission = await access(book, command, rules, sessionId)
-  if (permission === 'deny') return unavailable(restricted)
+  if (permission === 'deny') return unavailable(restricted, 'denied')
   if (permission === 'disabled') return unavailable('这部作品的文笔库已关闭。请先在工作台的更多设置里开启。')
   const result = (text: string, stage?: CraftOffer['stage'], label?: string, stamp = ''): Receipt => ({
     novelId, book: { novelId, title },
@@ -120,13 +121,16 @@ export async function runCraft(tx: Prisma.TransactionClient, owner: string, requ
   const plan = await preview(book, command)
   if (!applying) {
     if (plan.confirm) return result(plan.text, 'apply', plan.confirm.label, plan.confirm.stamp)
-    return result(plan.text, command.kind === 'shelf' ? 'page' : undefined)
+    return command.kind === 'shelf' ? { ...result(plan.text, 'page'), choice: 'read' }
+      : result(plan.text)
   }
-  if (!plan.confirm || prior.stamp !== plan.confirm.stamp) return result(stale)
+  if (!plan.confirm || prior.stamp !== plan.confirm.stamp) return { ...result(stale), error: 'conflict' }
   try {
-    return result(await plan.confirm.commit(prior, context.study))
+    const receipt = await plan.confirm.commit(prior, context.study)
+    return 'error' in receipt ? { ...result(receipt.text), error: receipt.error }
+      : { ...result(receipt.text), choice: 'committed' }
   } catch (error) {
-    if (error instanceof DataAccessError && preconditions[error.code]) return result(preconditions[error.code])
+    if (error instanceof DataAccessError && preconditions[error.code]) return { ...result(preconditions[error.code]), error: 'conflict' }
     throw error
   }
 }

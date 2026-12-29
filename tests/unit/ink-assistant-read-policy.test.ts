@@ -1,3 +1,4 @@
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { studioBridge } from '../../api/lib/ink-assistant/workspace.js'
 import { describe, expect, it, vi } from 'vitest'
@@ -81,9 +82,13 @@ describe.each(['deny', 'ask'] as const)('private workspace queries with %s', per
     const f = setup()
     f.rules.push({ toolName: 'chapter_read', permission })
     await f.adopt()
-    expect((await f.say('看看《春汛》的第一章开头')).text).toContain('权限')
+    queueTools(f, [[discover('chapter_read')], [nativeCall('chapter_read', { book: '春汛', index: 1, start: true })]])
+    await f.say('看看《春汛》的第一章开头')
+    expect(f.chapter).not.toHaveBeenCalled()
+    expect(f.studio.excerpt).not.toHaveBeenCalled()
+    expect(JSON.stringify(f.model.prepare.mock.calls)).not.toContain('灯塔上的灯熄了。')
     expect(f.query).toHaveBeenCalled()
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    expect(f.model.prepare.mock.calls.at(-1)![0].messages.at(-1)!.content).toContain('failed')
   })
 
   it('sends a restricted hint to ink_find, never the prior result or a guessed ID', async () => {
@@ -93,9 +98,16 @@ describe.each(['deny', 'ask'] as const)('private workspace queries with %s', per
     f.post.mockResolvedValueOnce({ ...receipt(''), calls: [{ id: 'find', type: 'function', function: {
       name: 'ink_find', arguments: JSON.stringify({ area: 'chapters', book: '春汛', chapter: 1 }),
     } }] })
-    await f.say('我在写的故事是不是有一个跟信件有关的？')
+    const input = command({ kind: 'chat', text: '我在写的故事是不是有一个跟信件有关的？', zone: 'Asia/Shanghai' })
+    await f.service.execute('a', input)
     const result = f.model.prepare.mock.calls.at(-1)![0].messages.find(row => row.role === 'tool')
-    expect(JSON.parse(result!.content)).toEqual({ 提示: expect.stringContaining('权限') })
+    const hint = permission === 'deny' ? '这项读取已在你的创作区权限设置里关闭。' : '这项读取需要你本人授权。请到创作区核对权限。'
+    expect(JSON.parse(result!.content)).toEqual({ status: 'failed', data: { error: 'access_denied', 提示: hint } })
+    expect(f.chapter).not.toHaveBeenCalled()
+    const row = f.store.read().entries.get(input.id)!
+    expect(row.tools?.steps.map(s => [s.name, s.subject, s.state, s.error])).toEqual([['ink_find', 'chapter', 'failed', 'denied']])
+    expect(JSON.stringify([result, row.tools?.steps])).not.toMatch(/春汛|灯塔|信件|chapter-2|novelId|chapterId/)
+    expect(row.dependencies ?? []).toEqual([])
     expect(f.query).toHaveBeenCalled()
   })
 })

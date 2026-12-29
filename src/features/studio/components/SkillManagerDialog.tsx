@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, ChevronRight, History, Pencil, Share2, Trash2 } from 'lucide-react'
@@ -149,7 +150,7 @@ export default function SkillManagerDialog({ novelId, skill, importMode, onClose
         event.preventDefault()
         if (ready) save.mutate(apply)
       }}>
-      {importMode && <LibraryFile label="选择或拖入技能文件" compact filename={filename} disabled={busy} onSelect={selectFile}/>}
+      {importMode && <LibraryFile label={isHandheldUI()?'选择技能文件':'选择或拖入技能文件'} compact filename={filename} disabled={busy} onSelect={selectFile}/>}
       {importMode && !filename ? <div className="mt-3 flex items-center justify-between gap-2">
         {examplesButton}
         <DownloadTemplate example={example}/>

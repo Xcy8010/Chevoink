@@ -1,13 +1,11 @@
 import type { Prisma } from '@prisma/client'
 import { patchAgentPersonalizationSchema, type AgentPersonalizationSettings } from '../../../shared/contracts/agent-personalization.js'
 import { getAgentPersonalization, patchAgentPersonalization } from '../agent/personalization.js'
-import { patchMyPublicProfileData } from '../data-access.js'
 import { DataAccessError } from '../prisma.js'
-import { accountSettingsRequest, choices, labels, preferenceKeys, privateValue } from './account-settings-request.js'
+import { patchMyPublicProfileData } from '../public-profile.js'
+import { type Request, choices, labels, preferenceKeys, privateValue } from './account-settings-request.js'
 import { accountRestriction, type AccountResult } from './account-context.js'
 
-export { accountSettingsRequest }
-type Request = NonNullable<ReturnType<typeof accountSettingsRequest>>
 export type UndoSettings = { before: Pick<Request, 'preferences' | 'profile'>; after: Pick<Request, 'preferences' | 'profile'> }
 const refused = (reason: string): AccountResult => ({ facts: { 结果: '未修改', 原因: reason } })
 const display = (value: string | null) => !value ? '未设置' : privateValue(value) ? '包含隐私信息，已省略' : value
@@ -30,7 +28,7 @@ function preferencesForAnswer(settings: AgentPersonalizationSettings, request: R
 // for every write so a stale revision rolls back a combined request in full.
 export async function applyAccountSettings(db: Prisma.TransactionClient, owner: string, request: Request, after?: UndoSettings['after']): Promise<AccountResult> {
   const wantsPreferences = request.read === 'preferences' || !!request.preferences
-  const wantsProfile = request.read === 'profile' || !!request.profile
+  const wantsProfile = request.read === 'profile' || request.previewProfile || !!request.profile
   const readTools: string[] = []
   if (wantsProfile) readTools.push('account_profile')
   if (wantsPreferences) readTools.push('account_preferences_get')
@@ -51,6 +49,10 @@ export async function applyAccountSettings(db: Prisma.TransactionClient, owner: 
     },
   })
   if (!profile || profile.bannedAt) return refused('当前账号不可用。')
+  if (request.previewProfile) return { facts: {}, readTools, profileVersion: profile.updatedAt.toISOString() }
+  if (request.expectedProfileVersion && profile.updatedAt.toISOString() !== request.expectedProfileVersion) {
+    return { ...refused('公开资料已更新，请重新预览。'), profileCommit: 'failed' }
+  }
   if (after && (after.profile?.nickname !== undefined && after.profile.nickname !== profile.nickname ||
       after.profile?.bio !== undefined && after.profile.bio !== (profile.bio ?? '') ||
       preferenceKeys.some(key => after.preferences?.[key] !== undefined && after.preferences[key] !== preferences?.settings[key]))) {
@@ -79,12 +81,19 @@ export async function applyAccountSettings(db: Prisma.TransactionClient, owner: 
   if (editing) {
     try {
       const saved = await patchMyPublicProfileData(db, owner, changes, profile.updatedAt)
+      if (request.expectedProfileVersion || after) {
+        const stored = await db.user.findUnique({ where: { id: owner }, select: {
+          nickname: saved.nickname !== undefined, bio: saved.bio !== undefined, bannedAt: true,
+        } })
+        if (!stored || stored.bannedAt || saved.nickname !== undefined && stored.nickname !== saved.nickname ||
+            saved.bio !== undefined && stored.bio !== saved.bio) throw new Error('公开资料回读与写入不一致')
+      }
       if (saved.nickname !== undefined) facts.公开昵称 = display(saved.nickname)
       if (saved.bio !== undefined) facts.个人简介 = display(saved.bio)
     } catch (error) {
       // Neither conflict has written anything at this point.
       if (error instanceof DataAccessError && ['AUTH_ACCOUNT_EXISTS', 'PROFILE_CONFLICT'].includes(error.code)) {
-        return { ...refused(error.message), readTools }
+        return { ...refused(error.message), readTools, ...(request.expectedProfileVersion && { profileCommit: 'failed' as const }) }
       }
       throw error
     }
@@ -94,7 +103,8 @@ export async function applyAccountSettings(db: Prisma.TransactionClient, owner: 
     readTools.push('account_preferences_update')
     facts.创作区个性化 = preferencesForAnswer(saved.settings, request)
   }
-  if (!editing && !patch) return { facts: { 结果: '已经是指定的值，未重复修改。' }, readTools }
+  if (!editing && !patch) return { facts: { 结果: '已经是指定的值，未重复修改。' }, readTools,
+    ...(request.expectedProfileVersion && request.profile && { profileCommit: 'unchanged' as const }) }
   facts.结果 = after ? '已撤销刚才的修改' : '已保存'
   // Keep only the affected fields in the owner's current record. Neither
   // the preimage nor the compare value goes to the model or the client.

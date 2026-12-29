@@ -1,14 +1,19 @@
 import { addressedText } from '../../../shared/ink-work-intent.js'
+import { conflictsWithName } from './reply-claims.js'
 // Apply only to generated responses. Never edit the author's messages, a
 // quoted passage, or the provider's usage receipt. Dropping the message does
 // not cause another provider call.
 const protocol = /<(?:think|tool_call|system|function_calls)\b|(?:^|\n)\s*(?:system|developer|tool_calls?)\s*[:：]|"(?:tool_calls|arguments|modelConfigId|runId)"\s*:|(?:\b(?:runId|requestId|taskRootId|callId|tool_call_id|modelConfigId|coverAssetId|web_search|cover_generate|image_generate|system_prompt)\b|工具(?:调用|状态)|内部编号)\s*["'”]?\s*(?:[:：=]|为|是|(?:running|pending|success|failed|completed|queued|done)\b|运行中|执行中|已完成)|(?:正在|已经|已)调用.{0,48}工具/iu
 import { validAccountCopy } from './disclosure.js'
 
-export function dialogueCopy(raw: string, studioFigures?: Record<string, unknown>) {
+export function copyRejection(raw: string, studioFigures?: Record<string, unknown>) {
   const text = raw.normalize('NFKC').replace(/[\u200b-\u200f\ufeff*_]/gu, '')
-  if (protocol.test(raw) || protocol.test(text) || !validAccountCopy(text, studioFigures)) return ''
-  return raw
+  if (protocol.test(raw) || protocol.test(text)) return 'protocol_filtered' as const
+  if (!validAccountCopy(text, studioFigures)) return 'account_filtered' as const
+}
+
+export function dialogueCopy(raw: string, studioFigures?: Record<string, unknown>) {
+  return copyRejection(raw, studioFigures) ? '' : raw
 }
 
 // Match a complete request addressed to this assistant. A model name or a
@@ -91,8 +96,8 @@ function conflictingIdentity(text: string) {
       || /^(?:启创墨域|墨域|chevoink)(?:并非|并?不是)我(?:的|所在的?)平台/iu.test(clause)) return true
     if (/^(?:启创墨域|墨域|chevoink|平台|我(?:的模型|用的)?|(?:平台的?)?(?:开发团队|开发者))?(?:并?不是|并非|不由)由?(?:启创联科网络科技工作室|XCY|小墨模型)/iu.test(clause)) return true
     const platform = /^(?:我(?:是|来自|属于|隶属于|运行在|服务于)|我(?:的|所在的?)平台是|而是)(.{1,32}?)(?:平台|网站|软件|应用)(?:的|上|里|$)/u.exec(clause)
-    if (platform && !/墨域|chevoink/iu.test(platform[1])) return true
-    const developer = /^(?:(?:启创墨域|chevoink|这个平台|我|我们)的?)?(?:开发者|开发团队|制作团队)(?:是|叫)(.+)/iu.exec(clause)
+    if (platform && !/^(?:启创墨域|墨域|chevoink)(?:写作|创作|阅读)?$/iu.test(platform[1])) return true
+    const developer = /^(?:(?:启创墨域|墨域|chevoink|这个平台|我|我们)的?)?(?:开发者|开发团队|制作团队)(?:是|叫)(.+)/iu.exec(clause)
     return !!developer && !/启创联科网络科技工作室|XCY/iu.test(developer[1])
   })
 }
@@ -104,7 +109,11 @@ function practicalHelp(text: string) {
 
 function publicIntroduction(answer: string, subjects: Set<Subject>, name: string) {
   const text = compact(answer)
-  const platform = /启创墨域|chevoink/iu.test(text)
+  // A standalone product name can introduce a feature. A substring of
+  // another brand or the assistant's own display name is not evidence.
+  const platform = /启创墨域|chevoink/iu.test(text) ||
+    /(?:^|[。!?,;]|在|来自|属于|服务于)「?墨域」?(?=$|[。!?,;(]|是|里|上|的|有|能|让|可以|支持|把|提供|平台)/u.test(text) &&
+    !/(?:我叫|我的名字是|你叫我)「?墨域|墨域(?:并非|不是|不属于)|(?:我来自|我属于|我服务于)(?!「?墨域)/u.test(text)
   const team = /启创联科网络科技工作室|XCY/iu.test(text)
   if (modelName.test(text) || privateClaim.test(text) || conflictingIdentity(text) ||
       bookBound.test(text.replace(/不(?:只|仅|是).{0,16}(?:助理|助手|伙伴)/gu, ''))) return false
@@ -125,22 +134,32 @@ function publicIntroduction(answer: string, subjects: Set<Subject>, name: string
   })
 }
 
-export function publicModelAnswer(question: string, answer: string, nickname = '小墨', previous?: string) {
+export function publicModelAnswer(question: string, answer: string, nickname?: string, previous?: string) {
   if (!answer || !question) return answer
-  const subjects = identityQuestion(question, previous && addressedText(previous, nickname))
+  const addressed = nickname ?? '小墨'
+  const subjects = identityQuestion(addressedText(question, addressed), previous && addressedText(previous, addressed))
   if (!subjects) return answer
-  const name = compact(nickname) && !modelName.test(compact(nickname)) && /^[\p{L}\p{N}._ -]{1,24}$/u.test(nickname) ? nickname : '小墨'
-  if (publicIntroduction(answer, subjects, compact(name))) return answer
-  const model = subjects.has('model') || subjects.has('intro') || /你的开发者/u.test(question)
-  const facts = [
-    (!subjects.has('team') || subjects.size > 1 || model) && '我在启创墨域（Chevoink），是你的私人助理' + name + (model ? '，用的是小墨模型。' : '。'),
-    subjects.has('scope') && '我服务于你的整个账号，可以跨作品帮你跟进任务。',
-    subjects.has('team') && '启创墨域由启创联科网络科技工作室开发，贡献者 XCY（GitHub 上的 Xcy8010）参与了全部开发和维护。',
-  ].filter(Boolean).join('')
-  const parts = answer.split(/\r?\n\s*\r?\n/u)
-  const lead = parts.length > 1 && greeting.test(compact(parts[0]).replace(/[\p{P}\p{S}\ufe0f]/gu, '')) ? parts.shift() : undefined
-  const help = parts.map(part => part.split(/(?<=[。！？!?])/u).filter(s => practicalHelp(compact(s))).join('').trim())
-  return [lead, facts + help[0], ...help.slice(1)].filter(Boolean).join('\n\n')
+  const name = nickname && compact(nickname) && !modelName.test(compact(nickname)) && /^[\p{L}\p{N}._ -]{1,24}$/u.test(nickname) ? nickname : '小墨'
+  const wrongName = (text: string) => text.split(/(?<=[。！？!?；;\n])|[，,]/u).some(part => conflictsWithName(part, nickname, true))
+  if (!wrongName(answer) && publicIntroduction(answer, subjects, compact(name))) return answer
+  // A blocked disclosure can be replaced only by the public identity
+  // fields. Never manufacture a conversational answer or erase adjacent help.
+  const identity = ['启创墨域 · 私人助理' + name + '（整个账号）',
+    ...(subjects.has('team') ? ['启创联科网络科技工作室 · XCY（Xcy8010）'] : []),
+    ...(subjects.has('model') || modelName.test(compact(answer)) || compact(answer).includes('小墨模型') ? ['小墨模型'] : [])].join(' · ')
+  let inserted = false
+  const paragraphs = answer.split(/\n{2,}/u).flatMap(paragraph => {
+    const parts = paragraph.split(/(?<=[。！？!?])/u).filter(Boolean)
+    const kept = parts.flatMap(part => {
+      const text = compact(part)
+      if (!wrongName(part) && (greeting.test(text.replace(/[\p{P}\p{S}\ufe0f]/gu, '')) || practicalHelp(text))) return [part]
+      if (inserted) return []
+      inserted = true
+      return [identity]
+    })
+    return kept.length ? [kept.join('\n\n')] : []
+  })
+  return (inserted ? paragraphs : [identity, ...paragraphs]).join('\n\n')
 }
 
 // A feedback review may ask about the work, even when it compares models.

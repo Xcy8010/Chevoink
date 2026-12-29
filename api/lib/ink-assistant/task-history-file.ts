@@ -6,6 +6,7 @@ import { readPersonalizationRules } from '../agent/personalization.js'
 import { digest } from './catalog-access.js'
 import { publicText } from './task-history-copy.js'
 import type { HistoryRow } from './task-history-rows.js'
+import { fileVersion } from './task-history-object.js'
 
 type Db = Prisma.TransactionClient
 type Fragment = { document?: string; facts?: Record<string, unknown> }
@@ -13,9 +14,12 @@ const width = 1200
 
 // A historical read_file card is a visible excerpt, never a source of
 // authority. Bind its URL to the selected user attachment in this thread.
-async function savedFragment(db: Db, owner: string, row: HistoryRow, url: string, page: number): Promise<Fragment> {
-  const [card] = await db.$queryRaw<{ id: string; slot: number; excerpt: string; total: number }[]>`
-    SELECT m.id, p.slot::int AS slot, part#>>'{display,markdown}' AS excerpt, (count(*) OVER ())::int AS total
+async function savedCard(db: Db, owner: string, row: HistoryRow, url: string, page: number, body = false) {
+  // On a metadata lookup only the ID, source row version, slot and count
+  // may leave PostgreSQL. Never fetch the excerpt to prepare an offer.
+  const [card] = await db.$queryRaw<{ id: string; version: string; slot: number; excerpt?: string; total: number }[]>`
+    SELECT m.id, m.xmin::text AS version, p.slot::int AS slot, (count(*) OVER ())::int AS total
+      ${body ? Prisma.sql`, part#>>'{display,markdown}' AS excerpt` : Prisma.empty}
     FROM agent_messages m JOIN agent_runs r ON r.id = m.run_id AND r.session_id = m.session_id
       JOIN agent_sessions s ON s.id = r.session_id AND s.user_id = r.user_id AND s.novel_id = r.novel_id
       JOIN novels n ON n.id = r.novel_id AND n.author_id = r.user_id
@@ -29,11 +33,19 @@ async function savedFragment(db: Db, owner: string, row: HistoryRow, url: string
       AND COALESCE(part->>'preparing','false') <> 'true' AND part#>>'{args,url}' = ${url}
       AND part#>>'{display,kind}' = 'markdown' AND jsonb_typeof(part#>'{display,markdown}') = 'string'
     ORDER BY m.created_at,m.id,p.slot LIMIT 1 OFFSET ${page - 1}`
-  if (!card) return {}
-  return { document: 'saved:' + page + ':' + digest(card), facts: {
-    来源: '原文件缺失，仅有会话中已展示的节选，按读取时间排序', 页码: page, 总页数: card.total,
-    节选: publicText(card.excerpt).slice(0, 2100),
-  } }
+  if (!card?.version || !card.id || !card.slot) return
+  return { version: digest([owner, url, page, card.id, card.version, card.slot, card.total]), card }
+}
+
+export type DocumentVersion = { kind: 'saved' | 'file'; stamp: string }
+export async function documentVersion(db: Db, owner: string, row: HistoryRow, page: number): Promise<DocumentVersion | undefined> {
+  const url = row.data.url
+  if (row.data.kind !== 'file' || typeof url !== 'string') return
+  const version = await fileVersion(db, owner, url)
+  if (!version) return
+  if (version !== 'missing') return { kind: 'file', stamp: version }
+  const saved = await savedCard(db, owner, row, url, page)
+  if (saved) return { kind: 'saved', stamp: saved.version }
 }
 
 export async function attachmentVisible(db: Db, owner: string, row: HistoryRow) {
@@ -42,22 +54,24 @@ export async function attachmentVisible(db: Db, owner: string, row: HistoryRow) 
   catch { return false }
 }
 
-export async function taskDocument(db: Db, owner: string, row: HistoryRow, page: number, expected?: string): Promise<Fragment> {
+export async function taskDocument(db: Db, owner: string, row: HistoryRow, page: number, version: DocumentVersion): Promise<Fragment> {
   const { url, kind } = row.data
   if (typeof url !== 'string' || kind !== 'file') return {}
   const rules = await readPersonalizationRules(owner, db, 'share')
   if (rules.some(r => r.toolName === 'read_file' && r.permission !== 'allow')) return {}
+  if (version.kind === 'saved') {
+    const saved = await savedCard(db, owner, row, url, page, true)
+    if (!saved || saved.version !== version.stamp || !saved.card.excerpt) return {}
+    return { document: digest(saved.card), facts: {
+      来源: '原文件缺失，仅有会话中已展示的节选，按读取时间排序', 页码: page, 总页数: saved.card.total,
+      节选: publicText(saved.card.excerpt).slice(0, 2100),
+    } }
+  }
   let bytes: Buffer
   try { bytes = await readAuthorizedAgentAttachment(url, owner, db) }
-  catch (error) {
-    if ((error as { code?: string })?.code !== 'ATTACHMENT_NOT_FOUND') return {}
-    // Only a missing file can fall back to an old excerpt. Refused access,
-    // a changed hash, or an unsafe path are never a reason to try another route.
-    const part = expected?.match(/^saved:(\d+):/u)?.[1]
-    return savedFragment(db, owner, row, url, part ? Number(part) : page)
-  }
+  catch { return {} }
+  if (await fileVersion(db, owner, url) !== version.stamp) return {}
   const document = createHash('sha256').update(bytes).digest('hex')
-  if (expected) return { document }
   try {
     const { readChatAttachment } = await import('../agent/tools/document-attachment.js')
     const start = (page - 1) * width
@@ -71,7 +85,7 @@ export async function taskDocument(db: Db, owner: string, row: HistoryRow, page:
       offset--
       return load()
     })
-    if (!body.totalChars) return {}
+    if (!body.totalChars || start >= body.totalChars) return {}
     const guarded = publicText(body.text)
     const from = start - offset, end = from + width
     const low = (index: number) => /[\uDC00-\uDFFF]/u.test(guarded.charAt(index)) ? 1 : 0

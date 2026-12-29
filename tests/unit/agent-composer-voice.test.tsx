@@ -7,7 +7,7 @@ import { useAgentStore } from '../../src/features/studio/agent/agentStore'
 import { activateComposerDraft, promoteComposerDraft } from '../../src/features/studio/agent/composer-drafts'
 import type { AgentGoalSnapshot, AgentUIMessage } from '../../shared/contracts/index.js'
 
-const voice = vi.hoisted(() => ({ options: undefined as undefined | { onTranscript: (text: string) => void }, state: 'idle', start: vi.fn(), cancel: vi.fn(), removeModel: vi.fn() }))
+const voice = vi.hoisted(() => ({ options: undefined as undefined | { onTranscript: (text: string, submit?: true) => void }, state: 'idle', start: vi.fn(), cancel: vi.fn(), removeModel: vi.fn() }))
 vi.mock('../../src/components/ui/toast-context', () => ({ useToast: () => ({ info: vi.fn() }) }))
 vi.mock('../../src/features/studio/agent/hooks/useVoiceInput', () => ({ useVoiceInput: (options: { onTranscript: (text: string) => void }) => {
   voice.options = options
@@ -151,6 +151,19 @@ describe('Agent voice draft integration', () => {
     expect(useAgentStore.getState().composerDraft).toBe('已有草稿')
     expect(input.onStop).not.toHaveBeenCalled()
   })
+  it('requires a fresh Enter after IME confirmation even when a task is running', () => {
+    const input = { ...props(), running:true }
+    render(<AgentComposer {...input}/>)
+    const editor = screen.getByRole('textbox')
+    expect(editor.getAttribute('enterkeyhint')).toBe('send')
+    fireEvent.keyDown(editor, {key:'Enter',keyCode:229})
+    fireEvent.keyDown(editor, {key:'Enter',repeat:true})
+    expect(input.onSend).not.toHaveBeenCalled()
+    fireEvent.keyDown(editor, {key:'Enter'})
+    expect(input.onSend).toHaveBeenCalledOnce()
+    expect(input.onStop).not.toHaveBeenCalled()
+  })
+
   it('IME Enter never sends a queued requirement', () => {
     const input = { ...props(), running: true }
     render(<AgentComposer {...input} />)
@@ -231,6 +244,15 @@ describe('Agent voice draft integration', () => {
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Agent 提示词' }), { key: 'z', ctrlKey: true })
     expect(useAgentStore.getState().composerDraft).toBe('已有草稿')
   })
+  it('uses the regular send path only for an explicit dictation submission', async () => {
+    const input = props()
+    render(<AgentComposer {...input}/>)
+    fireEvent.click(screen.getByRole('button', { name: '语音输入' }))
+    await act(async () => voice.options?.onTranscript('转写提交',true))
+    expect(input.onSend).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(input.onSend).mock.calls[0][0]).toBe('已有草稿转写提交')
+  })
+
   it('does not overwrite concurrent edits and asks to append', () => {
     render(<AgentComposer {...props()} />)
     fireEvent.click(screen.getByRole('button', { name: '语音输入' }))

@@ -61,7 +61,7 @@ export function subscribePlatformLifecycle(handlers: { onBack: () => void; onRes
   }
   void add('backButton', () => {
     // Dismiss a foreground model sheet before navigating away from the draft.
-    const dialog = Array.from(document.querySelectorAll('dialog[open][data-native-back-dismiss]')).at(-1)
+    const dialog = Array.from(document.querySelectorAll('dialog[open][data-native-back-dismiss],.pocket-edit[role=dialog][data-native-back-dismiss]')).at(-1)
     if (dialog) dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
     else handlers.onBack()
   })

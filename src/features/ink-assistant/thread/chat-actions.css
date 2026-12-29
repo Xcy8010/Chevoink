@@ -85,7 +85,7 @@
 @container story (max-width:660px){
  .bubble .rx-tools{padding-inline:3px;height:26px;bottom:6px;gap:0}
  .rx-tools .rx-icon{width:24px;height:26px}
- .thread .bubble[data-msg]{max-width:calc(100% - 49px)}
+ .thread .bubble:is([data-msg],.user){max-width:calc(100% - 49px)}
  .rx-stack,.paper{padding-inline:14px}
  .rx-grid .rx-tile{font-size:clamp(18px,6.5cqw,24px)}
  .rx-quick button{width:clamp(28px,10cqw,36px)}
@@ -101,7 +101,8 @@
     bounds, or invisible desktop controls widen the whole conversation. */
  .thread .bubble .rx-tools{left:auto;right:0;visibility:visible;pointer-events:none;opacity:0;width:1px;height:1px;padding:0;overflow:hidden}
  .thread .bubble .rx-tools:focus-within{width:auto;height:30px;bottom:100%;padding:2px 5px;opacity:1;overflow:visible;pointer-events:auto;background:var(--rx-surface);border-radius:16px}
- .thread .bubble[data-msg]{max-width:90%;-webkit-touch-callout:none}
+ .thread .bubble:is([data-msg],.user){max-width:90%}
+ .thread .bubble[data-msg]{-webkit-touch-callout:none}
  .thread .bubble.rx-pressing{user-select:none}
 }
 @media (prefers-reduced-motion:reduce){
@@ -109,7 +110,9 @@
 }
 /* Keep native text rasterization at all DPI scales. The 500 face maps to
    regular on Windows fonts with only two weights, while strong uses bold. */
-.thread .bubble[data-msg]{font-weight:500;min-width:0;font-synthesis-weight:none;text-shadow:none}
+/* Pending messages gain data-msg only after acknowledgement. Keep their
+   text metrics stable without enabling reactions before that point. */
+.thread .bubble:is([data-msg],.user){font-weight:425;min-width:0;font-synthesis-weight:none;text-shadow:none}
 .bubble .ink-md{font:inherit;max-width:100%;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
 .ink-md :where(p,h1,h2,h3,h4,h5,h6,blockquote,pre,ol,ul,hr,.ink-md-table){margin:0;padding:0;color:inherit;font:inherit}
 .ink-md :is(p,h1,h2,h3,h4,h5,h6,blockquote,pre,ol,ul,hr,.ink-md-table)+*{margin-block-start:.85em}
@@ -160,7 +163,7 @@
 .agent-return-anchor .agent-return-orb{bottom:6px;gap:0;width:34px;height:34px}
 .agent-return-orb .agent-return-arrow{opacity:1;transform:none}
 .agent-return-orb[data-visible=true]:hover{background:var(--float)}
-.rx-focusing .agent-return-anchor,.thread:has(.rx-panel) .agent-return-anchor{display:none}
+.rx-focusing .agent-return-anchor,.thread>footer:has(~.rx-panel) .agent-return-anchor{display:none}
 .ink-md a{display:inline;cursor:pointer;text-decoration-line:underline;user-select:text}
 @media (prefers-reduced-motion:reduce){
  .sheet .agent-return-orb,.sheet .work-line,.wide .identity .title{transition:none}

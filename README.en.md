@@ -173,13 +173,20 @@ flowchart LR
 
 ## Meet Xiaomo, your personal assistant
 
-In the Studio sidebar, open **你的小墨** below **新对话**. Pick a name and an appearance, then select **开始聊天**. The sidebar will use the name you choose. Switching between Xiaomo and Big Fish preserves the conversation.
+On desktop, open **你的小墨** below **新对话** in the Studio sidebar. Choose a name and appearance, then select **开始聊天**. On a phone, tap **进入创作区** in the site’s bottom bar, then **小墨**. Switch from full-screen chat to **工作台** or **写作** to resume work. The shortcut follows your assistant’s name. Changing appearance keeps the conversation.
 
-- **Find a book or conversation** by asking for a title, then ask where you left off. Xiaomo checks your own library first. Select a link in the reply to open the book, chapter or task conversation.
-- **Create a book** by giving it a title. It starts with one empty conversation. Ask for a draft when you are ready to write.
-- **Delegate work** by naming the book, conversation and assignment. For example, ask the first-draft conversation to flag conflicting dates in the first three chapters. Clear instructions can run immediately, subject to approvals. Studio tasks, web searches and image generation use the Studio allowance. Everyday chat has its own allowance.
-- **Manage memory and preferences** by telling Xiaomo how to address you or which story decisions are final. Correcting or forgetting a memory preserves the chat. When resetting it, choose which reminders and watches to keep.
+- **Find a book or conversation** by asking for its title, then ask where you left off. Check the book and conversation when names overlap. Follow a link in the reply to open the result.
+- **Create a book** by specifying whether you want a blank private book or help planning it. A blank book may require confirmation under your permissions. Initial planning requires confirmation and uses the Studio allowance.
+- **Delegate work** by naming the book, conversation and scope. For example, ask the first-draft conversation to flag conflicting dates in the first three chapters. Review the target, instructions and attachments on the card. Confirm to queue the work. Individual steps may still need approval. Studio tasks, web searches and image generation use the Studio allowance. Everyday chat has its own allowance. Applying a generated image as a cover needs separate confirmation.
+- **Check progress** on desktop by selecting the assistant’s name at the top of chat. In **活动**, choose a recent task to see the related conversation and results you can access. **文件** links to images. **已送达** means the server received your message. **已读** means the model provider acknowledged receipt. Check the operation result for completion. Avoid resubmitting while the outcome is uncertain.
+- **Manage names and memory** under the assistant’s name → **自定义**. **编辑名字和形象** changes the assistant. You can also say how you prefer to be addressed privately. Changing your public account nickname needs separate review and confirmation. Open **管理记忆** to inspect, correct or delete memories or turn off long-term memory. Deleting a memory preserves the conversation.
 - **Check usage and messages** by asking about each allowance or requesting an unread summary. Ask explicitly to read a private message. Review the destination and content before confirming a post, comment or private message.
+
+### Input and alerts
+
+Expand a multiline draft to edit it and press Esc to collapse it. Select the microphone or use the default Ctrl+Shift+D shortcut to start dictation. Follow the prompts for the on-device speech pack and microphone access. While recording, press Esc to transcribe into the draft, select × to cancel, or use the send arrow to send after transcription.
+
+In Studio **设置 → 通知**, choose alert types, select default, custom or muted audio and adjust the volume. Sounds can alert you when you leave the conversation or switch tabs or apps. Browser permissions, background restrictions and system mute settings can prevent playback.
 
 ## Feature Overview
 

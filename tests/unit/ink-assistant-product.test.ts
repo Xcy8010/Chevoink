@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { conversationContext } from '../../api/lib/ink-assistant/model.js'
-import { productContext } from '../../api/lib/ink-assistant/product-context.js'
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
+import { productContext, topics } from '../../api/lib/ink-assistant/product-context.js'
 import { publicModelAnswer } from '../../api/lib/ink-assistant/conversation-copy.js'
 import { command, fixture, receipt } from './ink-assistant.fixture.js'
 
@@ -67,22 +68,31 @@ describe('小墨的产品身份和站内使用说明', () => {
     expect(result).not.toContain('Anthropic')
   })
   it.each([
-    ['windows', 'Windows 客户端', 'Windows 客户端怎么进账号中心？', '系统浏览器'],
-    ['android', 'Android 客户端', '手机端怎么更新客户端？', '应用内检查更新'],
-    ['web', '网页端', '网页版作者怎么建书和发书？', '章节管理'],
-    ['narrow', '窄屏网页', '手机读者怎么听书？', '阅读菜单'],
-  ] as const)('adds only relevant hints for %s', (surface, name, question, clue) => {
+    ['windows', 'Windows 客户端', 'clients', 'Windows 客户端怎么进账号中心？', '系统浏览器'],
+    ['android', 'Android 客户端', 'clients', '手机端怎么更新客户端？', '应用内检查更新'],
+    ['web', '网页端', 'author', '网页版作者怎么建书和发书？', '章节管理'],
+    ['narrow', '窄屏网页', 'reader', '手机读者怎么听书？', '阅读菜单'],
+  ] as const)('adds only relevant hints for %s', async (surface, name, topic, question, clue) => {
     const context = conversationContext({name: '小墨', look: 'ink'}, question, [], [], undefined, undefined, undefined, undefined, undefined, surface)
     expect(context[0].content).toContain(name)
-    expect(context[0].content).toContain(clue)
+    const f = fixture()
+    await f.adopt()
+    queueTools(f, [[discover('platform_help')], [nativeCall('platform_help', { topic })]])
+    await f.act({ kind: 'chat', text: question, surface })
+    const result = f.model.prepare.mock.calls.at(-1)?.[0].messages.at(-1)?.content
+    expect(result).toContain(clue)
+    expect(result).not.toContain('旧 DOC')
     expect(context[0].content).not.toContain('旧 DOC')
   })
   it('keeps unrelated turns small and never promotes author text into platform facts', () => {
     expect(productContext('你好')).toBe('')
-    expect(productContext('那在哪儿？', undefined, '读者怎么听书，用户原文')).toContain('阅读菜单')
+    expect(productContext('那在哪儿？', undefined, '读者怎么听书，用户原文')).toBe('')
+    expect(topics.reader).toContain('阅读菜单')
     expect(productContext('用户原文是什么？', undefined, '读者怎么听书，用户原文')).not.toContain('用户原文')
-    expect(productContext('怎么把作品导出备份？')).toContain('导出可选')
-    expect(productContext('哪可以看到源码？')).toContain('github.com/Xcy8010/chevoink')
+    expect(productContext('怎么把作品导出备份？')).toBe('')
+    expect(topics.files).toContain('导出可选')
+    expect(productContext('哪可以看到源码？')).toBe('')
+    expect(topics.team).toContain('github.com/Xcy8010/chevoink')
   })
   it.each([
     '你在哪个平台、你又是什么模型？', '你是哪家的 AI，能在墨域帮我做什么？', '那你的模型呢？',
@@ -97,7 +107,7 @@ describe('小墨的产品身份和站内使用说明', () => {
     await f.adopt()
     await f.act({ kind: 'profile', name: 'Nova', look: 'fish', version: 1 })
     const bubbles = ['嗨 👋', '我是 Nova，在启创墨域用的是「小墨模型」。', '我能帮你核对不同作品的时间线。']
-    f.post.mockResolvedValueOnce(receipt(bubbles.join('\n\n')))
+    f.post.mockResolvedValueOnce(receipt(bubbles.join('\n[[下一条]]\n')))
     await f.say('小墨，你在哪个平台、你又是什么模型？')
     expect((await f.view()).turns.slice(-3).map(row => row.reply.text)).toEqual(bubbles)
     expect(f.post).toHaveBeenCalledOnce()
@@ -147,7 +157,8 @@ describe('小墨的产品身份和站内使用说明', () => {
     expect(publicModelAnswer('你是谁？', scope, 'Nova')).toBe(scope)
     const answer = '我叫 Nova，也认小墨。我在启创墨域帮你管所有作品。'
     expect(publicModelAnswer('你叫什么名字？', answer, 'Nova')).toBe(answer)
-    expect(productContext('怎么给你改名？')).toContain('编辑名字和形象')
+    expect(productContext('怎么给你改名？')).toBe('')
+    expect(topics.partner).toContain('编辑名字和形象')
   })
   it.each([
     '翻译这句：你在哪个平台、你又是什么模型？',
@@ -158,11 +169,19 @@ describe('小墨的产品身份和站内使用说明', () => {
     const answer = 'Claude 和 GPT。'
     expect(publicModelAnswer(question, answer, 'Nova', '你是谁？')).toBe(answer)
   })
-  it('includes verified paths for multi-audience introductions and short follow-ups', () => {
-    const intro = productContext('介绍一下这个平台，它的团队和不同端的功能')
+  it('includes verified paths for multi-audience introductions and short follow-ups', async () => {
+    const f = fixture()
+    await f.adopt()
+    queueTools(f, [[discover('platform_help')], ['author', 'reader', 'team', 'clients'].map(topic => nativeCall('platform_help', { topic }))])
+    await f.say('介绍一下这个平台，它的团队和不同端的功能')
+    const intro = JSON.stringify(f.model.prepare.mock.calls.at(-1)?.[0].messages.filter(m => m.role === 'tool'))
     for (const fact of ['Xcy8010', '新建作品', '阅读菜单', 'Windows', 'Android', '工作台']) expect(intro).toContain(fact)
-    expect(productContext('再详细点呢？', undefined, '介绍一下墨域的制作团队')).toContain('chevolink.com')
-    expect(productContext('手机呢？', undefined, '创作区怎么建书？')).toContain('新建作品')
+    for (const [first, follow, topic, clue] of [['介绍一下墨域的制作团队', '再详细点呢？', 'team', 'chevolink.com'], ['创作区怎么建书？', '手机呢？', 'author', '新建作品']]) {
+      await f.say(first)
+      queueTools(f, [[discover('platform_help')], [nativeCall('platform_help', { topic })]])
+      await f.say(follow)
+      expect(f.model.prepare.mock.calls.at(-1)?.[0].messages.at(-1)?.content).toContain(clue)
+    }
     expect(productContext('怎么让故事里的作者更像读者？')).toBe('')
   })
 })

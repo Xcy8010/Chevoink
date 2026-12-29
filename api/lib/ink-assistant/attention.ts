@@ -1,9 +1,10 @@
 import { dialogueCopy } from './conversation-copy.js'
+import { memoryRead, startTrace } from './run-trace.js'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { allowance, deferUnknown, hasActiveRequest, reserve, type Policy, type Tariff } from './allowance.js'
 import { dialogueCapacity, fit, type InkModel } from './model.js'
-import type { InkReply, InkSilence } from '../../../shared/contracts/ink-assistant.js'
+import type { InkReply } from '../../../shared/contracts/ink-assistant.js'
 import { relevantNotes, includeNoteSources } from './memory-notebook.js'
 import type { InkStore, Observation, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
@@ -23,17 +24,7 @@ const observation = z.strictObject({
   watch: z.number().int().positive().optional(),
 })
 
-export function quietNow(silence: InkSilence, now: number, device: boolean, once?: { start: number; end: number }) {
-  if (device || once && once.start <= now && now < once.end) return true
-  if (!silence) return false
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: silence.zone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
-  }).formatToParts(new Date(now))
-  const read = (key: string) => Number(parts.find(p => p.type === key)?.value)
-  const minutes = read('hour') * 60 + read('minute')
-  const { start, end } = silence
-  return start < end ? minutes >= start && minutes < end : minutes >= start || minutes < end
-}
+export { quietNow } from '../../../shared/ink-quiet.js'
 
 // Tie-breaking rotates by observation window so older and newer watches
 // can both surface when a large list cannot fit the platform allowance.
@@ -107,7 +98,7 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
     const interests = a.agreements.filter(w => w.kind === 'watch' && !w.follow && w.novelId === novelId)
     if (signal.reason === 'watched' && !interests.length) return null
     if (signal.reason === 'revision' && (savedAt <= (a.observationsAfter ?? 0) ||
-      !interests.length && !a.notes.some(n => n.scope.kind === 'work' && n.scope.novelId === novelId && n.updated < savedAt))) return null
+      !interests.length && (a.assistantMemoryDisabled || !a.notes.some(n => n.scope.kind === 'work' && n.scope.novelId === novelId && n.updated < savedAt)))) return null
     const plan = await studio.plan(owner)
     if (!plan || !dialogueCapacity(a.budget, plan, policy, now).free) return null
     const pool = allowance(a.platform.budget, plan, policy, now, true)
@@ -119,7 +110,9 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
     if (!chapter) return null
     const tariff = await model.current()
     if (!tariff) return null
-    const confirmed = await relevantNotes(studio, owner, a.notes, chapter.text, novelId, 5, true)
+    const started = performance.now()
+    const confirmed = a.assistantMemoryDisabled ? [] : await relevantNotes(studio, owner, a.notes, chapter.text, novelId, 5, true)
+    const readMs = Math.round(performance.now() - started)
     const facts = confirmed.map(n => [n.label, Array.from(n.value).slice(0, 150).join('')])
     const bounded = observationDraft(chapter.text, watchTopics(interests, chapter.text, savedAt), facts, tariff, pool.free)
     if (!bounded) return null
@@ -132,6 +125,8 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
     await tx.issue(id)
     const entry: RecordEntry = { turn: { id, at: new Date(now).toISOString(), reply: { text: '' } }, epoch, version: a.version,
       phase: 'pending', scope: novelId, hidden: true, observation: check, readTools: ['chapter_read'], fingerprint: hex }
+    entry.trace = startTrace('proactive', now)
+    if (!a.assistantMemoryDisabled) memoryRead(entry, readMs)
     includeNoteSources(entry, confirmed.slice(0, factCount))
     await tx.save(entry)
     a.observedAt = now

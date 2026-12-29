@@ -37,6 +37,7 @@ export const shortcuts = {
   '/admin/posts': '帖子与评论',
   '/admin/governance': '举报与申诉',
   '/admin/creation-records': '创作管理',
+  '/admin/ink-runs': '小墨运行管理',
   '/admin/models': '模型配置',
   '/admin/tokens': '用量与费用',
   '/admin/site-settings': '站点管理',

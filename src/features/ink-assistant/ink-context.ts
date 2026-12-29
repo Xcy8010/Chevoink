@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { InkInbox, InkView } from '../../../shared/contracts/ink-assistant'
+import type { InkInbox, InkSituation, InkView } from '../../../shared/contracts/ink-assistant'
 import type { InkIdentity, PetPreferences } from './ink-client'
 import type { PortraitScope } from './motion/portrait-journey'
 import type { DraftScope } from './thread/use-ink-draft'
@@ -23,7 +23,8 @@ export type InkSessionState = {
   refresh: (broadcast?: boolean) => void
   updated: (view: InkView) => void
   novelId?: string
-  binding: { current: { open: () => void; settings: () => void; sessionId?: string
+  situation?: () => InkSituation
+  binding: { current: { open: () => void; settings: () => void; sessionId?: string; chapter?: InkSituation['chapter']; setting?: string
     follow?: (path: string, sessionId?: string) => 'blocked' | 'selected' | undefined } | null }
 }
 export const InkContext = createContext<InkSessionState | null>(null)

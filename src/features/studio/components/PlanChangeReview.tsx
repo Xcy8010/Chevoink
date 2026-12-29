@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, X } from 'lucide-react'
 
@@ -261,7 +262,7 @@ export default function PlanChangeReview({
             className={cn('flex h-7 items-center gap-1 rounded-md px-2 transition-colors disabled:opacity-50', actionHover)}
           >
             拒绝
-            <span className={cn('hidden text-[10px]', inline ? 'text-[var(--text-tertiary)] xl:inline' : 'text-zinc-500 md:inline')}>Ctrl+Backspace</span>
+            {!isHandheldUI()&&<span className={cn('hidden text-[10px]', inline ? 'text-[var(--text-tertiary)] xl:inline' : 'text-zinc-500 md:inline')}>Ctrl+Backspace</span>}
           </button>
           <button
             type="button"
@@ -270,7 +271,7 @@ export default function PlanChangeReview({
             className={cn('flex h-7 items-center gap-1 rounded-md px-2 font-medium transition-colors disabled:opacity-50', inline ? 'bg-[var(--surface-contrast)] text-[var(--text-contrast)] hover:bg-[var(--surface-contrast-hover)]' : 'bg-zinc-100 text-zinc-900 hover:bg-white')}
           >
             采纳
-            <span className={cn('hidden text-[10px]', inline ? 'opacity-75 xl:inline' : 'text-zinc-500 md:inline')}>Ctrl+Enter</span>
+            {!isHandheldUI()&&<span className={cn('hidden text-[10px]', inline ? 'opacity-75 xl:inline' : 'text-zinc-500 md:inline')}>Ctrl+Enter</span>}
           </button>
         </div>
       </div>

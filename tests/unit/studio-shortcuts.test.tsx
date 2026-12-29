@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useDictationShortcut } from '../../src/features/studio/use-dictation-shortcut'
 import { sidebarGesture } from '../../src/features/studio/sidebar-gesture'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
@@ -8,6 +9,36 @@ import { commandIds, globalCommandIds, commands, shortcutChord, canDispatch, sho
 afterEach(()=>{ cleanup(); localStorage.clear() })
 const button=(name:string)=>screen.getByRole('button',{name})
 
+function Dictation({listen=false}:{listen?:boolean}) {
+  const props=useDictationShortcut(listen)
+  return <div className="composer"><textarea/><button {...props} onClick={e=>{e.currentTarget.textContent+='!' }}>听写</button></div>
+}
+
+it('limits the mobile editor to dictation, updates the focused surface and ignores IME and repeated events',()=>{
+  render(<><StudioShortcutSettings voiceOnly/><Dictation/><Dictation/></>)
+  expect(screen.queryByText('发送消息')).toBeNull()
+  const targets=screen.getAllByText('听写',{selector:'button'})
+  const area=screen.getAllByRole('textbox')[0]
+  const chord={key:'d',code:'KeyD',ctrlKey:true,shiftKey:true}
+  fireEvent.keyDown(window,chord)
+  fireEvent.keyDown(area,{...chord,repeat:true})
+  fireEvent.keyDown(area,{...chord,isComposing:true})
+  fireEvent.keyDown(area,{...chord,keyCode:229})
+  expect(targets[0].textContent).toBe('听写')
+  fireEvent.keyDown(area,chord)
+  expect(targets[0].textContent).toBe('听写!')
+  expect(targets[1].textContent).toBe('听写')
+  fireEvent.click(button('修改听写快捷键'))
+  const recorder=screen.getByLabelText('录入听写快捷键')
+  fireEvent.keyDown(recorder,{key:'k',ctrlKey:true})
+  expect(screen.getByRole('alert').textContent).toContain('搜索作品和任务')
+  fireEvent.keyDown(recorder,{key:'j',ctrlKey:true,shiftKey:true})
+  expect(targets[0].title).toBe('听写 Ctrl+Shift+J')
+  fireEvent.keyDown(area,chord)
+  expect(targets[0].textContent).toBe('听写!')
+  fireEvent.keyDown(area,{key:'j',ctrlKey:true,shiftKey:true})
+  expect(targets[0].textContent).toBe('听写!!')
+})
 it('only binds modified keys and ignores input composition, modal dialogs and repeats',()=>{
   const ctrl=new KeyboardEvent('keydown',{ctrlKey:true,key:'k'})
   expect(shortcutChord(ctrl)).toBe('Ctrl+K')

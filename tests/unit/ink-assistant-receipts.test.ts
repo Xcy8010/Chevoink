@@ -1,3 +1,5 @@
+import { memoryReview, eraseItem } from './ink-assistant-memory.fixture.js'
+import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { describe, expect, it } from 'vitest'
 import { command, fixture, receipt } from './ink-assistant.fixture.js'
 import { allowance } from '../../api/lib/ink-assistant/allowance.js'
@@ -92,17 +94,27 @@ describe('private assistant dispatch and recovery', () => {
     const f = fixture()
     await f.adopt()
     f.state.plan = 'free'
-    f.policy.trial = minimumChat
+    f.policy.trial = minimumChat - 1
+    await f.say('叫我阿夏')
+    expect(f.post).not.toHaveBeenCalled()
+    expect(f.store.read().account.notes).toHaveLength(0)
     const first = command({ kind: 'chat', text: '叫我阿夏' })
+    f.policy.trial = 5_000_000
+    f.identity({ user_address: '阿夏' })
+    queueTools(f, [[nativeCall('user_address_preference_update', { name: '阿夏' })]])
+    f.post.mockRejectedValueOnce(reject(403))
     const saved = await f.service.execute('a', first)
     expect(f.store.read().account.notes[0].value).toBe('阿夏')
-    expect(saved).toEqual({ text: '', reaction: '✅' })
+    expect(saved).toMatchObject({ delivery: 'not-sent', memoryChanged: true })
+    const id = f.store.read().account.notes[0].id
+    memoryReview(f, eraseItem('author_private', '称呼'))
+    queueTools(f, [[discover('assistant_memory_forget')], [nativeCall('assistant_memory_forget', { id })]])
     await f.say('忘掉我的称呼')
     expect(f.store.read().account.notes).toHaveLength(0)
     f.state.plan = 'plus'
     expect(await f.boot().execute('a', first)).toEqual(saved)
     expect(f.store.read().account.notes).toHaveLength(0)
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledTimes(5)
   })
   it.each([
     '记住：称呼：阿夏，不要发给模型', '以后回复简短，这句话不要发给模型', '这句话不要发给模型，灯塔下藏着红伞。', '下面这段只在本地保存：山雀。',

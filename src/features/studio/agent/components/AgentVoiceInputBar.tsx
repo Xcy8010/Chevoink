@@ -1,4 +1,6 @@
-import { Download, LoaderCircle, Mic, Square, Trash2, X } from 'lucide-react'
+import { VoiceWave } from './VoiceWave'
+import { useDictationShortcut } from '../../use-dictation-shortcut'
+import { ArrowUp, Download, LoaderCircle, Mic, Square, Trash2, X } from 'lucide-react'
 import type { useVoiceInput } from '../hooks/useVoiceInput'
 import { VOICE_MODEL_DOWNLOAD_BYTES } from '../voice/speech-engine'
 
@@ -6,12 +8,14 @@ export type AgentVoiceInputBarProps = {
   voice: ReturnType<typeof useVoiceInput>
   /** Pass the engine's formatted total download size; no model size is guessed here. */
   modelSizeLabel?: string
+  allowSend?: boolean
 }
 
 const roundButton = 'inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] disabled:cursor-not-allowed disabled:opacity-40'
 
-export function AgentVoiceInputBar({ voice, modelSizeLabel = `${Math.ceil(VOICE_MODEL_DOWNLOAD_BYTES / 1_000_000)} MB` }: AgentVoiceInputBarProps) {
+export function AgentVoiceInputBar({ voice, allowSend, modelSizeLabel = `${Math.ceil(VOICE_MODEL_DOWNLOAD_BYTES / 1_000_000)} MB` }: AgentVoiceInputBarProps) {
   const { state: status, disabled } = voice
+  const shortcut = useDictationShortcut(status === 'recording')
   const busy = ['checking', 'requesting-permission', 'transcribing', 'deleting'].includes(status)
   const unavailable = voice.packState === 'unavailable'
   const incomplete = voice.packState === 'incomplete'
@@ -29,18 +33,14 @@ export function AgentVoiceInputBar({ voice, modelSizeLabel = `${Math.ceil(VOICE_
       )}
       {voice.error && <p role="alert" className="mb-2 break-words px-1 text-xs leading-relaxed text-[var(--text-secondary)]">{voice.error}</p>}
       <div className="flex min-h-11 w-full min-w-0 items-center gap-2">
-        <button type="button" className={roundButton} aria-label="取消语音输入" title="取消语音输入" onClick={voice.cancel}>
+        <button type="button" className={roundButton} aria-label="取消语音输入" title="取消听写" onClick={voice.cancel}>
           <X size={20} aria-hidden="true" />
         </button>
         <div className="flex min-w-0 flex-1 items-center justify-center gap-3">
           {status === 'recording' || status === 'requesting-permission' ? (
             <>
-              <div className="flex h-8 min-w-0 flex-1 items-center justify-center gap-0.5 overflow-hidden" role="img" aria-label="实时麦克风音量">
-                {voice.levels.map((level, index) => (
-                  <span key={index} data-level={level} className="w-0.5 shrink-0 rounded-full bg-current opacity-70" style={{ height: `${2 + Math.min(1, Math.max(0, level)) * 28}px` }} />
-                ))}
-              </div>
-              <span className="shrink-0 text-sm tabular-nums" aria-label={status === 'requesting-permission' ? '麦克风准备中，尚未录音' : `录音时间 ${time}，最多一分钟`}>{time}</span>
+              {status === 'recording' && <VoiceWave levels={voice.levels}/>}
+              <span className={seconds<50 ? 'sr-only' : 'shrink-0 text-sm tabular-nums'} aria-label={status === 'requesting-permission' ? '麦克风准备中，尚未录音' : `录音时间 ${time}，最多一分钟`}>{time}</span>
             </>
           ) : status === 'downloading' ? (
             <div className="min-w-0 flex-1 px-1">
@@ -54,9 +54,12 @@ export function AgentVoiceInputBar({ voice, modelSizeLabel = `${Math.ceil(VOICE_
           )}
         </div>
         {status === 'recording' ? (
-          <button type="button" className={`${roundButton} bg-[var(--surface-muted)]`} aria-label="停止录音并转写" title="停止录音并转写（不会发送）" onClick={() => void voice.stop()}>
-            <Square size={16} fill="currentColor" aria-hidden="true" />
+          <><button type="button" className={roundButton} aria-label="停止录音并转写" {...shortcut} onClick={() => void voice.stop()}>
+            <span className="grid h-7 w-7 place-items-center rounded-full border border-current"><Square size={11} fill="currentColor" aria-hidden="true" /></span>
           </button>
+          {allowSend && <button type="button" className={roundButton} aria-label="发送听写消息" onClick={() => void voice.stop('send')}>
+            <span className="grid h-9 w-9 place-items-center rounded-full bg-[#00a2ef] text-white"><ArrowUp size={22}/></span>
+          </button>}</>
         ) : busy || status === 'downloading' ? (
           <div className="flex h-11 w-11 shrink-0 items-center justify-center" aria-hidden="true"><LoaderCircle size={20} className="animate-spin motion-reduce:animate-none" /></div>
         ) : unavailable ? (
@@ -64,7 +67,7 @@ export function AgentVoiceInputBar({ voice, modelSizeLabel = `${Math.ceil(VOICE_
         ) : showDownload ? (
           <button type="button" className={roundButton} disabled={disabled} aria-label={incomplete ? '修复设备端语音包' : '下载设备端语音包'} onClick={() => void voice.download()}><Download size={20} aria-hidden="true" /></button>
         ) : (
-          <button type="button" className={roundButton} disabled={disabled} aria-label="开始录音" onClick={() => void voice.start()}><Mic size={20} aria-hidden="true" /></button>
+          <button type="button" className={roundButton} disabled={disabled} aria-label="开始录音" {...shortcut} onClick={() => void voice.start()}><Mic size={20} aria-hidden="true" /></button>
         )}
         {voice.modelReady && (status === 'idle' || status === 'error') && (
           <button type="button" className={roundButton} disabled={disabled} aria-label="删除设备端语音包" title="删除设备端语音包" onClick={() => void voice.removeModel()}><Trash2 size={18} aria-hidden="true" /></button>

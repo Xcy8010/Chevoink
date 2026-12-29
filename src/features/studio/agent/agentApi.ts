@@ -374,6 +374,16 @@ export function mergeStoryBranchRequest(branchId: string): Promise<{ item: Story
   return requestData(`/api/agent/branches/${branchId}/merge`, { method: 'POST' })
 }
 
+export function fetchContextOptions(kind:string, novelId:string|undefined, q:string, page:number, signal:AbortSignal,assistant=false) {
+  if(q)return requestData<import('../../../../shared/contracts/context-refs').ContextRefPage>('/api/agent/context-refs/search',{
+    method:'POST',signal,body:JSON.stringify({kind:kind||undefined,novelId,q,page,assistant})
+  })
+  const params = new URLSearchParams({kind,page:String(page)})
+  if (novelId) params.set('novelId',novelId)
+  return requestData<{items:import('../../../../shared/contracts/context-refs').ContextRefOption[];hasMore:boolean}>(
+    '/api/agent/context-refs?'+params,{signal})
+}
+
 export function fetchAgentSubtasks(novelId: string): Promise<{ items: AgentSubtaskView[] }> {
   return requestData(`/api/agent/subtasks?novelId=${encodeURIComponent(novelId)}`)
 }

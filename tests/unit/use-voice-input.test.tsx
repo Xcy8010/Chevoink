@@ -230,6 +230,21 @@ describe('useVoiceInput local PCM lifecycle', () => {
     expect(worklets[0].port.close).toHaveBeenCalledOnce()
   })
 
+  it('forwards explicit send only on a successful non-empty transcription', async () => {
+    const first = await record()
+    await act(async () => first.result.current.stop('send'))
+    expect(first.onTranscript).toHaveBeenCalledExactlyOnceWith('你好 world', true)
+    first.unmount()
+  })
+
+  it('never forwards empty transcription even for explicit send', async () => {
+    const {result,onTranscript} = await record()
+    vi.mocked(engine.transcribeAudio).mockResolvedValueOnce('   ')
+    await act(async () => result.current.stop('send'))
+    expect(onTranscript).not.toHaveBeenCalled()
+    expect(result.current.state).toBe('error')
+  })
+
   it('silence produces zero waveform amplitude, not decorative animation', async () => {
     const { result } = await record()
     act(() => worklets[0].emit('pcm', new Float32Array(2048)))

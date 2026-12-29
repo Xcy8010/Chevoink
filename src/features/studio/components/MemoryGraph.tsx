@@ -1,3 +1,4 @@
+import { Relations } from '@/features/studio/Handheld'
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { LoaderCircle, Network, RefreshCw } from 'lucide-react'
@@ -112,6 +113,22 @@ export default function MemoryGraph({ novelId, active = false, className }: { no
     layoutsByGraph.set(query, layoutCache)
   }
 
+  if(typeof window!=='undefined'&&window.innerWidth<768)return <Relations graph={graph}>
+     <div className="ink-graph-content">
+    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3">
+      <Network className="h-4 w-4 text-[var(--text-secondary)]" />
+      <span className="text-xs font-medium text-[var(--text-primary)]">关系网</span>
+      <span className="truncate text-[10px] tabular-nums text-[var(--text-tertiary)]">{graph.nodes.length} 个实体 · {graph.edges.length} 条关系</span>
+      <button type="button" disabled={jobBusy} onClick={() => startMutation.mutate(true)} className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] disabled:opacity-45" aria-label="刷新关系网" title="用低推理 AI 刷新关系网（10 分钟内限一次）">{jobBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}</button>
+    </div>
+    {jobBusy ? <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-2 text-[10px] text-[var(--text-secondary)]"><LoaderCircle className="h-3 w-3 animate-spin" />AI 正在从正文刷新关系网{job && job.total > 0 ? `（${job.done}/${job.total}）` : ''}，请稍候…</div> : null}
+    {job?.status === 'failed' && job.error ? <p className="border-b border-[var(--border-subtle)] px-3 py-2 text-[10px] text-rose-500">{job.error}</p> : null}
+    <div className="min-h-0 flex-1">
+      <GraphCanvasBoundary key={novelId}><MemoryGraphCanvas graph={graph} layoutCache={layoutCache} /></GraphCanvasBoundary>
+    </div>
+
+     </div>
+  </Relations>
   return <section className={cn('relative flex h-full min-h-0 flex-col overflow-hidden bg-[var(--surface-default)]', className)} aria-label="小说关系网">
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3">
       <Network className="h-4 w-4 text-[var(--text-secondary)]" />

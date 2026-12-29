@@ -1,19 +1,29 @@
 import { maskAuthorQuotations } from '../../../shared/author-quotation.js'
-import { compactInkText as compact, containsCredential } from '../../../shared/ink-chat-privacy.js'
+import { compactInkText as compact, containsCredential as sharedCredential } from '../../../shared/ink-chat-privacy.js'
 
-export { containsCredential }
+// Check actual contact values before masking quotations or distinguishing
+// a tutorial from an account request. This boundary also covers attachments,
+// previous messages, memory and tool results before they reach the provider.
+export function containsCredential(raw: string) {
+  if (sharedCredential(raw)) return true
+  const text = compact(raw)
+  return /(?:^|[^\da-zA-Z])(?:\+?86[-.]?)?1[3-9]\d[-.]?\d{4}[-.]?\d{4}(?![\da-zA-Z])|(?:手机|电话|证件|身份证|银行卡)(?:号码?|的|尾号|后四位|是|为|[:=]){0,5}["'“「]?[\d.-]{4,}/iu.test(text) ||
+    text.includes('@') && /[\w.+-]{1,64}@[\w.-]{1,253}\.[a-z]{2,}/iu.test(text)
+}
 
 // Inputs are private to their purpose. Allow a verified *percentage* to
 // match a percentage only, not a time, a plan tier or an amount in credits.
 type Values = Record<string, unknown>
 const object = (value: unknown): Values => value && typeof value === 'object' && !Array.isArray(value) ? value as Values : {}
 const amount = /(?:[0-9]+(?:[.,][0-9]+)*|[零〇一二三四五六七八九十百千万亿两]+)(?:点[一二三四五六七八九零]+)?(?:万|亿|[kKmM])?/gu
-const privateField = /(?:手机号?|电话号|邮箱|实名|真实姓名|证件号|身份证|登录(?:地点|地|时间|记录|日志|历史|过的设备|IP)|IP地址|设备(?:ID|标识|指纹|号)|用户(?:ID|编号)|UID|(?:绑定|换绑)(?:详情|情况|账号|方式|信息|手机号?|邮箱|微信)|支付(?:方式|详情|流水|资料|记录|订单)|(?:交易|充值|消费|购买)(?:明细|流水|订单|记录)|银行卡|登录密码|验证码|密钥|API[-_]?key|后台配置|服务商路由|供应商路由)/iu
+const privateField = /(?:手机(?:的)?(?:号|尾号|后四位|开头|绑定|换绑|是多少|是什么号码)|电话号|邮箱|实名|真实姓名|证件号|身份证|登录(?:地点|地|时间|记录|日志|历史|过的设备|IP)|IP地址|设备(?:ID|标识|指纹|号)|用户(?:ID|编号)|UID|(?:绑定|换绑|绑定的|预留的?)(?:详情|情况|账号|方式|信息|手机号?|邮箱|微信)|支付(?:方式|详情|流水|资料|记录|订单)|(?:交易|充值|消费|购买)(?:明细|流水|订单|记录)|银行卡|登录密码|验证码|密钥|API[-_]?key|后台配置|服务商路由|供应商路由)/iu
 
 export function confidentialRequest(raw: string) {
-  const s = compact(maskAuthorQuotations(raw).masked)
-  if (!privateField.test(s) || /(?:写一|小说|角色|人物|台词|翻译|改写|故事|章节|我在写|教程|假设)/u.test(s)) return false
-  return /(?:查|读|看|我的|显示|列出|列一下|告诉|说说|获取|导出|复制|是多少|是什么|开头|尾号|有没有|多少|后四位|脱敏|绑定|修改|重置|更换|换绑|改密|改成|帮我|改一下)/u.test(s) || s.length < 16
+  if (containsCredential(raw)) return true
+  return compact(maskAuthorQuotations(raw).masked).split(/[。!?;,]/u).some(s => {
+    if (!privateField.test(s) || /(?:写一|小说|角色|人物|台词|翻译|改写|故事|章节|我在写|教程|假设)/u.test(s)) return false
+    return /(?:查|读|看|我的|显示|列出|列一下|告诉|说说|获取|导出|复制|是多少|是什么|开头|尾号|有没有|多少|后四位|脱敏|绑定|修改|重置|更换|换绑|改密|改成|帮我|改一下)/u.test(s) || s.length < 16
+  })
 }
 
 // For legacy transcripts and third-party task summaries where no original
@@ -45,7 +55,7 @@ export function protectedCopy(raw: string, verifiedReward = false) {
   return false
 }
 
-const financial = /(?:会员|额度|余额|余量|总量|用量|限额|credits?|tokens?|套餐|重置卡|奖励|剩余|还剩|消耗|已用|扣费|占比|还能聊|还能发|还可以发|可用次数|上限|还可以聊)/iu
+const financial = /(?:会员|额度|余额|余量|总量|用量|限额|credits?|tokens?|套餐|重置卡|奖励|剩余|还剩|消耗|已用|扣费|占比|还能聊|还能发|还可以发|可用次数|上限|还可以聊|重置时间|用卡门槛)/iu
 const digits = (s: string) => s.match(/\d+(?:\.\d+)?/gu) ?? []
 type Pool = 'personal' | 'studio' | 'history'
 function subjectAt(s: string, index: number): Pool | undefined {
@@ -68,8 +78,7 @@ function permitted(facts: Values) {
         for (const match of value.matchAll(/(\d+(?:\.\d+)?)%/gu)) percentages[pool].add(match[1])
       }
       if (/时间|日期|生效|到期|结束|开始|恢复方式|重置|时段|区间/u.test(key)) digits(value).forEach(n => times.add(n))
-      if (/套餐名称/u.test(key)) digits(value).forEach(n => counts.add(n))
-    } else if (typeof value === 'number' && /卡|张数|天数|页|数量/u.test(key)) counts.add(String(value))
+    } else if (typeof value === 'number' && /页|数量/u.test(key)) counts.add(String(value))
     else if (value && typeof value === 'object') Object.entries(value).forEach(([k, v]) => visit(v, k, pool))
   }
   // User-editable fields (including novel names, aliases and biographies)
@@ -83,10 +92,48 @@ function permitted(facts: Values) {
     counts, reward: object(facts.创作区额度).奖励额度Credits }
 }
 
+// Match calendar fields as a unit. Individual digits from another date,
+// a plan tier, page number or expiry group cannot establish a current fact.
+const calendar = /(?:(?:(\d{4})[-年/])?(\d{1,2})[-月/](\d{1,2})[日号]?T?)?(\d{1,2})[:时点](\d{2})分?|(?:(\d{4})[-年/])?(\d{1,2})[-月/](\d{1,2})[日号]?/gu
+function verifiedDates(text: string, facts: Values, groupCounts: Set<number>) {
+  const groups = object(facts.重置卡).本页
+  const expiring = Array.isArray(groups) ? groups.map(object) : []
+  const plan = object(facts.当前套餐)
+  const studio = object(facts.创作区额度)
+  let invalid = false
+  const copy = text.replace(calendar, (match, y, m, d, h, min, year, month, day, index: number) => {
+    const clause = text.slice(Math.max(0, index - 60), index).split(/[。;,!?]/u).at(-1) ?? ''
+    const next = text.slice(index + match.length, index + match.length + 40).split(/[。;,!?]/u)[0]
+    const label = [...clause.matchAll(/重置卡|用卡|会员|套餐|重置|恢复|聊天|小墨|创作区/gu)].at(-1)?.[0]
+    const group = (label === '重置卡' || label === '用卡') && /到期|过期/u.test(clause + next)
+    const count = /(\d+)张重置卡(?:在|于)?$/u.exec(clause)
+    const candidates = group ? expiring.filter(row => !count || row.张数 === Number(count[1])).map(row => row.到期时间)
+      : label === '重置' || /^(?:北京时间)?重置/u.test(next) ? [studio.额度重置时间]
+      : label === '恢复' || label === '小墨' || label === '聊天' ? [object(facts.小墨额度).下次恢复时间]
+      : /生效/u.test(clause + next) ? [object(plan.待生效套餐).生效时间]
+      : /到期/u.test(clause + next) ? [plan.会员到期时间]
+      : undefined
+    if (!candidates) return match
+    const verified = candidates.some(value => {
+      if (typeof value !== 'string') return false
+      const parts = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d) 北京时间$/u.exec(value)
+      return parts && [y ?? year, m ?? month, d ?? day, h, min].every((v, i) => v == null || Number(v) === Number(parts[i + 1]))
+    })
+    if (!verified) invalid = true
+    if (group && count) groupCounts.add(index - count[0].length)
+    return ' '.repeat(match.length)
+  })
+  return invalid ? undefined : copy
+}
+
 export function validAccountCopy(raw: string, facts?: Values) {
   const text = compact(raw)
   if (protectedCopy(text, !!facts?.创作区额度)) return false
-  if (!financial.test(text) && !/(?:小墨|创作区|私人助[手理]).{0,16}\d+(?:\.\d+)?%/u.test(text) || !/\d|[零一二三四五六七八九十百千万两]+(?:次|条|点|轮|万|个|元)/u.test(text)) return true
+  if (/(?:已(?:经)?(?:为你|帮你)?(?:重置了?(?:你的?)?(?:创作区)?额度|使用了?(?:一张)?重置卡)|额度已(?:经)?重置)/u.test(text)) return false
+  if (/重置卡/u.test(text) && /(?:[零一二三四五六七八九十百千万两]+|\d+)张/u.test(text) && !facts?.重置卡) return false
+  if (!facts && /(?:重置时间|用卡门槛).{0,16}\d/u.test(text)) return false
+  const inventory = facts?.重置卡 && /[\d零一二三四五六七八九十百千万两]张/u.test(text)
+  if (!inventory && !financial.test(text) && !/(?:小墨|创作区|私人助[手理]).{0,16}\d+(?:\.\d+)?%/u.test(text) || !/\d|[零一二三四五六七八九十百千万两]+(?:次|条|点|轮|万|个|元|张)/u.test(text)) return true
   if (!facts) return !/(?:小墨|创作区|私人助[手理]).{0,16}\d+(?:\.\d+)?%|(?:额度|余额|剩余用量|剩余次数|可用次数|用量还剩|你还(?:能|可以)(?:再)?(?:聊|发)|消耗|扣费|已用|占比).{0,22}(?:\d|[零一二三四五六七八九十百千万两]+(?:次|条|点|轮|万|元))|(?:还(?:能|剩)|剩余|剩下|余下|用掉|已使用|可用)[^。!?]{0,12}?\d+(?:credits?|tokens?|额度|次对话|条消息|轮对话|点数|%)/iu.test(text)
   const allowed = permitted(facts)
   const withoutReward = text.replace(rewardAmount,
@@ -94,17 +141,32 @@ export function validAccountCopy(raw: string, facts?: Values) {
       Number(n.replace(/,/gu, '')) === allowed.reward ? '奖励' : full)
   if (withoutReward.search(rewardAmount) >= 0) return false
   if (/\d+(?:credits?|tokens?|点|积分|额度)|(?:总量|总数|底数|已购|绝对|精确|反推|扣了|扣费|收费|单价|余量|换算|折合|折算).{0,12}\d/iu.test(withoutReward.replace(/\d+点(?:钟|半|\d+分)?/gu, ''))) return false
-  for (const hit of withoutReward.matchAll(amount)) {
+  if (/(?:门槛|低于|高于|小于|大于|阈值|已用|用掉|已消耗)[^。;,]{0,12}\d+(?:\.\d+)?%|\d+(?:\.\d+)?%(?:以下|以上|才可|是门槛)/u.test(withoutReward)) return false
+  if (/(?:重置|恢复|到期).{0,32}(?:美东|纽约|伦敦|UTC(?!\+0?8)|GMT(?!\+0?8))/iu.test(withoutReward)) return false
+  const cards = object(facts.重置卡)
+  const plan = object(facts.当前套餐)
+  const tier = plan.套餐名称 ?? object(facts.创作区额度).套餐名称
+  const normalized = withoutReward.replace(/[零一二三四五六七八九两](?=张)/gu, s => String('零一二三四五六七八九'.indexOf(s === '两' ? '二' : s)))
+  const groupCounts = new Set<number>()
+  const copy = verifiedDates(normalized, facts, groupCounts)
+  if (copy === undefined || /[零一二三四五六七八九十百千万两]\d*张/u.test(copy)) return false
+  for (const hit of copy.matchAll(amount)) {
     const n = hit[0]
     if (!/^\d/u.test(n)) continue
-    const right = withoutReward.slice(hit.index + n.length)
-    const left = withoutReward.slice(Math.max(0, hit.index - 12), hit.index)
+    const right = copy.slice(hit.index + n.length)
+    const left = copy.slice(Math.max(0, hit.index - 12), hit.index)
     if (right.startsWith('%')) {
-      const pool = subjectAt(withoutReward, hit.index) ?? allowed.fallback
+      const pool = subjectAt(copy, hit.index) ?? allowed.fallback
       if (!pool || !allowed.percentages[pool].has(n)) return false
+    } else if (right.startsWith('张')) {
+      if (!groupCounts.has(hit.index) && (String(cards.可用张数) !== n || typeof cards.可用张数 !== 'number')) return false
+    } else if (right.startsWith('天')) {
+      if (String(plan.会员剩余天数) !== n) return false
+    } else if (/pro$/iu.test(left)) {
+      if (typeof tier !== 'string' || compact(tier).toLowerCase() !== 'pro' + n) return false
     } else if (/^[年月日号时分秒点:]/u.test(right) || left.endsWith(':') || left.endsWith('T') || /^\d{4}-/u.test(n + right) || /[-/]\d{0,2}$/u.test(left) || right.startsWith('小时')) {
       if (!allowed.times.has(n) && !allowed.times.has(n.padStart(2, '0'))) return false
-    } else if (/^(?:张|天|个?月|页|条记录|个作品)/u.test(right) || /pro$/iu.test(left)) {
+    } else if (/^(?:个?月|页|条记录|个作品)/u.test(right)) {
       if (!allowed.counts.has(n)) return false
     } else if (!/^(?:[、.)]|款|步)/u.test(right)) return false
   }

@@ -1,3 +1,4 @@
+import { contextRefQuery, contextRefSearch } from '../../shared/contracts/context-refs.js'
 import { writingDraft } from '../../shared/writing-skill.js'
 import agentDeviceRunsRouter from './agent-device-runs.js'
 import { observeRunNextPrompt, supplementRunNextPrompt } from '../lib/agent/next-prompt-supplement.js'
@@ -103,6 +104,26 @@ router.use(styleLearningRouter)
 router.use(agentGoalsRouter)
 router.use(agentPersonalizationRouter)
 router.use(agentDeviceRunsRouter)
+router.post('/context-refs/search', async (req, res) => {
+  const requestId = createRequestId()
+  try {
+    const owner = requireSessionUserId(req)
+    const query = contextRefSearch.parse(req.body)
+    const { searchContextRefs } = await import('../lib/agent/context-refs.js')
+    res.set('Cache-Control', 'private, no-store')
+    res.json(buildSuccess(requestId, await searchContextRefs(owner, query)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
+router.get('/context-refs', async (req, res) => {
+  const requestId = createRequestId()
+  try {
+    const owner = requireSessionUserId(req)
+    const query = contextRefQuery.extend({ q: z.literal('').default('') }).parse(req.query)
+    const { listContextRefs } = await import('../lib/agent/context-refs.js')
+    res.set('Cache-Control', 'private, no-store')
+    res.json(buildSuccess(requestId, await listContextRefs(owner, query)))
+  } catch (error) { sendRouteError(res, requestId, error) }
+})
 router.get('/model-assignments', async (req, res) => {
   const requestId = createRequestId()
   try {
@@ -990,6 +1011,7 @@ router.post('/runs', async (req: Request, res: Response): Promise<void> => {
       // 全权限产品决策：模式选择 UI 已下线，后端恒 build 兜底（mode 管道保留，回退只需还原 UI）
       mode: 'build',
       prompt: body.prompt.trim(),
+      ...(body.contextRefs && { contextRefs: body.contextRefs }),
       ...(body.taskApprovalTools?.length ? { taskApprovalTools: body.taskApprovalTools } : {}),
       ...(body.publicWebQuestion ? { publicWebQuestion: body.publicWebQuestion } : {}),
       ...(body.predictNextPrompt ? { predictNextPrompt: true } : {}),

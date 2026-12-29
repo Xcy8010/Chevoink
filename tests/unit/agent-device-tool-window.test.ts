@@ -221,7 +221,7 @@ it.each(['帮我学习附件的文风。', '帮我学习附件的文风，可以
   'keeps discovery and ordinary tools available for %s', prompt => {
     const task = buildTaskSpec({ runId: 'r', novelId: 'n', prompt })
     task.scope.cloudToolWindowProtocol = 1
-    const tools = toOpenAITools([deviceExecutionContextReadTool, ...['style_learn', 'skill_install_writing', 'chapter_read',
+    const tools = toOpenAITools([deviceExecutionContextReadTool, ...['style_learn', 'style_create', 'style_apply', 'skill_install_writing', 'chapter_read',
       'memory_save', 'chapter_write', 'novel_update_meta'].map(name => getToolByName(name)!)], task.scope)
     const grants = tools.map(({ function: { name } }) => ({ name, permission: 'allow', alwaysConfirm: false }))
     const work = deviceToolWork(tools, grants, task, { current: [], recent: [] }, 16000)
@@ -229,7 +229,7 @@ it.each(['帮我学习附件的文风。', '帮我学习附件的文风，可以
     const visible = view.tools.map(t => t.function.name)
     expect(visible).toContain('execution_context_read')
     expect(visible).toContain('chapter_read')
-    for (const name of ['style_learn', 'skill_install_writing', 'novel_update_meta']) {
+    for (const name of ['style_learn', 'style_create', 'style_apply', 'skill_install_writing', 'novel_update_meta']) {
       if (!visible.includes(name)) expect(view.note).toContain(name)
     }
     expect(view.note).toContain('toolNames')

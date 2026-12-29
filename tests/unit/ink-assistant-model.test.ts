@@ -1,3 +1,5 @@
+import { command, fixture, receipt } from './ink-assistant.fixture.js'
+import { discover, nativeCall } from './ink-assistant-native.fixture.js'
 import { Response } from 'undici'
 import { describe, expect, it, vi } from 'vitest'
 import { managedInkModel, ProviderRefusal } from '../../api/lib/ink-assistant/model.js'
@@ -78,4 +80,54 @@ describe('managed assistant gateway correlation', () => {
     expect(link).toHaveBeenCalledExactlyOnceWith(id)
     expect(request).toHaveBeenCalledOnce()
   })
+})
+
+it.each(['original', 'late', 'legacy'])('keeps protected writing instructions out of actual request bodies through quote and retry (%s)', async mode => {
+  const late = mode !== 'original'
+  const f = fixture()
+  await f.adopt()
+  const secret = 'fixture-private-writing-instructions'
+  f.studio.account.mockResolvedValueOnce({ facts: { 创作区个性化: { 回答偏好: secret } }, readTools: ['account_preferences_get'] })
+  f.post.mockResolvedValueOnce({ ...receipt(''), calls: [discover('writing_preferences_get')] })
+    .mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('writing_preferences_get')] })
+    .mockImplementationOnce(async () => {
+      if (late) await f.say('顺便说一声你好')
+      return receipt('请查看回执。')
+    })
+  const input = command({ kind: 'chat', text: '查询个性化设置' })
+  expect((await f.service.execute('a', input)).text).toContain(secret)
+  const row = (await f.view()).turns.at(-1)!
+  expect(row.reply.text).toContain(secret)
+  if (late) expect(row.resultOf).toBe(input.id)
+  if (mode === 'legacy') await f.store.locked('a', async tx => {
+    const old = (await tx.entry(row.id))!
+    delete old.privateReceipt
+    expect(old.tools).toBeUndefined()
+    await tx.save(old)
+  })
+  const target = { turnId: row.id, side: 'ink' as const }
+  const reaction = { target, epoch: 0, revision: 0, emoji: '👎' }
+  const review = await f.service.react('a', reaction)
+  const before = f.model.prepare.mock.calls.length
+  await f.service.reviewReaction('a', { ...reaction, revision: 1 })
+  expect(f.model.prepare.mock.calls).toHaveLength(before)
+  const quote = command({ kind: 'chat', text: '这条是什么意思？', replyTo: target })
+  f.post.mockRejectedValueOnce(new ProviderRefusal(403))
+  await f.service.execute('a', quote)
+  await f.boot().retry('a', { epoch: 0, request: quote.id, attempt: quote.id })
+  expect(f.model.prepare.mock.calls).toHaveLength(before + 2)
+  await f.say('之后再聊天')
+  const db = { aiModelConfig: { findFirst: async () => ({
+    modelName: tariff.model, baseUrl: 'https://yunshu.chevolink.com/v1', apiKeyCiphertext: 'fixture', provider: 'fixture',
+  }) } }
+  request.mockReset().mockRejectedValue(new Error('isolated'))
+  for (const [draft] of f.model.prepare.mock.calls) {
+    const send = await managedInkModel(db as never).prepare({ ...draft, tariff })
+    await expect(send!()).rejects.toThrow('isolated')
+  }
+  expect(request).toHaveBeenCalledTimes(before + 3)
+  const bodies = request.mock.calls.map(args => JSON.stringify(args[2]))
+  expect(bodies.filter(body => body.includes('这条是什么意思'))).toHaveLength(2)
+  expect(bodies.join('')).not.toContain(secret)
+  expect(review).not.toHaveProperty('review')
 })

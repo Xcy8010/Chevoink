@@ -1,6 +1,7 @@
+import { inquiry } from './ink-assistant-personal.fixture.js'
 import type { Prisma } from '@prisma/client'
 import { expect, it, vi } from 'vitest'
-import { accountInquiry, insightFilter, readAccountInsights, type InsightFilter } from '../../api/lib/ink-assistant/account-insights.js'
+import { readAccountInsights, type InsightFilter } from '../../api/lib/ink-assistant/account-insights.js'
 
 const owner = 'owner'
 const now = Date.parse('2026-12-27T16:05:00Z')
@@ -17,11 +18,12 @@ it.each([
   ['每个月的创作区用量趋势', ['month'], undefined],
   ['我上个月和本月按任务统计用量，小墨今天用了多少？', ['task'], ['上月', '本月']],
   ['看看我上周哪本书消耗最多', ['book'], ['上周']],
-])('requests only explicit Studio usage dimensions for %s', (question, usageBy, usageRanges) => {
-  const sections = accountInquiry(question)
+])('requests only explicit Studio usage dimensions for %s', async (question, usageBy, usageRanges) => {
+  const result = await inquiry(question, ['usage'], { usageBy, usageRanges })
+  const { sections } = result
   expect(sections).toEqual(['usage'])
-  expect(insightFilter(question, sections).usageBy).toEqual(usageBy)
-  expect(insightFilter(question, sections).usageRanges).toEqual(usageRanges)
+  expect(result.usageBy).toEqual(usageBy)
+  expect(result.usageRanges).toEqual(usageRanges)
 })
 
 it('keeps member timing and reward separate from pack balances and pending terms', async () => {
@@ -64,8 +66,8 @@ it('keeps redemption channels and owner-bound cycle percentages without keys or 
     { 状态: '已使用', 使用渠道: '智能助手', 重置前周期剩余: '4%', 新周期初始剩余: '100%' }, { 使用渠道: '无渠道记录' },
   ] })
   expect(JSON.stringify(facts)).not.toMatch(/private|old|new|150000|144000|8900/)
-  expect(accountInquiry('是否允许Agent使用重置卡')).toEqual(['cards'])
-  expect(accountInquiry('重置卡的使用渠道和日期')).toEqual(['resets'])
+  expect((await inquiry('是否允许Agent使用重置卡', ['cards'])).sections).toEqual(['cards'])
+  expect((await inquiry('重置卡的使用渠道和日期', ['resets'])).sections).toEqual(['resets'])
 })
 
 it('limits relative rankings to active owner titles, rejects invalid dimensions, and avoids reporting exact subtotals', async () => {

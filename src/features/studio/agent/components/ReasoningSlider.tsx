@@ -6,7 +6,7 @@ import { growSpring, positionSpring, shrinkSpring, useSliderSpring } from './rea
 import './reasoning-slider.css'
 
 const labels: Record<ModelReasoningEffort, string> = { none: '关闭', minimal: '最少', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' }
-const thumbInset = 13
+const pocketSpring={stiffness:735,damping:45,restDelta:.0004,restSpeed:.004}
 const positionBounds = [0, 1] as const
 const motionPreference = '(prefers-reduced-motion: reduce)'
 function reducedMotionSnapshot() {
@@ -19,10 +19,11 @@ function subscribeMotionPreference(listener: () => void) {
 }
 
 /** Shared interaction and effects. Touch changes only the hit area and scroll gesture. */
-export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onChange, touch = false }: {
+export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onChange, onPreview, touch = false }: {
   efforts: ModelReasoningEffort[]; value: ModelReasoningEffort; modelLabel: string
-  defaultValue?: ModelReasoningEffort; touch?: boolean; onChange: (value: ModelReasoningEffort) => void
+  onPreview?: (v:ModelReasoningEffort)=>void; defaultValue?: ModelReasoningEffort; touch?: boolean; onChange: (value: ModelReasoningEffort) => void
 }) {
+  const thumbInset = onPreview ? 27 : 13
   const index = Math.max(0, efforts.indexOf(value))
   const last = Math.max(0, efforts.length - 1)
   const position = last ? index / last : 0.5
@@ -35,6 +36,7 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
   const visiblePosition = dragPosition ?? position
   const visibleIndex = Math.round(visiblePosition * last)
   const visibleValue = efforts[visibleIndex] ?? value
+  useEffect(()=>{onPreview?.(visibleValue)},[visibleValue,onPreview])
   const isMaximum = last > 0 && visibleIndex === last
   const [retainingMaximum, setRetainingMaximum] = useState(isMaximum)
   const seenLowerEffort = useRef(!isMaximum)
@@ -48,14 +50,14 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
     return () => window.clearTimeout(timer)
   }, [isMaximum, reducedMotion])
   const expandThumb = last > 0 && (thumbHovered || dragPosition !== null) && !reducedMotion
-  useSliderSpring(trackRef, '--reasoning-position', visiblePosition, positionSpring, reducedMotion || Boolean(drag.current?.onThumb), positionBounds)
+  useSliderSpring(trackRef, '--reasoning-position', visiblePosition, onPreview?pocketSpring:positionSpring, reducedMotion || Boolean(drag.current?.onThumb), positionBounds)
   useSliderSpring(trackRef, '--reasoning-thumb-scale', expandThumb ? 32 / 28 : 1, expandThumb ? growSpring : shrinkSpring, reducedMotion)
 
   function positionAt(event: PointerEvent<HTMLInputElement>) {
     const active = drag.current
     if (!active || active.id !== event.pointerId) return null
     const next = Math.max(0, Math.min(1, (event.clientX - active.start - active.offset) / active.length))
-    return active.onThumb ? next : Math.round(next * last) / last
+    return active.onThumb || onPreview ? next : Math.round(next * last) / last
   }
 
   function startDrag(event: PointerEvent<HTMLInputElement>) {
@@ -68,7 +70,7 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
     const thumb = thumbRef.current?.getBoundingClientRect()
     const offset = thumb ? event.clientX - (thumb.left + thumb.width / 2) : 0
     const onThumb = Boolean(thumb && Math.abs(offset) <= thumb.width / 2 + 3)
-    drag.current = { id: event.pointerId, start, length, offset: onThumb ? offset : 0, onThumb }
+    drag.current = { id: event.pointerId, start, length, offset: onThumb ? offset : 0, onThumb:onThumb||Boolean(onPreview) }
     event.preventDefault()
     node.focus({ preventScroll: true })
     node.setPointerCapture(event.pointerId)
@@ -106,7 +108,7 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
       <span className="reasoning-thumb" ref={thumbRef} aria-hidden="true">
         {isMaximum && seenLowerEffort.current && !reducedMotion ? <ReasoningMaxBurst /> : null}
       </span>
-      <input type="range" min={0} max={last} step={1} value={index} disabled={last === 0} aria-label="调整当前模型推理强度" aria-valuetext={`${labels[value]} · ${modelLabel}`}
+      <input type="range" min={0} max={last} step={1} value={index} disabled={last === 0} aria-label="调整当前模型推理强度" aria-valuetext={`${labels[visibleValue]} · ${modelLabel}`}
         onChange={event => { if (!drag.current) onChange(efforts[Number(event.target.value)] ?? value) }}
         onPointerDown={startDrag}
         onPointerMove={event => {

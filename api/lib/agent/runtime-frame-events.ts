@@ -1,3 +1,4 @@
+import { localStyleSelection, styleFollowup } from './style-selection.js'
 import { coverSelectionTurn } from './runtime-cover-contract.js'
 import { rejectedMemorySection } from './memory-retry-target.js'
 import { z } from 'zod'
@@ -193,8 +194,10 @@ export async function projectExecutionFrame(tx: RuntimeTx, source: AgentExecutio
         const answeredBatch = hasAnsweredQuestionBatch(args, parsedResult.data.toolResult.display)
         const title = z.object({ title: z.string().trim().min(1) }).safeParse(args)
         const blocked = terminal?.localCompletion?.kind === 'novel_setup_blocked'
+        const prior = previous.state.messages.at(-1)
         const selection = operation.action === 'cover_generate'
-          ? coverSelectionTurn(operation.id, operation.inputSnapshot, receipt.result, appended.toolCallId) : undefined
+          ? coverSelectionTurn(operation.id, operation.inputSnapshot, receipt.result, appended.toolCallId)
+          : styleFollowup(operation.action, operation.id, receipt.result, localStyleSelection(prior))
         let validTerminal = Boolean(selection && terminal && runtimeJson(terminal).hash === runtimeJson(selection).hash)
         if (terminal?.localCompletion?.operationId === operation.id && !terminal.toolCalls?.length) {
           if (blocked) {

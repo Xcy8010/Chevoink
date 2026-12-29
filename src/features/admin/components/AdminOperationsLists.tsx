@@ -1,3 +1,5 @@
+import { readAdminView, useAdminReadRetry } from '../admin-read'
+import { useAdminSession } from '../admin-shared'
 import { AdminMultiFilter } from './AdminMultiFilter'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -126,7 +128,13 @@ export function AdminLocalHealth() { return <OperationGroups kind="health"/> }
 
 function CallRecords({source}:{source:Source}) {
   const filter = useOperationsPage('calls',source)
-  const query = useQuery({ queryKey: ['admin','operations','calls',filter.query.toString()], queryFn: () => requestJson<AdminOperationCallsPayload>(`/api/admin/operations/calls?${filter.query}`), enabled: !filter.invalidWindow })
+  const { admin } = useAdminSession()
+  const retry = useAdminReadRetry()
+  const query = useQuery({
+    queryKey: ['admin', 'operations', 'calls', filter.query.toString(), admin?.id],
+    queryFn: ctx => readAdminView(ctx, signal => requestJson<AdminOperationCallsPayload>(`/api/admin/operations/calls?${filter.query}`, { signal })),
+    enabled: Boolean(admin?.id) && !filter.invalidWindow, retry,
+  })
   const data = query.data
   return <section>{filter.invalidWindow ? <p role="alert">请成对填写有效的起止日期。</p> : <AdminCard>{data ? <SourceContext data={data} /> : null}<AdminPanelState state={query.isPending ? 'loading' : query.isError ? 'error' : !data?.items.length ? 'empty' : 'ready'}><ul className="divide-y divide-[var(--border-default)]">{data?.items.map(item => <li key={item.id} className="min-w-0 py-4"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-all font-semibold">{item.model ?? item.action ?? '实际模型未记录'}</h3><p className="mt-1 text-sm text-[var(--text-secondary)]">{item.provider ?? '供应商未记录'} · {time(item.createdAt)}</p></div><StatusPill tone={item.outcome === 'failure' ? 'danger' : 'neutral'}>{OUTCOME_LABELS[item.outcome]}</StatusPill></div>
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -137,13 +145,25 @@ function CallRecords({source}:{source:Source}) {
 }
 export function AdminRunRecords() {
   const filter = useOperationsPage('runs')
-  const query = useQuery({ queryKey: ['admin','operations','runs',filter.query.toString()], queryFn: () => requestJson<AdminOperationRunsPayload>(`/api/admin/operations/runs?${filter.query}`), enabled: !filter.invalidWindow })
+  const { admin } = useAdminSession()
+  const retry = useAdminReadRetry()
+  const query = useQuery({
+    queryKey: ['admin', 'operations', 'runs', filter.query.toString(), admin?.id],
+    queryFn: ctx => readAdminView(ctx, signal => requestJson<AdminOperationRunsPayload>(`/api/admin/operations/runs?${filter.query}`, { signal })),
+    enabled: Boolean(admin?.id) && !filter.invalidWindow, retry,
+  })
   const data = query.data
   return <section aria-label="任务执行记录"><OperationsFilters kind="runs" />{filter.invalidWindow ? <p role="alert">请成对填写有效的起止日期。</p> : <AdminCard>{data ? <SourceContext data={data} /> : null}<AdminPanelState state={query.isPending ? 'loading' : query.isError ? 'error' : !data?.items.length ? 'empty' : 'ready'}><ul className="divide-y divide-[var(--border-default)]">{data?.items.map(item => <li key={item.id} className="min-w-0 py-4"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-words font-semibold">{item.session.title}</h3><p className="mt-1 text-sm text-[var(--text-secondary)]">{item.user.nickname} · {time(item.createdAt)}</p></div><StatusPill tone={item.status === 'failed' ? 'danger' : 'neutral'}>{RUN_LABELS[item.status] ?? item.status}</StatusPill></div><p className="mt-3 text-sm">执行档位 {item.modelTier} · 动作 {item.action} · 自定义配置 {item.customModelId ?? '无'}</p><p className="mt-2 break-all text-sm text-[var(--text-secondary)]">Run {item.id} · 任务根 {item.taskId ?? '未记录'}</p><details className="mt-2"><summary className="min-h-11 cursor-pointer py-3 text-sm">执行时间与详情入口</summary><p className="text-sm">开始 {item.startedAt ? time(item.startedAt) : '未开始'} · 结束 {item.finishedAt ? time(item.finishedAt) : '未结束'}</p><Link className="mt-2 inline-flex min-h-11 items-center text-sm underline" to={`/admin/users/${encodeURIComponent(item.user.id)}/creation-records`}>主动查看此作者的创作记录</Link></details></li>)}</ul></AdminPanelState>{data ? <AdminPager pagination={data.pagination} page={filter.page} pageSize={filter.pageSize} onPageChange={filter.setPage} onPageSizeChange={filter.setPageSize} /> : null}</AdminCard>}</section>
 }
 function LocalHealth({source}:{source:Source}) {
   const filter = useOperationsPage('health',source)
-  const query = useQuery({ queryKey: ['admin','operations','health',filter.query.toString()], queryFn: () => requestJson<AdminOperationsHealthPayload>(`/api/admin/operations/health?${filter.query}`), enabled: !filter.invalidWindow })
+  const { admin } = useAdminSession()
+  const retry = useAdminReadRetry()
+  const query = useQuery({
+    queryKey: ['admin', 'operations', 'health', filter.query.toString(), admin?.id],
+    queryFn: ctx => readAdminView(ctx, signal => requestJson<AdminOperationsHealthPayload>(`/api/admin/operations/health?${filter.query}`, { signal })),
+    enabled: Boolean(admin?.id) && !filter.invalidWindow, retry,
+  })
   const data = query.data
   return <section>{filter.invalidWindow ? <p role="alert">请成对填写有效的起止日期。</p> : <AdminCard><AdminPanelState state={query.isPending ? 'loading' : query.isError ? 'error' : 'ready'}>{data ? <><SourceContext data={data} /><h3 className="font-semibold">{data.observation === 'no_samples' ? '该范围无样本' : data.observation === 'attention' ? '范围内有已记录失败' : data.observation === 'observed' ? '已有执行结果样本' : '能力结果覆盖不足'}</h3><p className="mt-2 text-sm text-[var(--text-secondary)]">本地记录观测不等于实时连接健康或全云枢健康；未采集的流量不在分母内。</p><div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-3">{([['total','样本总数'],['success','已知成功'],['failure','已知失败'],['pending','进行中 / 待返回'],['cancelled','已取消'],['unknown','未知能力结果']] as const).map(([key,label]) => <div key={key} className="border-b border-[var(--border-default)] py-3"><p className="text-sm text-[var(--text-secondary)]">{label}</p><p className="mt-1 text-xl font-semibold">{data.counts[key]}</p></div>)}</div><p className="mt-4 text-sm">最近样本：{data.lastSampleAt ? time(data.lastSampleAt) : '无样本'}</p><p className="mt-2 text-sm text-[var(--text-secondary)]">首字响应、P50/P95 与输出速度：未采集可靠样本，不以均值或总耗时替代。</p></> : null}</AdminPanelState></AdminCard>}</section>
 }

@@ -8,8 +8,9 @@ import { chatFlow } from './chat-flow.js'
 import { messageActions } from './chat-actions.js'
 import { photoViewer } from './photo-viewer.js'
 import { rail } from './rail.js'
+import { mountActivity, type Conversation } from './activity-conversation'
 import { transcript } from './transcript'
-import { prepareArrival } from './message-motion'
+import { outgoingMotion, prepareArrival } from './message-motion'
 import { historyRetention } from './use-ink-history'
 import type { DraftScope } from './use-ink-draft'
 
@@ -76,17 +77,19 @@ type Surface = {
   open(value: boolean): void
   target(): InkSource | undefined
   render(): void
+  escapeOverlay(): boolean
   escape(): boolean
-  latest(): void
+  latest(force?: boolean): void
   jump(id: string, side?: InkSource['side']): void
 }
 export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: boolean,
-  toggleDrawer: (open: boolean) => void, editImage: (text: string, file: File, reference?: File) => string | undefined) {
+  toggleDrawer: (open: boolean) => void, editImage: (text: string, file: File, reference?: File) => string | undefined,
+  activityId?: string, activity?: Conversation) {
   const ink = useInk()!
   const navigate = useNavigate()
   const client = useQueryClient()
-  const current = useRef({ ink, thread, blocked, drawer, toggleDrawer, navigate, editImage })
-  current.current = { ink, thread, blocked, drawer, toggleDrawer, navigate, editImage }
+  const current = useRef({ ink, thread, blocked, drawer, toggleDrawer, navigate, editImage, activityId, activity })
+  current.current = { ink, thread, blocked, drawer, toggleDrawer, navigate, editImage, activityId, activity }
   const sheetRef = useRef<HTMLElement>(null)
   const surface = useRef<Surface | null>(null)
   const { owner, full, draft } = ink
@@ -98,7 +101,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     const log = main.querySelector<HTMLElement>('.history')!
     const input = main.querySelector('textarea')!
     const flow = chatFlow({ sheet, log, paper, onLatest: check })
-    const reduced = () => matchMedia('(prefers-reduced-motion:reduce)').matches
+    const reduced = () => document.documentElement.dataset.studioReducedMotion === 'true' || matchMedia('(prefers-reduced-motion:reduce)').matches
     const position = placement(sheet, owner, full)
     let opened = current.current.drawer
     const panel = rail(sheet, side, log, { ...position, open: () => opened, reduced })
@@ -112,10 +115,13 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     }
     function open(on: boolean) {
       if (on === opened) return
+      const root = sheet.getRootNode()
+      const restore = !on && side.contains(root instanceof ShadowRoot ? root.activeElement : document.activeElement)
       panel.animate(on, () => {
         opened = on
         layout()
         current.current.toggleDrawer(on)
+        if (restore) sheet.querySelector<HTMLButtonElement>('#inspector')?.focus({ preventScroll: true })
       })
       void Promise.allSettled(side.getAnimations?.().map(a => a.finished) ?? []).then(() => {
         if (!signal.aborted) check()
@@ -124,6 +130,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     layout()
     let checkFrame = 0
     let shown = false
+    let previewImages: HTMLImageElement[] | undefined
     let viewer: (() => void) | undefined
     const covers = new MutationObserver(check)
     const inView = new Set<HTMLElement>()
@@ -140,7 +147,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
       checkFrame = requestAnimationFrame(() => {
         const { thread, ink, blocked } = current.current
         covers.disconnect()
-        const visible = log.inert ? actions.focusedMessages() : undefined
+        const visible = log.inert && !focused ? actions.focusedMessages() : undefined
         const ids = visible ? Array.from(visible, key => key.split(':')[0]) : []
         const target = actions.replyTarget()
         if (target) ids.push(target.turnId)
@@ -148,7 +155,12 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
           if (node.dataset.turn) ids.push(node.dataset.turn)
           if (node.dataset.topic) ids.push(node.dataset.topic.split(':')[0])
         }
+        // A selected older activity may be far outside the visible chat.
+        // Reuse the history scanner's revocation checks without marking it read.
+        if (opened && current.current.activityId) ids.push(current.current.activityId)
+        if (opened && current.current.activity) for (const row of current.current.activity.turns) ids.push(row.id)
         thread.watchHistory(ids)
+        if (focused) return
         const displayed = thread.displayed
         if (!shown || !displayed || displayed.received <= displayed.seen || blocked || viewer ||
           (opened && overlay()) || moving() || !document.hasFocus() ||
@@ -166,7 +178,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         if (!visible) return
         let through = displayed.seen
         for (const item of thread.view?.unread ?? []) {
-          if (item.sequence !== through + 1 || !visible.has(item.key)) break
+          if (item.sequence > displayed.received || item.sequence !== through + 1 || !visible.has(item.key)) break
           through = item.sequence
         }
         if (through > displayed.seen) ink.viewed({ ...displayed, received: through })
@@ -174,9 +186,12 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     }
     function photo(img: HTMLImageElement, button: HTMLElement) {
       if (viewer || !img.complete || !img.naturalWidth) return
+      const source = img.closest('.event-paper')
+      const images = Array.from((source ?? paper).querySelectorAll<HTMLImageElement>('.picture img'))
+      previewImages = source ? images : undefined
       viewer = photoViewer({
-        sheet, selected: img, trigger: button, images: Array.from(paper.querySelectorAll<HTMLImageElement>('.picture img')),
-        onClose() { viewer = undefined; check() },
+        sheet, selected: img, trigger: button, images,
+        onClose() { viewer = undefined; previewImages = undefined; check() },
         onSend: ({ text, file, reference }) => current.current.editImage(text, file, reference),
       })
     }
@@ -185,7 +200,13 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
       name: () => current.current.ink.identity?.profile?.name || '小墨',
       onReaction: (target, emoji) => void current.current.thread.react(target, emoji),
     })
-    const list = transcript(paper, actions, {
+    let focused: ReturnType<typeof mountActivity> | undefined
+    const events: Parameters<typeof transcript>[2] = {
+      preview(id) {
+        const slot = draft?.outbox.read().slots.get(id)
+        const action = (slot?.sending ?? slot?.retry)?.command.action
+        return action?.kind === 'chat' ? action.image?.data : undefined
+      },
       watch(node) {
         bubbles.observe(node)
         return () => { bubbles.unobserve(node); inView.delete(node) }
@@ -215,7 +236,8 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         if (handled !== 'selected') current.current.navigate(path)
       },
       photo,
-    })
+    }
+    const list = transcript(paper, actions, events)
     const visibility = new IntersectionObserver(entries => { shown = entries[0].isIntersecting; check() })
     visibility.observe(log)
     const resize = new ResizeObserver(() => { panel.layout(); position.place(); list.scroll(); check() })
@@ -229,6 +251,8 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     document.addEventListener('visibilitychange', check, { signal })
     let first = ''
     let loaded = false
+    let lastArrival = draft?.outbox.read().arrival
+    const outgoing = outgoingMotion(paper, log)
     const startOfReading = () => Math.max(log.getBoundingClientRect().top, sheet.querySelector('.identity')!.getBoundingClientRect().bottom)
     function rememberPosition() {
       if (!draft || !loaded) return
@@ -267,6 +291,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     const stopJump = () => { destination = undefined; navigating = latest = false; cancelAnimationFrame(jumpFrame) }
     for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
       log.addEventListener(type, stopJump, { passive: true, signal })
+      log.addEventListener(type, outgoing.cancel, { passive: true, signal })
     }
     log.addEventListener('scrollend', () => { navigating = false }, { signal })
     log.addEventListener('scroll', () => {
@@ -304,11 +329,28 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     surface.current = {
       open, target: actions.replyTarget,
       render() {
+        const { activity, thread } = current.current
+        if (focused?.id !== activity?.id) {
+          focused?.dispose()
+          focused = undefined
+          if (activity) {
+            stopJump()
+            flow.interrupt()
+            focused = mountActivity(log, actions, events, activity.id)
+          }
+        }
+        if (activity) focused?.render(activity, thread)
+        if (previewImages?.some(img => !img.isConnected)) viewer?.()
         const { pending, considering, reconnect, turns, ephemeral, profileChoice, composing, opening } = current.current.thread
         const before = first && turns[0]?.id !== first ? paper.querySelector<HTMLElement>('[data-turn]') : null
         const offset = before?.getBoundingClientRect().top
-        const animate = loaded && !before && !log.inert && !reduced() && flow.following()
-          ? prepareArrival(paper, log) : undefined
+        const arrival = draft?.outbox.read().arrival
+        const sentId = arrival !== lastArrival ? arrival?.id : undefined
+        lastArrival = arrival
+        if (sentId && log.inert && !reduced()) actions.arrive(sentId)
+        const captured = outgoing.take(arrival)
+        const animate = loaded && !before && !log.inert && !reduced()
+          ? captured ?? (flow.following() ? prepareArrival(paper, log, sentId) : undefined) : undefined
         const { older, loadingOlder } = current.current.thread
         const paged = !!older || loadingOlder
         const openingPage = !current.current.thread.view && !turns.length && !reconnect
@@ -327,18 +369,28 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         check()
         locate()
       },
-      escape() {
+      escapeOverlay() {
         if (viewer) { viewer(); return true }
-        if (actions.escape()) return true
+        return actions.escape()
+      },
+      escape() {
+        if (this.escapeOverlay()) return true
         if (opened) { open(false); return true }
         return false
       },
-      latest() {
+      latest(force = true) {
+        outgoing.cancel()
+        if (!force && !flow.following()) return
+        if (!force && loaded && !log.inert && !reduced()) {
+          const arrival = draft?.outbox.read().arrival
+          if (arrival && arrival !== lastArrival) outgoing.capture(arrival)
+        }
         stopJump()
         if (moving()) { latest = true; locate() }
         else { flow.end(true); check() }
       },
       jump(id, side = 'user') {
+        outgoing.cancel()
         stopJump()
         actions.hide()
         if (overlay()) open(false)
@@ -346,7 +398,17 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         locate()
       },
     }
+    // Re-evaluate relative dates when a long-open chat crosses local midnight.
+    let midnight: number
+    function scheduleDay() {
+      window.clearTimeout(midnight)
+      const day = new Date()
+      day.setHours(24, 0, 0, 0)
+      midnight = window.setTimeout(() => { surface.current?.render(); scheduleDay() }, Math.max(1, day.getTime() - Date.now()))
+    }
+    scheduleDay()
     return () => {
+      window.clearTimeout(midnight)
       rememberPosition()
       viewer?.()
       surface.current = null
@@ -359,6 +421,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
       inView.clear()
       cancelAnimationFrame(jumpFrame)
       cancelAnimationFrame(checkFrame)
+      focused?.dispose()
       list.dispose()
       actions.dispose()
       panel.cancel()

@@ -42,7 +42,7 @@ export function studioOutboxCommitted(scope: StudioSession, requestId: string) {
 }
 
 const bookTools = new Set(['novel_create', 'novel_rename', 'novel_update_meta', 'novel_publish', 'novel_archive', 'novel_delete', 'cover_apply'])
-const libraryTools = new Set(['agent_configure', 'model_assign', 'style_profile_extract', 'style_learn', 'skill_enable',
+const libraryTools = new Set(['agent_configure', 'model_assign', 'style_profile_extract', 'style_learn', 'style_create', 'style_apply', 'skill_enable',
   'skill_publish', 'skill_rollback', 'skill_install_shared', 'skill_install_writing'])
 
 // A metadata adapter may finish before any tab has opened the run stream.

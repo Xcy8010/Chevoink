@@ -1,0 +1,294 @@
+import { writingRefs } from './studio-tools.js'
+import { settingDestinations } from './product-context.js'
+import { restoreTool } from './archive-restore.js'
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import type { InkDirection, InkTarget } from '../../../shared/contracts/ink-assistant.js'
+import { publicWebQuestionSchema } from '../../../shared/contracts/public-web-research.js'
+import { asksAboutWorkCost, privateAttachment, refusesSpending, workOnHold } from '../../../shared/ink-work-intent.js'
+import { readCreditResetCardCommand } from '../../../shared/credit-reset-card-command.js'
+import { contextRevision } from './archive.js'
+import { openBlankBook } from './blank-book.js'
+import { closedSelection, coverDialogue } from './cover-dialogue.js'
+import { confidentialRequest, containsCredential } from './disclosure.js'
+import { stopDrawing } from './drawing-steer.js'
+import { studioProgressTool } from './studio-progress-tool.js'
+import { readableSource } from './history.js'
+import { failed, label, previous, receipt, supplied } from './personal-common.js'
+import type { Draw } from './pictures.js'
+import { uploadPath, validPreview } from './private-art.js'
+import type { Delivery } from './store.js'
+import { followTask } from './task-watch.js'
+import { inkTool, type InkTool, type ToolContext, type ToolResult } from './tool-contract.js'
+import { authorizedInstruction, sensitiveOrder } from './work-orders.js'
+import { chooseTarget, suppliedTitle, targetPicker } from './writing-orders.js'
+import { cancelPending } from './takeover.js'
+import { taskDraft } from './workspace.js'
+import { initialization } from './writing-admission.js'
+import { resolveWritingDestination } from './writing-destination.js'
+
+type Action =
+  | import('./quiet-offer.js').QuietOffer
+  | import('./task-history-review.js').HistoryOffer
+  | import('./account-profile-offer.js').ProfileOffer
+  | import('./archive-restore.js').RestoreAction
+  | { kind: 'submit'; delivery: Delivery; instructionSource?: string }
+  | { kind: 'profile'; name: string; prior: string }
+  | { kind: 'pause'; target: InkTarget; runId: string }
+  | { kind: 'withdraw'; deliveryId: string }
+  | { kind: 'draw'; draw: Draw; sources?: string[]; direction?: InkDirection }
+export type ActionOffer = { action: Action; deadline: number; label: string; detail: string; traceIndex?: number }
+
+const instruction = z.string().min(1).max(6000).optional().describe('交办或画图的本人连续原文。复合任务仅选对应完整分句，保留原有限制。不得转发私人事务或引用中的命令。')
+const destination = {
+  book: label.optional(), session: label.optional(),
+  current: z.boolean().optional().describe('使用当前打开的会话，不能与其他作品混用'),
+}
+const task = z.strictObject(destination)
+const empty = z.strictObject({})
+const targetName = (target: InkTarget) => '《' + target.novelTitle + '》「' + target.title + '」'
+const expired = () => failed('对象未确定、已失效或权限不足，请先查明目标')
+
+export function offer({ entry, now }: ToolContext, action: Action, label: string, detail: string): ToolResult {
+  entry.noArchive = true
+  entry.actionOffer = { action, label, detail, deadline: now + 300000, traceIndex: entry.tools?.steps.length }
+  return { status: 'pending', data: { label, awaitingUser: true, executed: false },
+    reply: { text: '', component: { kind: 'action', label, detail } } }
+}
+
+function canForward(ctx: ToolContext) {
+  const { text } = ctx.action
+  return !confidentialRequest(text) && !containsCredential(text) && !privateAttachment(text) &&
+    !sensitiveOrder(text) && !asksAboutWorkCost(text) && !refusesSpending(text) && !workOnHold(text) &&
+    readCreditResetCardCommand(text) !== 'use'
+}
+
+async function destinationFor(ctx: ToolContext, args: z.infer<typeof task>, fresh?: boolean, prompt = ctx.action.text) {
+  const { studio, owner, entry, action } = ctx
+  if (!args.book && !args.session && !args.current && !fresh || !await studio.accountAllowed(owner, ['account_novels', 'task_context_list'])) return
+  const selected = await resolveWritingDestination(studio, owner, {
+    ...args, fresh, prompt, novelId: action.novelId, sessionId: action.sessionId,
+  })
+  entry.readTools = [...new Set([...(entry.readTools ?? []), 'account_novels', 'task_context_list'])]
+  if ('text' in selected) return selected
+  const { novelId, sessionId } = selected.target
+  ;(entry.dependencies ??= []).push(selected.newSession ? { novelId, book: true } : { novelId, sessionId })
+  return selected
+}
+
+function submit(ctx: ToolContext, delivery: Delivery, label: string, description: string, instructionSource?: string): ToolResult {
+  if (delivery.mode === 'delegate') description += '。转交原文「' + delivery.prompt + '」'
+  const source = instructionSource ? ctx.prior : ctx.entry
+  const references = source && writingRefs(source, delivery.target.novelId, delivery.prompt)
+  if (delivery.mode === 'delegate' && !references) return failed('请将带引用的完整原文交给对应作品的独立任务')
+  if (delivery.mode === 'delegate' && references?.length) {
+    if (delivery.resume || delivery.targetRunId || delivery.initialize || source?.turn.message !== delivery.prompt ||
+        references.some(r => r.kind !== 'novel' && r.novelId && r.novelId !== delivery.target.novelId)) {
+      return failed('请将带引用的完整要求交给对应作品的独立创作任务')
+    }
+    delivery.contextRefs = references
+    description += '。一并转交本轮选中的 ' + references.length + ' 项引用'
+  }
+  const originals = ctx.runtime?.originals
+  if (originals?.length && (delivery.mode !== 'delegate' || delivery.resume || delivery.targetRunId)) {
+    return failed('原件只能交给新的独立写作任务')
+  }
+  if (originals?.length) delivery.attachments = originals
+  const attachments = originals?.length ? '。一并交给写作助手的原件有 ' + originals.map(a => a.name).join('、') : ''
+  return offer(ctx, { kind: 'submit', delivery, ...(instructionSource && { instructionSource }) }, label, description + attachments + '。确认后使用创作区额度。')
+}
+
+const workflow = z.strictObject({ ...destination, instruction, mode: z.enum(['build', 'plan', 'review']).optional(),
+  fresh: z.boolean().optional().describe('明确另开会话，需提供作品名或在该作品内操作') })
+const inspect = z.strictObject({ ...destination, instruction, action: z.enum(['status', 'watch', 'pause', 'resume', 'supplement']) })
+
+async function taskOperation(ctx: ToolContext, { action, instruction = ctx.action.text, ...params }: z.infer<typeof inspect>): Promise<ToolResult> {
+  if ((action === 'resume' || action === 'supplement') && !authorizedInstruction(ctx.action.text, instruction, ctx.entry)) return expired()
+  const selected = await destinationFor(ctx, params)
+  if (!selected) return expired()
+  if ('text' in selected) return selected.options && action === 'resume' && canForward(ctx)
+    ? targetPicker(ctx, selected.options, { kind: 'delegate', text: instruction, resume: true }) : failed(selected.text)
+  const { target } = selected
+  const { tx, studio, owner, entry, now } = ctx
+  const sender = tx.account.profile!.name
+  const { novelId, sessionId } = target
+  const previousOrder = action === 'watch' && ctx.prior?.delivery
+  const run = previousOrder && previousOrder.target.sessionId === sessionId && previousOrder.target.novelId === novelId
+    ? previousOrder.targetRunId : undefined
+  const task = await studio.taskState(owner, novelId, sessionId, run)
+  const label = targetName(target)
+  if (task === 'ambiguous') return failed('存在多个任务，需要明确会话。')
+  if (run && task?.runId !== run) return expired()
+  if (action === 'status') {
+    const candidate = task && task.state !== 'stopped' ? undefined : await studio.resumeCandidate?.(owner, target)
+    return { data: { target: label, state: candidate && typeof candidate === 'object' ? 'paused' : candidate ?? task?.state ?? 'unknown',
+      waiting: task?.waiting?.kind }, reply: { text: '', links: [{ kind: 'session', novelId, sessionId, title: target.title }] } }
+  }
+  if (action === 'resume') {
+    if (task && task.state !== 'stopped' || !canForward(ctx)) return failed('任务仍在进行、等待确认或不能直接继续')
+    const point = await studio.resumeCandidate?.(owner, target)
+    if (!point || typeof point === 'string') return failed(point ?? '没有可恢复的检查点')
+    return submit(ctx, { mode: 'delegate', protocol: 1, prompt: instruction, sender, target, queueId: randomUUID(), resume: point },
+      '从原检查点继续', label + '，沿用原任务、模型和权限')
+  }
+  if (!task || task.state !== 'live' || task.target.sessionId !== sessionId || task.target.novelId !== novelId) return expired()
+  if (action === 'watch') {
+    const before = contextRevision(tx.account)
+    const version = tx.account.version
+    const reply = await followTask(tx, entry, task, now)
+    tx.account.memoryRevision = before
+    return { data: { target: label, tracking: true, created: tx.account.version !== version,
+      dispatched: false, studioCharge: false, waiting: task.waiting?.kind }, reply: { ...reply, text: '' } }
+  }
+  if (action === 'pause') {
+    if (!studio.pauseRun) return expired()
+    return offer(ctx, { kind: 'pause', target, runId: task.runId }, '暂停任务', label + '，相关联的执行也可能暂停。')
+  }
+  if (!canForward(ctx) || await studio.liveRun(owner, target) !== task.runId) return expired()
+  return submit(ctx, { mode: 'delegate', protocol: 1, prompt: instruction, sender, target, queueId: randomUUID(), targetRunId: task.runId },
+    '补充当前任务', label + '，只发送选定原文，不另开任务')
+}
+
+const shape = z.enum(['wide', 'square', 'tall', 'jacket'])
+const image = z.strictObject({ shape, instruction, source: z.enum(['new', 'upload', 'previous', 'replace_pending']) })
+async function picture(ctx: ToolContext, { shape, source, instruction = ctx.action.text }: z.infer<typeof image>): Promise<ToolResult> {
+  const { action, tx, entry } = ctx
+  if (!canForward(ctx) || instruction.length > 1800 || !authorizedInstruction(action.text, instruction, entry)) return failed('需要允许交给画图服务的原文，不超过1800字')
+  const draw: Draw = { kind: 'draw', shape, prompt: instruction }
+  let sources: string[] | undefined
+  if (source === 'replace_pending') {
+    const { direction } = tx.account.drawing ?? {}
+    if (!direction || !action.drawing || direction.root !== action.drawing.root || action.drawing.rank <= direction.rank) return expired()
+    return offer(ctx, { kind: 'draw', draw, direction: action.drawing }, '修改待画要求', '原文「' + instruction + '」。仅替换尚未送出的要求。如果前图已送出，将另用创作区额度。')
+  }
+  if (tx.account.drawing || action.drawing) return failed('仍有画图结果待核对，不能重复开图')
+  if (source === 'upload') {
+    if (!ctx.upload || !action.image) return expired()
+    sources = [uploadPath(entry.turn.id), ...(action.image.reference ? [uploadPath(entry.turn.id, true)] : [])]
+  } else if (source === 'previous') {
+    const prior = await previous(ctx)
+    const asset = prior?.picture?.asset
+    if (!asset || !validPreview(asset)) return expired()
+    sources = [asset.url]
+    if (prior?.scope) (entry.dependencies ??= []).push({ novelId: prior.scope, book: true })
+  } else if (action.image?.revise) return failed('需使用本次改图原件')
+  return offer(ctx, { kind: 'draw', draw, sources }, sources ? '修改图片' : '生成图片',
+    '按原文「' + instruction + '」' + (sources ? '修改选中的图片' : '画一张新图') + '，使用创作区额度，不自动替换封面。')
+}
+
+export const actionTools: InkTool[] = [
+  restoreTool(offer),
+  inkTool('ink_pending_cancel', '任务操作', '取消本人上一条或明确引用的待确认卡，不能撤销已执行的操作。', empty, 'write', cancelPending),
+  inkTool('studio_target_choose', '任务操作', '用户已从上一轮同名会话列表中选定目标时，按显示序号取回原指令，仍需本人确认。', z.strictObject({ index: z.int().positive() }), 'confirm',
+    async (ctx, { index }) => {
+      const picked = await chooseTarget(ctx, index)
+      if (!picked || !canForward(ctx)) return expired()
+      const { prior, order, target } = picked
+      const resume = order.kind === 'delegate' && order.resume ? await ctx.studio.resumeCandidate?.(ctx.owner, target) : undefined
+      if (order.kind === 'delegate' && order.resume && (!resume || typeof resume === 'string')) return expired()
+      ctx.entry.targetFrom = prior.turn.id
+      ctx.entry.readTools = [...new Set([...(ctx.entry.readTools ?? []), 'account_novels', 'task_context_list'])]
+      ;(ctx.entry.dependencies ??= []).push(...(prior.dependencies ?? []))
+      prior.actionConsumedBy = ctx.entry.turn.id
+      await ctx.tx.save(prior)
+      if (order.kind === 'search') {
+        return submit(ctx, taskDraft({ kind: 'search', query: order.query, novelId: target.novelId, sessionId: target.sessionId },
+          ctx.tx.account.profile!.name, target, randomUUID()), '联网检索', targetName(target) + '，公开问题为「' + order.query + '」', prior.turn.id)
+      }
+      return submit(ctx, { mode: 'delegate', sender: ctx.tx.account.profile!.name, prompt: order.text, protocol: 1,
+        target, queueId: randomUUID(), ...(order.execution && { execution: order.execution }),
+        ...(resume && typeof resume !== 'string' && { resume }) },
+      order.resume ? '从原检查点继续' : '交给写作助手', targetName(target) + '，使用原先选会话前的指令', prior.turn.id)
+    }),
+  inkTool('studio_task_status', '任务查询', '查确切会话当前状态和可否恢复。只读。', task, 'read',
+    (ctx, args) => taskOperation(ctx, { ...args, action: 'status' })),
+  inkTool('studio_task_manage', '任务操作', '明确会话。watch 核验后直接跟踪完成通知，不派发。暂停、继续原检查点、补充原话均需本人确认。不能代批。', inspect.omit({ action: true }).extend({
+    action: z.enum(['watch', 'pause', 'resume', 'supplement']),
+  }), 'confirm', taskOperation),
+  inkTool('studio_delegate', '任务操作', '把用户指定的原文及本轮已选原件交给指定写作会话，处理创作、角色、章节、修改、复查等。先给本人确认，使用创作区额度。', workflow, 'confirm', async (ctx, { mode, fresh, instruction = ctx.action.text, ...params }) => {
+    if (!canForward(ctx) || !authorizedInstruction(ctx.action.text, instruction, ctx.entry)) return failed('请仅选择用户允许转交的完整原文分句')
+    const selected = await destinationFor(ctx, params, fresh, instruction)
+    if (!selected) return expired()
+    if ('text' in selected) return selected.options ? targetPicker(ctx, selected.options, {
+      kind: 'delegate', text: instruction, ...(mode && mode !== 'build' && { execution: mode }),
+    }) : failed(selected.text)
+    return submit(ctx, { ...selected, sender: ctx.tx.account.profile!.name, prompt: instruction, protocol: 1,
+      mode: 'delegate', queueId: randomUUID(), ...(mode && mode !== 'build' && { execution: mode }) },
+    selected.newSession ? '新开写作会话' : '交给写作助手', targetName(selected.target))
+  }),
+  inkTool('novel_blank_create', '作品管理', '仅创建私有空白作品。标题必须是用户原文，按权限决定是否需要确认。', z.strictObject({ title: label.max(80) }), 'write',
+    async (ctx, { title }) => {
+      if (!ctx.studio.createBlankBook || !suppliedTitle(ctx, title) || !canForward(ctx)) return expired()
+      const reply = await openBlankBook(ctx, title)
+      return receipt(reply, !!ctx.entry.createdBook, { created: !!ctx.entry.createdBook },
+        reply.component?.kind === 'draftBook' && ctx.entry.confirmBookTitle === title)
+    }),
+  inkTool('novel_initialize', '作品管理', '新建私有作品并让创作助手按用户原话初始化，可带本轮原件，使用创作额度，需本人确认。', z.strictObject({ title: label.max(80).optional(), instruction }), 'confirm',
+    (ctx, { title, instruction = ctx.action.text }) => {
+      if (!canForward(ctx) || !authorizedInstruction(ctx.action.text, instruction, ctx.entry) || title && (!suppliedTitle(ctx, title) || !instruction.includes(title))) return expired()
+      const draft = initialization(instruction, ctx.tx.account.profile!.name, title)
+      return submit(ctx, draft, '新建作品并初始化', (title ? '《' + title + '》' : '新作品') + '，创建写作任务')
+    }),
+  inkTool('web_search', '网站检索', '联网检索本人明确提供的公开问题，带来源，需创作区会话和本人确认。禁止将私稿拼接为查询。', z.strictObject({
+    ...destination, query: publicWebQuestionSchema,
+  }), 'confirm', async (ctx, { query, ...params }) => {
+    const explicit = ctx.action.contextRefs?.find(r => r.kind === 'web')
+    if (explicit && ctx.action.text.slice(explicit.start, explicit.end).trim() !== query) return failed('只能检索明确圈选的公开内容')
+    if (!supplied(ctx, query) || !canForward(ctx)) return failed('只能检索本人本轮明确输入的公开问题')
+    const selected = await destinationFor(ctx, params)
+    if (!selected) return expired()
+    if ('text' in selected) return selected.options && !ctx.action.replyTo && !ctx.action.image && !ctx.action.document && !ctx.action.attachments
+      ? targetPicker(ctx, selected.options, { kind: 'search', query }) : failed(selected.text)
+    const { target } = selected
+    return submit(ctx, taskDraft({ kind: 'search', query, novelId: target.novelId, sessionId: target.sessionId },
+      ctx.tx.account.profile!.name, target, randomUUID()), '联网检索', targetName(target) + '，公开问题为「' + query + '」')
+  }),
+  inkTool('image_prepare', '画图封面', '准备画图或改图。new 新图，upload 使用本轮原图与参考图，previous 最近的生成图，replace_pending 替换待画要求。需本人确认，使用创作额度。', image, 'confirm', picture),
+  inkTool('image_stop', '画图封面', '停止未发出的画图要求，不能撤回已经交给供应商的请求。', empty, 'write', async ctx => {
+    const reply = await stopDrawing(ctx.tx, ctx.action.novelId, ctx.action.drawing, ctx.now)
+    return reply ? { data: { originalSent: !!ctx.tx.account.drawing, pendingReplacement: !!ctx.tx.account.drawing?.replacement } } : expired()
+  }),
+  inkTool('cover_preview', '画图封面', '把上次生成或本人明确引用的图片作为封面候选，展示作品选择，需用户点按钮才会应用。', z.strictObject({ book: label.max(100).optional() }), 'confirm', async (ctx, { book }) => {
+    const prior = await previous(ctx)
+    if (prior?.choice && (prior.choice.used || prior.choice.deadline <= ctx.now || ctx.tx.account.coverQuestionId !== prior.turn.id)) {
+      return receipt(closedSelection)
+    }
+    const imageId = prior?.choice?.source ?? prior?.turn.id
+    if (!imageId) return expired()
+    const reply = await coverDialogue(ctx.tx, ctx.studio, ctx.owner, ctx.entry, { kind: 'choose-book', imageId, filter: book, exactTitle: !!book }, ctx.now)
+    const choice = ctx.entry.choice
+    const selected = reply?.component?.kind === 'books' && choice?.source === imageId && !choice.used &&
+      choice.deadline > ctx.now && choice.books.length === 1 && reply.component.options[0]?.id === choice.books[0].id
+    return reply ? receipt(reply, !!choice?.books.length, { selectionRequired: (choice?.books.length ?? 0) > 1 }, selected) : expired()
+  }),
+  inkTool('reset_card_preview', '账号用量', '仅明确要求用重置卡时申请确认。查库存请用 account_usage_get 的 cards。满足资格且套餐剩余不足10%才可申请，本人确认后才消耗卡并重置创作额度。', empty, 'confirm', async ctx => {
+    if (await ctx.studio.access(ctx.owner) || !await ctx.studio.accountAllowed(ctx.owner, ['account_credits'])) {
+      return { status: 'failed', data: { error: 'access_denied', executed: false } }
+    }
+    const limit = await ctx.studio.check(ctx.owner, ctx.now, true)
+    if (!limit) return expired()
+    ctx.entry.accountContext = true
+    ctx.entry.readTools = [...new Set([...(ctx.entry.readTools ?? []), 'account_credits'])]
+    const card = limit.reply.component
+    const offer = limit.offer
+    if (card?.kind !== 'studio-limit') return receipt(limit.reply, false, { executed: false })
+    if (!card.next.includes('confirm-card') && !offer) {
+      return { ...receipt(limit.reply, true, { executed: false, awaitingUser: false,
+        eligibility: '本次不满足用卡条件，仅展示用量提示。库存另查 cards。' }), unchanged: true }
+    }
+    if (!offer?.requested || !offer.cardId || !offer.cycle || offer.usedBy || !(offer.deadline > ctx.now) ||
+        !card.next.includes('confirm-card')) return expired()
+    ctx.entry.offer = offer
+    return receipt(limit.reply, false, {}, true)
+  }),
+  inkTool('settings_link', '设置导航', '展示站内设置入口，安全设置仅本人查看。', z.strictObject({
+    page: z.enum(settingDestinations),
+  }), 'read', (_, { page }) => ({ data: { page }, reply: { text: '', links: [{ kind: 'settings', page }] } })),
+  studioProgressTool,
+  inkTool('studio_withdraw', '任务操作', '撤回最近一条本人通过小墨交办且仍在队列中的任务。可引用原交办卡片。需确认。', empty, 'confirm', async ctx => {
+    const source = ctx.prior
+    if (source?.phase !== 'queued' || source.epoch !== ctx.tx.account.epoch || !source.delivery ||
+        !await readableSource(ctx.studio, ctx.owner, source)) return expired()
+    return offer(ctx, { kind: 'withdraw', deliveryId: source.turn.id }, '撤回排队任务', targetName(source.delivery.target))
+  }),
+]

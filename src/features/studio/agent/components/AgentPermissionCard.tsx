@@ -1,7 +1,9 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useStudioPresence } from '@/features/studio/components/use-studio-presence'
 import { OptionTooltip } from './AgentQuestionCard'
 import { Info, LoaderCircle } from 'lucide-react'
+import { createPrivateStyleSchema, applyPrivateStyleSchema } from '../../../../../shared/contracts/agent-style'
 import { styleStudyApprovalSchema } from '../../../../../shared/contracts/style-learning'
 import { approvalLabel } from '../../../../../shared/agent-approval.js'
 import { useAgentStore, type PendingApproval } from '../agentStore'
@@ -85,9 +87,9 @@ function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardPro
     {!valid && <p role="alert" className="px-4 pb-2 text-sm text-[var(--text-secondary)]">暂时无法读取本次替换内容，请拒绝本次替换后重新发起。</p>}
     <div className="px-2 pb-2">
       {rows.map(option => <button key={option.key} data-decision type="button" disabled={Boolean(pending) || option.disabled}
-        aria-keyshortcuts={shortcutAria(option.shortcut)} onClick={option.action} className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-medium leading-5 text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_4%,transparent)] disabled:opacity-60 ${decisionRing}`}>
+        aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(option.shortcut)} onClick={option.action} className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-medium leading-5 text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_4%,transparent)] disabled:opacity-60 ${decisionRing}`}>
         {option.label}
-        {pending === option.key ? <LoaderCircle aria-hidden className="ml-auto h-4 w-4 shrink-0 motion-safe:animate-spin" /> : option.shortcut && <kbd aria-hidden className="ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{shortcutLabel(option.shortcut)}</kbd>}
+        {pending === option.key ? <LoaderCircle aria-hidden className="ml-auto h-4 w-4 shrink-0 motion-safe:animate-spin" /> : !isHandheldUI() && option.shortcut && <kbd aria-hidden className="ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{shortcutLabel(option.shortcut)}</kbd>}
       </button>)}
     </div>
     <ConfirmDialog open={confirm} compact title="确认替换？" description="确认后，墨域写作助手将执行本次请求中的替换，其他内容不会改变。"
@@ -99,6 +101,8 @@ function ChangeSetPermissionCard({ approval, onResolve }: AgentPermissionCardPro
 function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProps) {
   const bindings = useShortcuts()
   const install = approval.toolName === 'skill_install_writing' ? approval.args as Record<string,unknown> : undefined
+  const createStyle = approval.toolName === 'style_create' ? createPrivateStyleSchema.safeParse(approval.args).data : undefined
+  const applyStyle = approval.toolName === 'style_apply' ? applyPrivateStyleSchema.safeParse(approval.args).data : undefined
   const study = approval.toolName === 'style_learn' ? styleStudyApprovalSchema.safeParse(approval.args).data : undefined
   const title = useId()
   const detailId = useId()
@@ -191,6 +195,12 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
           <p className="font-medium">{install.name}</p><p>确认后在本作品启用，从下一次任务开始使用。</p>
           <p className="mt-1 whitespace-pre-wrap text-[var(--text-secondary)]">{install.instructions}</p>
         </div>}
+      {createStyle && <div className="max-h-[28dvh] space-y-1 overflow-y-auto break-words px-4 pb-2 text-sm">
+        <p className="font-medium">「{createStyle.name}」保存至私有文笔库，暂不启用。</p>
+        <p>不会额外发起样章学习。启用时另行选择。</p>
+        {createStyle.rules.map(({ dimension, rule }, index) => <p key={index}>{dimension} · {rule}</p>)}
+      </div>}
+      {applyStyle && <p className="break-words px-4 pb-2 text-sm">本作品将只启用「{applyStyle.name}」。原文笔会停用，仍保留在文笔库。</p>}
       {study && <div className="space-y-1 px-4 pb-2 text-sm">
         {study.sources.map(source => <div key={source.file} className="flex gap-3">
           <span className="min-w-0 flex-1 truncate" title={source.file}>{source.file}</span>
@@ -202,8 +212,8 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
         {options.map(option => (
           <div key={option.label} className="relative flex min-h-11 items-center gap-1 rounded-lg px-2 hover:bg-[color-mix(in_srgb,var(--text-primary)_4%,transparent)] focus-within:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)]">
             <button data-decision type="button" disabled={Boolean(pending)}
-              aria-description={option.task ? option.shortcut : undefined}
-              aria-keyshortcuts={shortcutAria(option.shortcut)}
+              aria-description={!isHandheldUI() && option.task ? option.shortcut : undefined}
+              aria-keyshortcuts={isHandheldUI()?undefined:shortcutAria(option.shortcut)}
               onClick={() => void decide(option)}
               className="min-h-11 shrink-0 text-left text-sm font-medium leading-5 text-[var(--text-primary)] after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-1 focus-visible:after:-outline-offset-1 focus-visible:after:outline-[var(--text-secondary)] disabled:opacity-60">
               {option.label}
@@ -217,7 +227,7 @@ function StandardPermissionCard({ approval, onResolve }: AgentPermissionCardProp
               </button>
             )}
             {pending === option.label ? <LoaderCircle aria-hidden className="ml-auto h-4 w-4 shrink-0 motion-safe:animate-spin" />
-              : option.shortcut && <kbd aria-hidden className="pointer-events-none ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{shortcutLabel(option.shortcut)}</kbd>}
+              : !isHandheldUI() && option.shortcut && <kbd aria-hidden className="pointer-events-none ml-auto inline-grid shrink-0 whitespace-nowrap h-5 min-w-7 place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] font-normal leading-none text-[var(--text-secondary)]">{shortcutLabel(option.shortcut)}</kbd>}
           </div>
         ))}
         {tooltip.rendered && <OptionTooltip phase={tooltip.phase} id={detailId} anchor={tooltip.rendered}

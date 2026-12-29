@@ -2,12 +2,14 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
+import { ComposerDial } from '@/features/studio/agent/components/ComposerMotion'
 import { AgentMobileModelSheet } from '../../src/features/studio/agent/components/AgentMobileModelSheet'
 
 const originalShow = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal')
 const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')
 beforeEach(() => {
   vi.stubGlobal('innerWidth', 320)
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute('open', '') } })
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.removeAttribute('open') } })
 })
@@ -36,14 +38,18 @@ it('exposes selected model/effort and real callbacks with a single modal surface
   expect(screen.queryByText('不可用')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: /标准\s*2x/ }))
   expect(view.onTier).toHaveBeenCalledWith('standard')
-  fireEvent.change(screen.getByRole('slider', { name: '调整当前模型推理强度' }), { target: { value: '0' } })
+  expect(screen.queryByRole('slider')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '查看极速模型详情' }))
+  fireEvent.click(screen.getByRole('button', { name: '编辑极速思考模式' }))
+  fireEvent.click(screen.getByRole('button', { name: '设置极速思考强度为低' }))
   expect(view.onReasoning).toHaveBeenCalledWith('low')
   fireEvent.click(screen.getByRole('button', { name: '完成' }))
   expect(view.onClose).toHaveBeenCalledOnce()
 })
 
 it('uses the desktop effects and drag behavior, committing once at release and dropping a cancelled gesture', async () => {
-  const view = setup()
+  const view = { onReasoning: vi.fn() }
+  render(<ComposerDial place="center" closing={false} efforts={['low','high']} value="high" label="极速" onChoose={view.onReasoning} onList={vi.fn()} onClose={vi.fn()} />)
   const slider = screen.getByRole('slider', { name: '调整当前模型推理强度' })
   const track = slider.parentElement!
   const thumb = track.querySelector('.reasoning-thumb')!
@@ -59,11 +65,11 @@ it('uses the desktop effects and drag behavior, committing once at release and d
   expect(track.querySelector('canvas')).toBeTruthy()
   touch('pointerdown', 287)
   touch('pointermove', 183)
-  await waitFor(() => expect(Number(track.style.getPropertyValue('--reasoning-position'))).toBeCloseTo(0.402, 3))
-  expect(screen.getByText('低', { exact: true })).toBeTruthy()
+  await waitFor(() => expect(Number(track.style.getPropertyValue('--reasoning-position'))).toBeCloseTo((183 - 127) / 146, 3))
+  expect(screen.getByRole('button', { name: '选择模型' }).querySelector('.ink-strength')?.textContent === '低').toBeTruthy()
   expect(view.onReasoning).not.toHaveBeenCalled()
   touch('pointercancel', 183)
-  expect(screen.getByText('高', { exact: true })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '选择模型' }).querySelector('.ink-strength')?.textContent === '高').toBeTruthy()
   expect(track.querySelector('.reasoning-max-burst')).toBeTruthy()
   expect(view.onReasoning).not.toHaveBeenCalled()
   touch('pointerdown', 287)
@@ -79,7 +85,7 @@ it('locks background scrolling and restores it and focus when closed', () => {
   trigger.focus()
   const view = setup()
   expect(document.body.style.overflow).toBe('hidden')
-  expect(screen.getByRole('dialog').style.maxHeight).toBe(`${window.innerHeight - 16}px`)
+  expect(screen.getByRole('dialog').style.maxHeight).toBe(`${window.innerHeight - 4}px`)
   view.unmount()
   expect(document.body.style.overflow).toBe('')
   expect(document.activeElement).toBe(trigger)
@@ -98,7 +104,9 @@ it('shows whole-card details at narrow width and selects with one touch tap with
   expect(row.querySelector('s')).toBeNull()
   expect(screen.queryByLabelText('极速价格与能力详情')).toBeNull()
   await user.hover(row)
-  expect(screen.getByRole('dialog', { name: '极速模型详情' }).closest('dialog')).toBe(screen.getByRole('dialog', { name: '模型与思考设置' }))
+  expect(screen.queryByRole('dialog', { name: '极速模型详情' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: '查看极速模型详情' }))
+  expect(screen.getByRole('dialog', { name: '极速模型详情' }).closest('dialog')).toBe(screen.getByRole('dialog', { name: '选择模型' }))
   expect(screen.getByRole('dialog', { name: '极速模型详情' }).textContent).toMatch(/思考强度\s*高/)
   expect(screen.getByRole('dialog', { name: '极速模型详情' }).textContent).not.toContain('图片输入')
   expect(screen.getByRole('dialog', { name: '极速模型详情' }).textContent).not.toContain('基础价格')
@@ -106,8 +114,11 @@ it('shows whole-card details at narrow width and selects with one touch tap with
   expect(screen.getByRole('dialog', { name: '极速模型详情' }).textContent).not.toContain('当前计价')
   expect(onTier).not.toHaveBeenCalled()
   expect(onReasoning).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: '自定义模型' }))
   expect(screen.getByRole('button', { name: /我的模型.*自有密钥/ })).toBeTruthy()
-  fireEvent.change(screen.getByRole('slider', { name: '调整当前模型推理强度' }), { target: { value: '0' } })
+  await user.click(screen.getByRole('button', { name: '查看极速模型详情' }))
+  await user.click(screen.getByRole('button', { name: '编辑极速思考模式' }))
+  await user.click(screen.getByRole('button', { name: '设置极速思考强度为低' }))
   expect(onReasoning).toHaveBeenCalledWith('low')
   await user.pointer([{ keys: '[TouchA>]', target: row }, { keys: '[/TouchA]', target: row }])
   expect(onTier).toHaveBeenCalledExactlyOnceWith('speed')

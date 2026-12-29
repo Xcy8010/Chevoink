@@ -1,10 +1,11 @@
+import { queue } from './ink-assistant-personal.fixture.js'
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { inheritAccess, readableSource, readableTurns } from '../../api/lib/ink-assistant/history.js'
 import { chatRef, noticeRef } from '../../api/lib/ink-assistant/community-read-projection.js'
 import { createInkService } from '../../api/lib/ink-assistant/service.js'
 import type { RecordEntry } from '../../api/lib/ink-assistant/store.js'
-import { command, fixture, receipt } from './ink-assistant.fixture.js'
+import { command, fixture } from './ink-assistant.fixture.js'
 
 const owner = 'a'
 const member = chatRef('direct', 'room', 'reader', 'entry', '青松')
@@ -73,7 +74,7 @@ it('filters a revoked account query on pagination, identical command replay and 
   const f = fixture()
   await f.adopt()
   f.studio.account.mockResolvedValue({ facts: { 昵称: '白石' }, readTools: ['account_profile'] })
-  f.post.mockResolvedValueOnce(receipt('你的昵称是白石。'))
+  queue(f, 'account_profile_get', { fields: ['nickname'] }, '你的昵称是白石。')
   const input = command({ kind: 'chat', text: '我的个人资料有哪些？' })
   expect((await f.service.execute(owner, input)).text).toContain('白石')
   const visible = (await f.view()).turns.find(turn => turn.id === input.id)!
@@ -84,7 +85,7 @@ it('filters a revoked account query on pagination, identical command replay and 
   const delta = await f.service.checkHistory(owner, { epoch: 0, items: [{ id: input.id, stamp: visible.stamp }] })
   expect(delta.changed).toHaveLength(1)
   expect(delta.changed[0].reply.text).toContain('无法查看')
-  expect(f.post).toHaveBeenCalledOnce()
+  expect(f.post).toHaveBeenCalledTimes(3)
 })
 
 it('revalidates a cached private conversation without passing material to a model', async () => {
@@ -97,6 +98,7 @@ it('revalidates a cached private conversation without passing material to a mode
   }) } })
   await f.adopt()
   const input = command({ kind: 'chat', text: '查看我的私信' })
+  queue(f, 'community_read', { area: 'direct' })
   await service.execute(owner, input)
   const visible = (await service.view(owner)).turns.find(turn => turn.id === input.id)!
   expect(visible.reply.text).toContain('青松')
@@ -106,5 +108,6 @@ it('revalidates a cached private conversation without passing material to a mode
   expect(delta.changed[0].reply.links).toBeUndefined()
   expect(JSON.stringify(await service.view(owner))).not.toMatch(/青松|room/u)
   expect((await service.execute(owner, input)).text).toContain('无法查看')
-  expect(f.model.prepare).not.toHaveBeenCalled()
+  expect(f.model.prepare).toHaveBeenCalledTimes(3)
+  expect(JSON.stringify(f.model.prepare.mock.calls)).not.toMatch(/青松|room/u)
 })

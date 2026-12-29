@@ -1,3 +1,4 @@
+import { contextRefsSchema } from './context-refs.js'
 import { selectableModelTierSchema } from './model-tier.js'
 import { publicWebQuestionSchema } from './public-web-research.js'
 import { z } from 'zod'
@@ -82,7 +83,9 @@ export const updateChapterSchema = z.object({
   status: chapterStatusSchema.optional(),
   visibility: visibilitySchema.optional(),
   expectedRevision: z.number().int().positive().optional(),
-})
+  fenceUnconfirmed: z.literal(true).optional(),
+}).refine(input => !input.fenceUnconfirmed || (input.expectedRevision !== undefined
+  && Object.keys(input).every(key => key === 'expectedRevision' || key === 'fenceUnconfirmed')))
 
 /* ---------------- posts / comments ---------------- */
 
@@ -137,6 +140,7 @@ export const startAgentLoopRunSchema = z.object({
   clientRequestId: z.string().uuid().optional(),
   resumeRunId: z.string().trim().min(1).max(64).optional(),
   resumeModel: z.lazy(() => continueAgentLoopRunSchema).optional(),
+  contextRefs: contextRefsSchema.optional(),
   publicWebQuestion: publicWebQuestionSchema.optional(),
   taskApprovalTools: z.array(z.string().min(1)).optional(),
   modelSelectionExplicit: z.literal(true).optional(),

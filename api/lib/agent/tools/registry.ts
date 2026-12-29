@@ -1,3 +1,4 @@
+import { styleApplyTool, styleCreateTool } from './style-create.js'
 import { styleLearnTool } from './style-learn.js'
 import { toOpenAIParameters, toOpenAIToolPresentation } from '../tool-schema.js'
 import { describeAgentToolContract } from './contract.js'
@@ -245,7 +246,7 @@ export const allTools: AgentTool<any>[] = [
   characterVoiceSaveTool,
   experienceAnchorSaveTool,
   styleProfileExtractTool,
-  styleLearnTool,
+  styleLearnTool, styleCreateTool, styleApplyTool,
   researchDossierBuildTool,
   firstThreePrototypeBuildTool,
   subAgentRunTool,

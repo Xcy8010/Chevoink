@@ -1,3 +1,4 @@
+import { admission } from './thread/timeline'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ToastContext } from '@/components/ui/toast-context'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -10,8 +11,9 @@ import { accessLost } from './thread/history-checks'
 import { bindDrawing, createInkOutbox, ordinaryChat, projectOutbox, type Submission } from './thread/ink-outbox'
 import { pendingChatSave } from './thread/ink-retry-cache'
 import { useInk } from './ink-context'
+import { useDeliveryReceipts } from './use-ink-receipts'
 import { command, inkApi } from './ink-client'
-import { prepareInkSettings, useRefreshInkSettings } from './ink-device-settings'
+import { cancelInkSettings, prepareInkSettings, useRefreshInkSettings } from './ink-device-settings'
 import { useInkCreditReceipts } from './ink-credit-receipts'
 import { publishInkStudio } from './ink-studio-sync'
 
@@ -69,6 +71,7 @@ export function useInkThread() {
   const outbox = useMemo(() => shared?.owner === owner && shared.epoch === epoch
     ? shared : createInkOutbox(owner, epoch), [shared, owner, epoch])
   const local = useSyncExternalStore(outbox.subscribe, outbox.read, outbox.read)
+  const awaitingEcho = [...local.slots.values()].some(item => item?.awaitingEcho)
   const unseen = local.sending && [...local.slots.values()].some(item => item?.turn.pending)
   const active = useRef<typeof outbox>()
   const historyRefresh = useRef(new Map<string, number>())
@@ -89,12 +92,13 @@ export function useInkThread() {
     },
     retry: 1,
     refetchOnWindowFocus: true,
-    refetchInterval: q => unseen || q.state.data?.turns.some(t => t.pending) ? 6000 : false,
+    refetchInterval: q => awaitingEcho && q.state.status === 'error' || unseen || q.state.data?.turns.some(t => t.pending) ? 6000 : false,
     gcTime: 120_000,
   })
   const top = accessLost(query.error) ? undefined : query.data
   useLayoutEffect(() => { if (top) updated(top) }, [top, updated])
   const view = top?.epoch === epoch ? top : undefined
+  useDeliveryReceipts(owner, !query.isError && view?.version === ink.identity?.version ? view : undefined)
   const { isFetching, refetch } = query
   // Older servers can publish a quick acknowledgement before the command
   // returns, without an event. Share one early check across the whole burst.
@@ -162,11 +166,34 @@ export function useInkThread() {
     }
   }, [refresh, interrupt])
   const { rows, retries, ephemeral } = projectOutbox(history, persisted, local)
-  const { turns, displayed, composing, opening } = useMessageSequence(view ? rows : [], view?.inbox, local.arrival)
+  const { turns, displayed, composing, opening, typing } = useMessageSequence(outbox, local, view ? rows : [], view)
   const last = rows.at(-1)
   const coverQuestionId = coverQuestionForDraft(view?.coverQuestionId, last && ephemeral.has(last.id) ? last : undefined)
-  const profileChoice = nickname && view ? { nickname, version: view.version } : undefined
+  const profileChoice = view && {
+    nickname: nickname ?? '', version: view.version,
+    ...admission(view),
+    coverQuestionId: view.coverQuestionId, pendingReplacement: view.pendingReplacement,
+  }
   const pending = [...turns].reverse().find(t => t.pending)
+  const cancellingDevice = useRef<string>()
+  const [deviceBusy, setDeviceBusy] = useState<string>()
+  const cancelDevice = view?.cancellableDevice ? async () => {
+    const request = view.cancellableDevice
+    if (!request || active.current !== outbox || cancellingDevice.current || !navigator.onLine) return
+    cancellingDevice.current = request
+    setDeviceBusy(request)
+    try {
+      const response = await cancelInkSettings(ink, request, epoch)
+      if (active.current !== outbox) return
+      setNotice(response.state === 'cancelled' ? '已取消，这项设置没有改动。'
+        : response.state === 'delivered' ? '设置已发到设备，还没收到结果。' : '暂时无法确定这项设置有没有改动。')
+    } catch {
+      if (active.current === outbox) setNotice('还没收到取消结果，请稍后查看这项设置。')
+    } finally {
+      cancellingDevice.current = undefined
+      if (active.current === outbox) { setDeviceBusy(undefined); refresh() }
+    }
+  } : undefined
 
   function report(reply: InkReply) {
     const message = deliveryError(reply)
@@ -188,19 +215,27 @@ export function useInkThread() {
         const status = await inkApi.status(id, epoch)
         if (!outbox.active(id) || active.current !== outbox || !outbox.read().slots.get(id)) return
         if (status.absent || status.deviceReady) {
-          if (status.failure || status.delivery || status.component || (record.deviceApplied ? !status.deviceReady : !status.absent)) {
+          if (status.absent && status.deviceReady || status.failure || status.delivery || status.component || (record.deviceApplied ? !status.deviceReady : !status.absent)) {
             result = { text: '', delivery: 'unanswered', failure: 'stale' }
             report(result)
             refresh()
             return
           }
+          if (status.absent && !record.prepare && !record.deviceApplied && record.command.action.kind === 'chat') {
+            const { input, prepare } = prepareInkSettings(ink, record.command.action, view?.profile?.name, id)
+            if (prepare) record = { command: { ...record.command, action: input }, prepare }
+          }
         } else known = status
       }
       let reply = known ?? await inkApi.execute(record.command)
       if (!outbox.active(id)) return
-      if (record.prepare && reply.deviceReady === true && !known) {
+      if (record.prepare && (reply.deviceOffer || reply.deviceReady === true) && !known) {
         const applied = await record.prepare(reply)
-        if (!applied || !outbox.active(id)) { result = undefined; return }
+        if (!applied || !outbox.active(id)) {
+          if (outbox.active(id)) refresh()
+          result = undefined
+          return
+        }
         record = { command: { ...record.command, action: applied }, deviceApplied: true }
         reply = await inkApi.execute(record.command)
         if (!outbox.active(id)) return
@@ -258,8 +293,16 @@ export function useInkThread() {
     } finally { outbox.checked(id, receipt) }
   }
   function submit(record: Submission, retry = false) {
+    const action = record.command.action
+    // Cancellation belongs to a specific live offer, even while another
+    // picture is in flight. It must never reopen its consumed approval.
+    const cancelling = action.kind === 'actionCancel' && view?.turns.some(turn =>
+      turn.id === action.offerId && (turn.reply.component?.kind === 'action' ||
+        turn.id === view.coverQuestionId && turn.reply.component?.kind === 'books') ||
+      turn.pending && turn.id === view.pendingReplacement?.turnId && view.pendingReplacement.offerId === action.offerId)
+    if (!retry && action.kind === 'actionCancel' && !cancelling) return false
     if (active.current !== outbox || !view || record.command.epoch !== epoch || !navigator.onLine ||
-      !retry && pending && !ordinaryChat(record.command.action) || !outbox.start(record, retry)) return false
+      !retry && pending && !cancelling && !ordinaryChat(action) || !outbox.start(record, retry)) return false
     interrupt()
     setNotice('')
     if (record.command.action.kind === 'redeem') credits.track(record.command.id)
@@ -269,16 +312,19 @@ export function useInkThread() {
   function send(action: InkAction) {
     if (!view) return false
     const next = command(epoch, action)
-    const { input, prepare } = prepareInkSettings(ink, action, view.profile?.name, next.id)
+    bindDrawing(next, rows)
+    const { input, prepare } = prepareInkSettings(ink, next.action, view.profile?.name, next.id)
     next.action = input
-    bindDrawing(next, rows, view.profile?.name ?? '小墨')
     return submit({ command: next, prepare })
   }
-  const unlisted = retries.filter(r => !local.slots.get(r.command.id)?.turn.message)
+  const unlisted = retries.filter(({command}) => {
+    const row = local.slots.get(command.id)?.turn
+    return !row || !row.message && !row.attachmentNames?.length && !(command.action.kind === 'chat' && command.action.image)
+  })
   return {
-    view, turns, displayed, composing, opening, profileChoice, coverQuestionId, notice, setNotice, react, considering, pending, send, ephemeral,
+    view, turns, displayed, composing, opening, profileChoice, coverQuestionId, notice, setNotice, react, considering: considering || !!typing, pending, send, ephemeral,
     older, loadingOlder, olderFailed, sending: local.sending, watchHistory,
-    retryOne,
+    retryOne, cancelDevice, deviceBusy: !!deviceBusy && deviceBusy === view?.cancellableDevice,
     retry: view && retries.length ? () => { submit(unlisted[0] ?? retries[0], true) } : undefined,
     retryNotice: unlisted.length,
     uncertainCount: retries.length,

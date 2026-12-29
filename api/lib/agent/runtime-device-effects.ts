@@ -1,7 +1,7 @@
 import { prisma } from '../prisma.js'
 import { deviceChapterActions } from '../../../shared/contracts/agent-device-chapter.js'
 import { nextDeviceEffect, type DeviceEffectCursor, type DeviceEffectIntent } from '../../../shared/contracts/agent-device-effect.js'
-import { executionSnapshotSchema } from './runtime-state.js'
+import { verifyExecutionFrame } from './runtime-state.js'
 import { runtimeError, type RuntimeTx } from './runtime-common.js'
 import { withRunLease, type RunLeaseToken } from './runtime-lease.js'
 
@@ -10,12 +10,12 @@ export type DeviceEffectState = 'progress' | 'waiting' | 'stopped'
 type AdvanceResult = { state: DeviceEffectState; cursor: DeviceEffectCursor }
 type EffectInput = { sequence: number; cursor: Pick<DeviceEffectCursor, 'revision' | 'snapshotHash'>; intent: DeviceEffectIntent }
 
-async function currentCursor(db: Pick<RuntimeTx, 'agentExecutionFrame' | '$queryRaw'>, taskRootId: string) {
+async function currentCursor(db: Pick<RuntimeTx, 'agentExecutionFrame' | 'agentExecutionOutbox' | '$queryRaw'>, taskRootId: string) {
   const row = await db.agentExecutionFrame.findFirst({
-    where: { taskRootId }, select: { revision: true, snapshotHash: true, snapshot: true }, orderBy: { revision: 'desc' },
+    where: { taskRootId }, orderBy: { revision: 'desc' },
   })
   if (!row) return runtimeError('RUNTIME_STATE_REQUIRED', '任务还没有可继续的持久检查点。')
-  const state = executionSnapshotSchema.parse(row.snapshot)
+  const { state } = await verifyExecutionFrame(db, taskRootId, row.revision, row)
   let index = state.messages.length - 1
   while (index >= 0 && state.messages[index].role === 'tool') index--
   const last = state.messages.at(-1)

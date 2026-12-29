@@ -1,3 +1,4 @@
+import { noAction, project } from './ink-assistant-personal.fixture.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, unlink } from 'node:fs/promises'
 import type { Prisma, PrismaClient } from '@prisma/client'
@@ -6,7 +7,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { allowPublicUploadDirectory, writePublicUploadFile } from '../../api/lib/public-upload-files.js'
 import { accountRestriction } from '../../api/lib/ink-assistant/account-context.js'
 import { picturePath, readArt, readUpload, uploadPath } from '../../api/lib/ink-assistant/private-art.js'
-import { finalizeAvatar, profileAvatarAction, profileAvatarRequest, readAvatarPreview,
+import { finalizeAvatar, profileAvatarAction, readAvatarPreview,
   type ProfileAvatarOffer } from '../../api/lib/ink-assistant/profile-avatar.js'
 import type { RecordEntry } from '../../api/lib/ink-assistant/store.js'
 
@@ -57,13 +58,13 @@ function harness() {
 it.each(['把这张图设为我的公开头像', '帮我把这张图片设置成我的头像', '替我把头像换成刚才生成的那张图',
   '用这张当头像', '就用你刚才画的那张图作为我的账号头像', '这张就用作头像', '用这张照片做墨域的个人头像',
   '设置头像', '小墨，把我的头像改成这张吧', '将刚刚上传的图片设成个人主页的头像', '设为头像', '请换成公开头像'])(
-  'recognizes the direct author instruction %s', input => expect(profileAvatarRequest(input)).toBe(true))
+  'recognizes the direct author instruction %s', async input => expect((await project(input, 'account_avatar_preview', {})).request).toMatchObject({ kind: 'preview' }))
 
 it.each(['头像怎么样', '如何换头像', '别改我的头像', '我不想把这张设为头像', '能把这张图设置为头像吗？',
   '帮我生成一张头像', '小墨帮我画个头像', '帮我把这张图片改成头像风格', '把头像画成圆形', '写一句台词“设为头像”',
   '“把这张设为头像”', '发一条私信：修改头像', '把这张图设为他的头像', '把这张图设为作品封面', '给女主换个头像',
   '用这个网址当头像 https://example.test', '把这张图设为头像，然后替我发帖', '上传我的头像到社区', '私信里说：请设置头像'])(
-  'does not infer publication from an unrelated prompt %s', input => expect(profileAvatarRequest(input)).toBe(false))
+  'does not infer publication from an unrelated prompt %s', input => noAction(input))
 
 it('previews the exact transformed main bytes without public storage and publishes the main and thumbnail only after confirmation', async () => {
   const app = harness()

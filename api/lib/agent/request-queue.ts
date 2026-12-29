@@ -56,6 +56,9 @@ export async function listQueuedRequests(userId: string, sessionId: string): Pro
   }) : null
   const liveInput = lastInput?.payload as unknown as StartAgentLoopRunRequest | undefined
   const liveInputMessageId = lastInput ? liveRunMessageId(lastInput.id, liveInput?.clientRequestId) : undefined
+  const liveInputRevision = lastInput && latest ? await prisma.agentQueuedRequest.count({
+    where: { userId, sessionId, status: 'in_run_cancelled', error: { not: null }, ...deliveryTarget(latest.id) },
+  }) : 0
   const liveInputContinuationId = liveInput && lastInput?.status !== 'in_run_cancelled' && typeof liveInput.prompt === 'string'
     && isPlainRunContinuation(liveInput) ? liveInputMessageId : undefined
   const liveAttempts = roots.length ? await prisma.agentRun.findMany({ where: { userId, sessionId, taskRootId: { in: roots }, status: { in: ['queued', 'running', 'awaiting_approval'] } }, select: { taskRootId: true } }) : []
@@ -71,6 +74,7 @@ export async function listQueuedRequests(userId: string, sessionId: string): Pro
     }),
     ...sessionHistoryHead(session.updatedAt, latest),
     ...(liveInputMessageId ? { liveInputMessageId } : {}),
+    ...(liveInputRevision ? { liveInputRevision } : {}),
     ...(liveInputContinuationId ? { liveInputContinuationId } : {}),
   }
 }
@@ -153,7 +157,8 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
   await assertGovernanceAllowed(userId, 'agent')
   if (raw.resumeRunId) throw conflict()
   return withUserRunLock(userId, async () => {
-    const input = startAgentLoopRunSchema.parse(raw)
+    let input = startAgentLoopRunSchema.parse(raw)
+    if (input.contextRefs?.length) input = (await import('./context-refs.js')).validateSelection(input)
     const session = await ownedSession(userId, input.sessionId)
     if (session.novelId !== input.novelId) throw new DataAccessError(400, 'VALIDATION_ERROR', '会话与作品不匹配。')
     await assertManagedAttachmentsAccess(input.attachments, userId)
@@ -166,6 +171,9 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
       const prior = await tx.agentQueuedRequest.findUnique({ where: { id } })
       if (prior) {
         if (prior.userId !== userId || prior.sessionId !== session.id) throw conflict()
+        const previous = prior.payload as Record<string, unknown>
+        if (runtimeJson(previous.contextRefs ?? []).hash !== runtimeJson(input.contextRefs ?? []).hash ||
+          input.contextRefs?.length && (previous.prompt !== input.prompt || previous.publicWebQuestion !== input.publicWebQuestion)) throw conflict()
         if (liveInputStatuses.includes(prior.status)) {
           const saved = prior.payload as Record<string, unknown>
           if (typeof saved.targetRunId !== 'string' || targetRunId && saved.targetRunId !== targetRunId
@@ -179,6 +187,7 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
         }
         return { id: prior.id }
       }
+      if (input.contextRefs?.length) await (await import('./context-refs.js')).checkedAgentRefs(userId, input, tx)
       inserted = true
       const request = { ...input, mode: 'build' as const }
       const consent = humanOrigin === 'http' ? await bindCurrentTaskGoalConsent(tx, userId, request) : null
@@ -186,7 +195,9 @@ export async function enqueueRequest(userId: string, id: string, raw: StartAgent
       // A simultaneous start in another tab must never acquire this author's grant.
       // Only an explicitly addressed live message can carry a reference
       // selection. A queued edit needs its own run to bind the write range.
-      const target = humanOrigin === 'http' && (!request.selection || targetRunId || requireActiveOnly)
+      const needsOwnExecution = request.contextRefs?.some(ref => ['web', 'skill', 'subagent', 'style', 'create_skill', 'create_style'].includes(ref.kind))
+      if (needsOwnExecution && (targetRunId || requireActiveOnly)) throw new DataAccessError(409, 'CONTEXT_REFERENCES_REQUIRE_NEW_RUN', '这些引用需要独立执行，请选择排队发送。')
+      const target = !needsOwnExecution && humanOrigin === 'http' && (!request.selection || targetRunId || requireActiveOnly)
         && (targetRunId || !request.taskApprovalTools?.length)
         ? await liveTarget(tx, userId, request, targetRunId) : null
       if (requireActiveOnly && !target) throw endedInputTarget()
@@ -272,6 +283,9 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
       // the original sender and independent dispatch fence intact.
       if (item.payload && typeof item.payload === 'object' && 'inkOrigin' in item.payload
         && prompt?.trim() === input.prompt.trim()) return {}
+      if (input.contextRefs?.length && prompt?.trim() !== input.prompt.trim()) {
+        throw new DataAccessError(409, 'CONTEXT_REF_CHANGED', '编辑会改变引用位置，请重新选择引用后发送。')
+      }
       const parsed = startAgentLoopRunSchema.parse({ ...input, prompt,
         ...(prompt?.trim() !== input.prompt.trim() ? { publicWebQuestion: undefined, taskApprovalTools: undefined } : {}) })
       data.payload = (admission ? withHumanAdmission(parsed, admission.grant.clientPlacementProtocol) : parsed) as Prisma.InputJsonValue
@@ -280,6 +294,8 @@ export async function actOnQueuedRequest(userId: string, sessionId: string, id: 
       const delivered = await prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-admission:${userId}`}, 0))::text`
         await lockNovelActiveScope(tx, input.novelId)
+        if (input.contextRefs?.some(ref => ['web', 'skill', 'subagent', 'style', 'create_skill', 'create_style'].includes(ref.kind))) throw conflict()
+        if (input.contextRefs?.length) await (await import('./context-refs.js')).checkedAgentRefs(userId, input, tx)
         const target = input.selection ? null : await liveTarget(tx, userId, input)
         return target ? addLiveMessage(tx, userId, id, { ...input, taskApprovalTools: undefined }, target, revision) : null
       })

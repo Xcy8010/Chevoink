@@ -17,6 +17,7 @@ export type ReconciliationRow = {
 }
 export type GovernanceReconciliation = {
   state: import('./admin-yunshu-usage.js').AdminYunshuOperations['state']
+  accessFailure?: import('./admin-yunshu-usage.js').AdminYunshuOperations['accessFailure']
   retryAt?: string
   paginationComplete: boolean
   observedAt: string | null

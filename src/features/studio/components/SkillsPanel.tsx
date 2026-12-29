@@ -1,3 +1,4 @@
+import { TopActions, BlankSlate, SlidingFilters, ToolSearch } from '@/features/studio/Handheld'
 import { LibraryTip } from './LibraryTip'
 import { useState } from 'react'
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -92,7 +93,16 @@ export default function SkillsPanel({ novelId, chapters, model, className }: {
   const work = settings.data
   const other = styles.data?.otherStyles?.find(item => item.id === sampleId)
   return <section className={cn('flex h-full min-h-0 flex-col bg-[var(--surface-default)] text-[var(--text-primary)]', className)} aria-label="作品技能">
-    <header className="flex shrink-0 flex-wrap items-center gap-1 px-3 pb-2 pt-3">
+    {(typeof window!=="undefined"&&window.innerWidth<768)?<>
+  <TopActions>
+    <button type="button" aria-label={library?'新建文笔':'新建技能'} onClick={()=>library?select('new'):open('create')}><Plus/></button>
+    <button type="button" aria-label="更多设置" onClick={()=>open('settings')}><MoreHorizontal/></button>
+  </TopActions>
+  <div className="ink-skills-switch">
+   <SlidingFilters name="作品技能分类" labels={['技能','文笔库']} value={library?'文笔库':'技能'} change={s=>client.setQueryData(['studio-skills-library-tab'],s==='文笔库')}/>
+   {!library&&<button className="ink-import" aria-label="导入技能" onClick={()=>open('import')} type="button"><Import size={20}/>导入</button>}
+  </div>
+  </>:<header className="flex shrink-0 flex-wrap items-center gap-1 px-3 pb-2 pt-3">
       <div className="studio-library-tabs mr-auto bg-[var(--surface-muted)]" data-library={library}>
         {['技能','文笔库'].map((label,i) => <button key={label} aria-pressed={library === Boolean(i)} onClick={() => {
           client.setQueryData(['studio-skills-library-tab'], Boolean(i))
@@ -102,7 +112,7 @@ export default function SkillsPanel({ novelId, chapters, model, className }: {
       <button className={action} onClick={() => library ? select('new') : open('create')}><Plus size={16}/>{library ? '新建文笔' : '新建'}</button>
       {!library && <button className={action} onClick={() => open('import')}><Import size={15}/>导入</button>}
       <button aria-label="更多设置" className={action} onClick={() => open('settings')}><MoreHorizontal size={17}/></button>
-    </header>
+    </header>}
     <div key={String(library)} className="studio-library-page flex min-h-0 flex-1 flex-col">
     {library ? <div className="scrollbar-none min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4">
       {styles.isPending ? <StudioPaneSkeleton label="正在读取文笔库"/> : styles.error ?
@@ -111,9 +121,9 @@ export default function SkillsPanel({ novelId, chapters, model, className }: {
           <PublicStyles novelId={novelId} workspace={styles.data} currentName={currentStyleName(styles.data)}/>
         </>}
     </div> : <>
-      <label className="mx-3 mb-1 mt-1 flex h-9 shrink-0 items-center gap-2 rounded-[10px] bg-[var(--studio-inset-bg)] px-3 text-[var(--text-secondary)]">
+      {(typeof window!=="undefined"&&window.innerWidth<768)?<ToolSearch value={search} set={setSearch} placeholder="搜索技能"/>:<label className="mx-3 mb-1 mt-1 flex h-9 shrink-0 items-center gap-2 rounded-[10px] bg-[var(--studio-inset-bg)] px-3 text-[var(--text-secondary)]">
         <Search size={15}/><input type="search" aria-label="搜索技能" placeholder="搜索技能" value={search} onChange={e => setSearch(e.target.value)} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none"/>
-      </label>
+      </label>}
       <div className="scrollbar-none min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4">
         {invites.data?.received.filter(i => i.status === 'pending').map(i => <div key={i.id} className="border-b border-[var(--border-subtle)] py-3 text-sm">
           <p>{i.counterpart.nickname} 分享了「{i.skillName}」</p>{i.message}
@@ -124,7 +134,7 @@ export default function SkillsPanel({ novelId, chapters, model, className }: {
           })}>安装</button><button disabled={edit.isPending} className={action} onClick={() => edit.mutate(async () => client.setQueryData(['agent','skill-share-invites'], await declineSkillShareInviteApi(i.id)))}>拒绝</button>
         </div>)}
         {skills.isPending ? <StudioPaneSkeleton label="正在读取技能"/> : skills.error ? <button className={action} onClick={() => void skills.refetch()}>读取失败，重新加载</button> :
-          !visible.length && <p className="py-8 text-center text-sm text-[var(--text-secondary)]">{search ? '没有找到相关技能' : '还没有技能'}</p>}
+          !visible.length && ((typeof window!=="undefined"&&window.innerWidth<768)?<BlankSlate icon={Wrench} title={search?"没有找到相关技能":"还没有技能"} text={search?"换个关键词试试。":"新建或导入技能，留给这部作品使用。"} onClick={search?null:()=>open("create")} action="新建技能"/>:<p className="py-8 text-center text-sm text-[var(--text-secondary)]">{search ? '没有找到相关技能' : '还没有技能'}</p>)}
         {[false,true].map(builtin => {
           const items = visible.filter(item => (item.source === 'builtin') === builtin)
           return items.length > 0 && <section key={String(builtin)}>

@@ -1,0 +1,44 @@
+# Archiving historical Agent stream events
+
+[简体中文](./AGENT-EVENT-ARCHIVE.md)
+
+This is an explicit maintenance command. A release does not convert data, install schedules, migrate tables or provision storage. Production writes, access to real content, database copies and scheduling each require appropriate authorization. Production eligibility and savings remain unmeasured.
+
+## Retention and boundaries
+
+- The legacy loop in `loop.ts` persists `text.delta` and `reasoning.delta` through `RunEventBus.emit`. Commit `9f488629` introduced cumulative draft previews using `emitTransient`. Earlier `tool.delta` events tracked argument length only. Preview activity cannot establish stored volume.
+- Preserve original rows by default. This maintenance policy chooses 30 days as the minimum time in the original representation, measured against database UTC for completion, last update and last event. It sets no content deletion deadline. Only a single successful protocol-0 loop without a task root can qualify. Match author, novel, session and run together. Holds include bans, safety records, governance disputes, refunds, active work in the session, leases, queues, linked work, pauses, approvals, errors, recovery, unknown events and missing evidence. Check external legal holds separately.
+- Require one provider-reported request per original turn. Check scope, frozen pricing, model tier, reservations, usage, charge and `usage:<id>` ledger entry. Use the existing exact pricing functions in read-only mode. Preserve shortfalls, missing prices, estimates, retries, unresolved or duplicate requests and ambiguous exemptions. No requoting, reopening, dispatch or billing.
+- Concatenated deltas must exactly match a single channel in that assistant message. Text must also match the sole later non-reasoning `text.final`. Skip normalization differences, extra fields, unsupported timestamps and missing originals. Comparison stays within the authorized process. This adds no content endpoint, external copy, logging of text, cache or text index.
+- Tool calls and results, approvals, messages, terminal events, account and token records, work products, checkpoints, execution frames, `execution.state.saved`, projections and original hashes are untouched. `runtime-event-projection.ts` validates the source and event hashes for durable runs separately. The unique `(run_id,seq)` key and `(type,created_at)` index remain unchanged. The command never deletes rows or triggers the `agent_event_projections.event_id` delete cascade.
+- Legacy SSE uses `events.ts` with a fixed end sequence and batches of up to 256. Each page checks owner and main-run scope. Transient sequence gaps are valid. Existing visibility filters, sync frames and live subscriptions remain in place. Interruptions, corruption and ownership changes cannot manufacture completion. Run details, analytics, approvals, recovery, timing and Ink task history use their original event types or messages. Subtask logs exclude both delta types. New direct readers must use the decoder or explicitly select unaffected types.
+
+## Format and verification
+
+The row retains its id, run_id, seq, type and created_at. The `ae1` payload array holds milliseconds, message ID, flags, data and SHA-256 checksum. The checksum binds row identity, original fields and encoding. It detects accidental damage and offers no authentication against malicious database writers. Longer sequences may use Brotli with a 16 KiB output limit. Short deltas reuse row fields and omit repeated keys. Each row decodes independently. Round-trip and compare every field in memory. Require at least 10% savings including metadata in both serialized JSON and PostgreSQL column size. Read back, decode and compare in the same transaction. Existing access and cascade policies remain authoritative. No copy survives through this facility after source removal.
+
+## Preview, verify and restore
+
+1. Confirm authorization and deployment identity. Every reader and at least one rollback build must understand `ae1`. Verify an encrypted backup, isolated recovery rehearsal, space, WAL headroom and audit controls through the existing authorized backup process. Supply only a protected `AGENT_EVENT_MAINTENANCE_URL` outside source and command lines. Use a dedicated least-privileged role with read access for previews. Execution also needs event payload updates and relevant row-lock permissions. Disable parameter logging, debug traces and external telemetry.
+2. Use the pinned Node version and installed tsx from the repository root. Replace identifiers with the authorized scope. Each command handles one message in one run. Omitting write arguments selects a read-only transaction.
+
+```sh
+node --import tsx scripts/agent-event-archive.ts --user USER --novel NOVEL --session SESSION --run RUN --after 0
+node --import tsx scripts/agent-event-archive.ts --user USER --novel NOVEL --session SESSION --run RUN --after 0 --verify
+node --import tsx scripts/agent-event-archive.ts --user USER --novel NOVEL --session SESSION --run RUN --after 0 --restore
+```
+
+3. Inspect the run inventory in `summary`. Pages cover `first` through `endExclusive` excluding the upper bound. Pass `nextAfter` as the next cursor until null. Archive and restore previews produce separate `manifest` values. Obtain `original` with `--verify` on the **isolated restore of the protected backup**. Compare with read-only verification of the target page. Verification checks decoding and original fields. Previews additionally check message authority. Digest equality establishes page agreement only. The tool cannot establish backup provenance or recovery of the entire database. Rehearse archive, verify, restore and verify on the isolated copy first.
+4. Only after those checks and explicit authorization, append `--confirm MANIFEST --backup-drill ORIGINAL` to the corresponding archive or restore preview. A message is atomic, with limits of 4096 selected rows and 4 MiB of JSON, updated in groups of up to 128. Oversized pages, more than 4096 usage records, contention or discrepancies stop conversion or retain the page. Serializable transactions, immediate row locks and conditional original-payload updates protect changes. Reconcile changes in state, manifest or originals. Keep restricted audit evidence of operation ID, scope, hashes, counts, timestamps and result under existing retention policy.
+5. On failure, timeout or uncertain acknowledgement, never infer rollback, automatically retry or replay work. Verify and preview the same scope and cursor. Compare `original`, `summary.packed`, `archived` and `candidates`. Preserve the database and backup for manual reconciliation on corruption, holds or discrepancies. No delete, evidence overwrite or hold override is provided.
+6. Before rolling back to older readers, restore every affected page and verify `summary.packed = 0` for each run, matching semantic hashes and complete maintenance records. Keep compatible readers if coverage is uncertain, a hold prevents restoration or compressed rows remain. Execution frame deltas have separate rollback requirements.
+
+## Acceptance and capacity
+
+`node --import tsx scripts/benchmark-agent-event-archive.ts` measures synthetic JSON bytes and elapsed time only. Unit suites are `tests/unit/agent-event-archive.test.ts` and `tests/unit/agent-event-replay-pages.test.ts`. On a preflight-verified isolated PostgreSQL instance use `tests/integration/agent-event-archive.test.ts` and `tests/integration/agent-event-journal.test.ts`. Check concurrency, corruption, approvals, shortfalls, disconnects, slow clients, cursors, deletion and round trips.
+
+`summary.bytes` and delta, tool, final and other subtotals measure payload column sizes. `sourceBytes` and `storedBytes` cover the changed set. Account separately for indexes, free space, dead tuples, TOAST and WAL. Updates may temporarily increase usage. Physical disk space may remain allocated after payload shrinkage. Measure authorized representative samples before deciding on scale and frequency. Synthetic measurements and historical table totals cannot establish actual savings.
+
+## Protocol 0 replay boundary
+
+Replay binds original and packed public events to the stored run, sequence and type. Pages must advance strictly and may contain preview gaps. Corruption aborts the page without a synthetic completion. Private `review.replacement.*` authorization, claim, observation, completion and failure evidence stays with its original verifier. Neither SSE nor history or ordinary messages expose it. The scan boundary includes these rows and continues across private-only pages. Reconnect from the last delivered public event. A synthetic finish requires unchanged ownership, a stable tail, terminal task status and a valid usage receipt. Read task details when usage is missing. Never substitute zero or create settlement evidence.

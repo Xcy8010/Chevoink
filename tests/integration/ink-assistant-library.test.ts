@@ -1,10 +1,11 @@
+import { queryFor } from '../../api/lib/ink-assistant/lookup-tools.js'
 import type { PrismaClient, Prisma } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { expect, it } from 'vitest'
 import '../../api/lib/agent/story-memory.js'
 import { prisma } from '../../api/lib/prisma.js'
 import { studioBridge } from '../../api/lib/ink-assistant/workspace.js'
-import { libraryRequest } from '../../api/lib/ink-assistant/catalog-query.js'
+import { discover, nativeCall, queueTools } from '../unit/ink-assistant-native.fixture.js'
 import { readAccountInsights } from '../../api/lib/ink-assistant/account-insights.js'
 import { readableSource } from '../../api/lib/ink-assistant/history.js'
 import { createInkService } from '../../api/lib/ink-assistant/service.js'
@@ -46,30 +47,32 @@ it('reads an account across books and pages without leaking another author, arch
     const f = fixture()
     const service = createInkService({ ...f, studio: { ...studio, plan: f.studio.plan, access: f.studio.access } })
     await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
-    async function ask(text: string) {
+    async function ask(text: string, ...queries: object[]) {
+      queueTools(f, [queries.map(query => nativeCall('ink_find', query))])
       const reply = await service.execute(owner, command({ kind: 'chat', text, novelId: first }))
       expect(reply.delivery).toBeUndefined()
-      const facts = f.model.prepare.mock.calls.at(-1)![0].messages[1].content
-      expect(facts).not.toMatch(/其他账号|已归档|隐藏的分支|旧会话|旧作品|未请求/u)
-      expect(facts).not.toContain(second)
-      return JSON.parse(facts.slice(facts.indexOf('{'))).墨域资料
+      const facts = f.model.prepare.mock.calls.at(-1)![0].messages.filter(m => m.role === 'tool')
+      expect(JSON.stringify(facts)).not.toMatch(/其他账号|已归档|隐藏的分支|旧会话|旧作品|未请求/u)
+      expect(JSON.stringify(facts)).not.toContain(second)
+      expect(facts).toHaveLength(queries.length)
+      return Object.assign({}, ...facts.map(m => JSON.parse(m.content).data))
     }
-    const result = await ask('我有哪些作品和任务会话？')
+    const result = await ask('我有哪些作品和任务会话？', { area: 'books' }, { area: 'sessions' })
     expect(result.作品.总数).toBe(2)
     expect(result.作品.本页).toContainEqual(expect.objectContaining({ 书名: '白昼', 章节数: 1, 最近修改: expect.objectContaining({ 标题: '终点站' }) }))
     expect(result.任务会话.总数).toBe(13)
     expect(result.任务会话.本页).toHaveLength(12)
-    const rest = await ask('下一页')
+    const rest = await ask('下一页', { area: 'sessions', page: 2 })
     expect(rest.任务会话).toMatchObject({ 页码: 2, 总页数: 2, 总数: 13 })
     const names = [...result.任务会话.本页, ...rest.任务会话.本页].map(item => item.会话)
     expect(new Set(names).size).toBe(13)
-    const one = await ask('《白昼》的任务会话有哪些？')
+    const one = await ask('《白昼》的任务会话有哪些？', { area: 'sessions', book: '白昼' })
     expect(one.任务会话.总数).toBe(6)
-    const find = await ask('帮我找一下白昼这本书')
+    const find = await ask('帮我找一下白昼这本书', { area: 'books', book: '白昼' })
     expect(find.作品.本页).toMatchObject([{ 书名: '白昼', 创作会话数: 6 }])
     expect((await service.view(owner)).turns.at(-1)?.reply.component).toEqual({ kind: 'book', novelId: second, title: '白昼' })
-    expect((await ask('这是我自己的，启创墨域内的，你能看到吗？')).作品.本页).toMatchObject([{ 书名: '白昼' }])
-    expect((await ask('这本书的任务会话有哪些？')).任务会话.总数).toBe(6)
+    expect((await ask('这是我自己的，启创墨域内的，你能看到吗？', { area: 'books', book: '白昼' })).作品.本页).toMatchObject([{ 书名: '白昼' }])
+    expect((await ask('这本书的任务会话有哪些？', { area: 'sessions', book: '白昼' })).任务会话.总数).toBe(6)
     expect(await studio.booksNamed(owner, '其他账号')).toEqual([])
     expect(await studio.booksNamed(owner, '已归档')).toEqual([])
     expect(await studio.lookup(owner, '主会话1')).toMatchObject([{ novelId: second }])
@@ -115,19 +118,29 @@ it('projects only visible reports, saved plans, confirmed settings and final pro
       mode: 'act', action: 'workspaceAgent', agentType: 'writingOrchestrator', status: 'completed' } })
     await tx.agentArtifact.create({ data: { runId: another.id, title: '别的会话', artifactType: 'researchReport',
       summary: '不属于查证会话', content: '私有草稿' } })
-    for (const text of ['只看「查证」会话有哪些调研报告？', '只看当前会话有哪些调研报告？', '「不存在」有哪些调研报告？']) {
-      const result = await studio.library(owner, libraryRequest(text, novelId, sessionId)!)
+    const reportsQuery = (text: string, selection: { current?: 'session'; session?: string }) =>
+      queryFor({ area: 'reports', ...selection }, undefined, { kind: 'chat', text, novelId, sessionId })!
+    for (const [text, scope, matches] of [
+      ['只看「查证」会话有哪些调研报告？', { session: '查证' }, true],
+      ['只看当前会话有哪些调研报告？', { current: 'session' }, true],
+      ['「不存在」有哪些调研报告？', { session: '不存在' }, false],
+    ] as const) {
+      const result = await studio.library(owner, reportsQuery(text, scope))
       const copy = JSON.stringify(result.facts)
       expect(copy).not.toContain('别的会话')
-      expect(copy.includes('列车调研')).toBe(!text.includes('不存在'))
+      expect(copy.includes('列车调研')).toBe(matches)
     }
-    const named = libraryRequest('「查证」会话有哪些调研报告？')!
+    const named = reportsQuery('「查证」会话有哪些调研报告？', { session: '查证' })
     const pinned = await studio.library(owner, named)
     expect(pinned.session).toBe(sessionId)
     await tx.agentSession.update({ where: { id: sessionId }, data: { title: '备份' } })
     await tx.agentSession.update({ where: { id: different.id }, data: { title: '查证' } })
     expect((await studio.library(owner, { ...named, page: 2, session: pinned.session })).changed).toBe(true)
-    const limited = JSON.stringify((await studio.library(owner, libraryRequest('只列出《白昼》的角色卡和调研报告标题')!)).facts)
+    const limited = JSON.stringify(await Promise.all((['characters', 'reports'] as const).map(async area => {
+      const scope = queryFor({ area, book: '白昼', titleOnly: true }, undefined,
+        { kind: 'chat', text: '只列出《白昼》的角色卡和调研报告标题' })!
+      return (await studio.library(owner, scope)).facts
+    })))
     expect(limited).toContain('站长')
     expect(limited).toContain('列车调研')
     expect(limited).not.toMatch(/看守|不属于查证会话|摘要|摘录/u)
@@ -161,6 +174,44 @@ it('projects only visible reports, saved plans, confirmed settings and final pro
   })
 })
 
+it('pins the last visible chapter beyond the page and respects revoked directory access', async () => {
+  await isolated(async (tx, owner, other) => {
+    const studio = studioBridge(tx as PrismaClient)
+    const novelId = await book(tx, owner, '冬港')
+    const volume = await tx.volume.create({ data: { novelId, title: '序', orderIndex: 1 } })
+    const ids = Array.from({ length: 27 }, () => randomUUID())
+    await tx.chapter.createMany({ data: ids.map((id, i) => ({
+      id, novelId, authorId: owner, volumeId: volume.id, orderIndex: i + 1, orderInVolume: i + 1,
+      title: '潮水' + (i + 1), wordCount: 1000 + i, revision: i + 2, content: '不可读取正文',
+      archivedAt: i === 26 ? new Date() : null,
+    })) })
+    const query = { novelId, page: 1, chapters: {} }
+    const first = await studio.library(owner, query)
+    expect(first.facts).toMatchObject({ title: '潮水26', lastChapter: 26, words: 1025, revision: 27,
+      章节查询: { 页码: 1, 还有下页: true } })
+    expect(first.dependencies).toHaveLength(25)
+    expect(first.dependencies).toContainEqual(expect.objectContaining({ novelId, chapterId: ids[25] }))
+    expect(JSON.stringify(first.facts)).not.toMatch(/潮水25|潮水27|不可读取正文/u)
+    const next = await studio.library(owner, { ...query, page: 2 })
+    expect(next.facts).toMatchObject({ 章节查询: { 页码: 2, 还有下页: false, 条目: [
+      { 章节: '潮水25', 字数: 1024, 版本: 26 }, { 章节: '潮水26', 字数: 1025, 版本: 27 },
+    ] } })
+    expect(next.dependencies).toHaveLength(2)
+    expect((await studio.library(other, query)).dependencies).toEqual([])
+    await tx.volume.update({ where: { id: volume.id }, data: { archivedAt: new Date() } })
+    expect((await studio.library(owner, query)).facts).toEqual({ 章节查询: { 页码: 1, 还有下页: false, 条目: [] } })
+    await tx.volume.update({ where: { id: volume.id }, data: { archivedAt: null } })
+    await tx.agentPersonalization.create({ data: { userId: owner,
+      toolRules: [{ toolName: 'chapter_list_summaries', permission: 'deny' }] } })
+    for (const titleOnly of [true, false]) {
+      const denied = await studio.library(owner, { ...query, titleOnly })
+      expect(denied.restricted).toBeTruthy()
+      expect(denied.dependencies).toEqual([])
+      expect(denied.facts).toEqual({})
+    }
+  })
+})
+
 it('searches literal phrases across permitted works and never reads a different chapter after a switch', async () => {
   await isolated(async (tx, owner, other) => {
     const studio = studioBridge(tx as PrismaClient)
@@ -175,9 +226,18 @@ it('searches literal phrases across permitted works and never reads a different 
     const b = await add(owner, bookId, 2, '耳边只有铜铃和风。')
     await add(owner, editor, 1, '另一本书')
     await add(other, await book(tx, other, '听潮人'), 1, secret + '不属于我')
-    const ask = libraryRequest('列出《听潮人》的章节目录', editor)!
+    const ask = queryFor({ area: 'chapters', book: '听潮人' }, undefined, { kind: 'chat', text: '列出《听潮人》的章节目录', novelId: editor })!
     const index = await studio.library(owner, ask)
     const brief = JSON.stringify(index.facts)
+    expect(index.readTools).toContain('chapter_list_summaries')
+    expect(index.readTools).not.toContain('chapter_read')
+    expect(index.facts).toMatchObject({ title: b.title, lastVolume: 2, lastChapter: 1,
+      words: b.wordCount, revision: b.revision, updatedAt: b.updatedAt.toISOString() })
+    const titles = await studio.library(owner, { ...ask, titleOnly: true })
+    expect(titles.facts).toEqual({ 章节查询: { 页码: 1, 还有下页: false, 条目: [
+      { 作品: '听潮人', 卷号: 1, 章号: 1, 章节: a.title },
+      { 作品: '听潮人', 卷号: 2, 章号: 1, 章节: b.title },
+    ] } })
     expect(brief).toContain('重逢2')
     expect(brief).not.toMatch(/铜铃|开头|结尾|不属于我|另一本书/u)
     const matches = { page: 1, chapters: {}, keyword: secret }
@@ -233,9 +293,13 @@ it('checks direct and model-driven reads against the live author policy before p
     await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
     const ask = (text: string) => command({ kind: 'chat', novelId: editor, text })
     const direct = '看看《春汛》的第一章开头'
-    expect((await service.execute(owner, ask(direct))).text).toContain('权限')
-    expect((await service.execute(owner, ask('查一下「出海」的完整历史'))).text).toContain('权限')
-    expect(f.model.prepare).not.toHaveBeenCalled()
+    const chapter = nativeCall('chapter_read', { book: '春汛', index: 1, start: true })
+    queueTools(f, [[discover('chapter_read')], [chapter]])
+    await service.execute(owner, ask(direct))
+    expect(f.model.prepare.mock.calls.at(-1)![0].messages.at(-1)?.content).toContain('failed')
+    queueTools(f, [[nativeCall('ink_find', { area: 'task_history', session: '出海', view: 'messages' })]])
+    await service.execute(owner, ask('查一下「出海」的完整历史'))
+    expect(f.model.prepare.mock.calls.at(-1)![0].messages.at(-1)?.content).toMatch(/权限|授权/)
     expect(await studio.accountAllowed(other, ['chapter_read'])).toBe(true)
     const books = await studio.library(owner, { books: true, page: 1, keyword: '春汛' })
     expect(books.facts.作品).toMatchObject({ 本页: [{ 书名: '春汛' }] })
@@ -254,7 +318,7 @@ it('checks direct and model-driven reads against the live author policy before p
     })
     await changeRules([])
     const lookup = ask(direct)
-    f.post.mockResolvedValueOnce(receipt('木箱上有露水。'))
+    queueTools(f, [[discover('chapter_read')], [chapter]], '木箱上有露水。')
     expect((await service.execute(owner, lookup)).text).toContain('木箱')
     expect(JSON.stringify(f.model.prepare.mock.calls.at(-1))).toContain('沾着露水的木箱')
     expect(JSON.stringify(await service.view(owner))).toContain('木箱上有露水')
@@ -305,20 +369,25 @@ it('keeps the public nickname separate from personal address, and queries usage 
     await service.execute(owner, command({ kind: 'adopt', name: 'Nova', look: 'ink' }))
     const name = '云杉' + owner.slice(-4)
     const change = command({ kind: 'chat', text: '帮我把我的墨域账号昵称改成“' + name + '”。' })
-    f.post.mockResolvedValueOnce(receipt('改好了。'))
-    const result = await service.execute(owner, change)
-    expect(result).toMatchObject({ settingsChanged: 'profile', text: '改好了。' })
-    expect(await service.execute(owner, change)).toEqual(result)
+    queueTools(f, [[discover('account_profile_update')], [nativeCall('account_profile_update', { nickname: name })]])
+    const preview = await service.execute(owner, change)
+    expect(preview.component?.kind).toBe('action')
+    expect((await tx.user.findUniqueOrThrow({ where: { id: owner } })).nickname).toBe(owner.slice(-12))
+    const approval = command({ kind: 'actionConfirm', offerId: change.id })
+    const result = await service.execute(owner, approval)
+    expect(result.settingsChanged).toBe('profile')
+    expect(await service.execute(owner, approval)).toEqual(result)
     expect((await service.view(owner)).profile?.name).toBe('Nova')
-    expect(f.post).toHaveBeenCalledTimes(1)
+    expect(f.post).toHaveBeenCalledTimes(3)
     expect(f.store.read(owner).account.notes).toEqual([])
     expect((await tx.user.findUniqueOrThrow({ where: { id: other } })).nickname).toBe(other.slice(-12))
     const facts = await readAccountInsights(tx, owner, ['profile', 'usage', 'plan', 'credits', 'cards', 'periods', 'resets'])
     expect(facts).toMatchObject({ 个人资料: { 公开昵称: name }, 重置卡: { 可用张数: 0 },
       重置记录: { 本页: [] }, 套餐用量历史: { 本页: [] }, 创作区用量历史: { 本页: [] } })
     expect(JSON.stringify(facts)).not.toMatch(/test-only|[a-f0-9]{8}-[a-f0-9]{4}-|小墨/u)
+    queueTools(f, [[discover('account_usage_get')], [nativeCall('account_usage_get', { sections: ['cards', 'resets'] })]])
     await service.execute(owner, command({ kind: 'chat', text: '我的重置卡还剩几张？查看重置记录。' }))
-    const input = f.model.prepare.mock.calls.at(-1)![0].messages[1].content
+    const input = f.model.prepare.mock.calls.at(-1)![0].messages.at(-1)!.content
     expect(input).toContain('重置记录')
     expect(input).not.toContain(name)
     expect(await tx.creditAccount.findUnique({ where: { userId: owner } })).toBeNull()

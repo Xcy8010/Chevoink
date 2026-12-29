@@ -94,7 +94,7 @@ function workspace() {
 }
 
 it('saves author edits without deciding reviews and restores A pending body/plan/revision and session after A -> B -> A', async () => {
-  api.update.mockImplementation(async (_novel, _chapter, input) => ({ ...draft, ...input, revision: 8, updatedAt: review.createdAt, wordCount: input.content.length } as Chapter))
+  api.update.mockImplementation(async (_novel, _chapter, input) => ({ ...draft, novelId: 'a', ...input, revision: 8, updatedAt: review.createdAt, wordCount: input.content.length } as Chapter))
   const hook = workspace()
   act(() => hook.result.current.edit('作者新输入'))
   await act(async () => { await hook.result.current.transition('b') })
@@ -148,14 +148,14 @@ it('preserves both pending reviews and remains in A when flushing a plan fails',
 
 it('saves newer author input using the returned revision before it can leave A', async () => {
   const first = deferred<Chapter>()
-  api.update.mockReturnValueOnce(first.promise).mockImplementationOnce(async (_novel, _chapter, input) => ({ ...draft, ...input, revision: 9, updatedAt: review.createdAt, wordCount: input.content.length } as Chapter))
+  api.update.mockReturnValueOnce(first.promise).mockImplementationOnce(async (_novel, _chapter, input) => ({ ...draft, novelId: 'a', ...input, revision: 9, updatedAt: review.createdAt, wordCount: input.content.length } as Chapter))
   const hook = workspace()
   act(() => hook.result.current.edit('第一批输入'))
   let switching!: Promise<void>
   act(() => { switching = hook.result.current.transition('b') })
   await act(async () => { await Promise.resolve() })
   act(() => hook.result.current.edit('保存期间的新输入'))
-  await act(async () => { first.resolve({ ...draft, content: '第一批输入', revision: 8, updatedAt: review.createdAt } as Chapter); await switching })
+  await act(async () => { first.resolve({ ...draft, novelId: 'a', content: '第一批输入', revision: 8, updatedAt: review.createdAt } as Chapter); await switching })
   expect(api.update.mock.calls.map(call => ({ revision: call[2].expectedRevision, content: call[2].content }))).toEqual([
     { revision: 7, content: '第一批输入' }, { revision: 8, content: '保存期间的新输入' },
   ])
@@ -165,7 +165,7 @@ it('saves newer author input using the returned revision before it can leave A',
 
 it('joins an existing auto save, then saves newer input with its real revision before navigating', async () => {
   const first = deferred<Chapter>()
-  api.update.mockReturnValueOnce(first.promise).mockImplementationOnce(async (_novel, _chapter, input) => ({ ...draft, id: 'unreviewed', ...input, revision: 9, updatedAt: review.createdAt } as Chapter))
+  api.update.mockReturnValueOnce(first.promise).mockImplementationOnce(async (_novel, _chapter, input) => ({ ...draft, novelId: 'a', id: 'unreviewed', ...input, revision: 9, updatedAt: review.createdAt } as Chapter))
   const hook = workspace()
   act(() => hook.result.current.edit('自动保存中的旧输入', 'unreviewed'))
   let saving!: Promise<void>, switching!: Promise<void>
@@ -173,7 +173,7 @@ it('joins an existing auto save, then saves newer input with its real revision b
   await act(async () => { await Promise.resolve() })
   act(() => hook.result.current.edit('自动保存后又输入'))
   expect(hook.navigate).not.toHaveBeenCalled()
-  await act(async () => { first.resolve({ ...draft, id: 'unreviewed', content: '自动保存中的旧输入', revision: 8, updatedAt: review.createdAt } as Chapter); await Promise.all([saving, switching]) })
+  await act(async () => { first.resolve({ ...draft, novelId: 'a', id: 'unreviewed', content: '自动保存中的旧输入', revision: 8, updatedAt: review.createdAt } as Chapter); await Promise.all([saving, switching]) })
   expect(api.update.mock.calls.map(call => ({ revision: call[2].expectedRevision, content: call[2].content }))).toEqual([
     { revision: 7, content: '自动保存中的旧输入' }, { revision: 8, content: '自动保存后又输入' },
   ])

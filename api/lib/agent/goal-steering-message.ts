@@ -7,10 +7,10 @@ export const LIVE_INPUT_REPLY_GUIDANCE = '作者在任务进行中发来了补�
 export const LIVE_INPUT_RESUME_GUIDANCE = '刚才的插话已回应。以作者最新要求为准，从已保存的进度继续。若作者缩小范围、暂停某项工作或改变顺序，立即按新要求调整，不再执行被取消的旧步骤。不要重复写入已经完成的内容。若上一轮只有文字中的工具调用格式，那不是执行回执；仅按实际提供的工具完成未执行的步骤。'
 export const LIVE_INPUT_CONTINUE_GUIDANCE = '作者只要求继续。直接从原任务的已保存进度接着做。像任务开头一样，用一句关于实际下一步的简短汇报开始，然后接着执行。无需单独确认，不重做已经完成的操作。'
 
-export function liveInputReference(input: Pick<StartAgentLoopRunRequest, 'prompt' | 'chapterId' | 'selection'>) {
+export function liveInputReference(input: Pick<StartAgentLoopRunRequest, 'prompt' | 'chapterId' | 'selection'> & { referenceData?: string }) {
   const range = input.selection?.start !== undefined && input.selection.end !== undefined
     ? ` [${input.selection.start},${input.selection.end})` : ''
-  return [input.prompt, input.chapterId && `作者当前查看的章节 chapterId=${input.chapterId}。此位置仅供理解补充消息。`,
+  return [input.prompt, input.referenceData, input.chapterId && `作者当前查看的章节 chapterId=${input.chapterId}。此位置仅供理解补充消息。`,
     input.selection?.text && `作者本次选区${range}：\n${input.selection.text}`].filter(Boolean).join('\n')
 }
 

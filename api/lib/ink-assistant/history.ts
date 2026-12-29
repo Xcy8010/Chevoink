@@ -22,7 +22,7 @@ export type Readable = {
 
 const inaccessible: InkReply = { text: '这里引用的内容已经变更，或是暂时无法查看。' }
 
-type HistoryAccess = Pick<StudioBridge, 'readable'> & Partial<Pick<StudioBridge, 'accountAllowed' | 'communityReadable' | 'memoryAccess'>>
+type HistoryAccess = Pick<StudioBridge, 'readable'> & Partial<Pick<StudioBridge, 'contextRefLabels' | 'accountAllowed' | 'communityReadable' | 'memoryAccess'>>
 
 function sources(row: RecordEntry) {
   return [...(row.communityRead?.refs ?? []), ...(row.communitySources ?? [])]
@@ -31,7 +31,17 @@ function sources(row: RecordEntry) {
 // Check the union first. Only split a denied batch by capability, never by
 // message. A missing verifier cannot turn a stored reply into authorization.
 async function privateAccess(studio: HistoryAccess, owner: string, records: RecordEntry[], display: boolean) {
-  const access = records.some(row => row.memoryAccess) ? await studio.memoryAccess?.(owner) : undefined
+  const invalidRefs = new Set<RecordEntry>()
+  const labels = new Map<RecordEntry, InkTurn['contextLabels']>()
+  const refs = records.flatMap(row => [...(row.contextRefs ?? []), ...(row.referenceSources ?? []).flatMap(source => source.refs)])
+  const names = refs.length && studio.contextRefLabels ? await studio.contextRefLabels(owner, refs).catch(() => new Map()) : undefined
+  for (const row of records) {
+    if (row.referenceSources?.some(source => source.refs.some(ref => !names?.has(ref)))) invalidRefs.add(row)
+    if (!row.contextRefs?.length) continue
+    if (!row.turn.message || !names || row.contextRefs.some(r => !names.has(r))) invalidRefs.add(row)
+    else labels.set(row, row.contextRefs.map(ref => ({ kind: ref.kind, offset: ref.offset, name: names.get(ref)! })))
+  }
+  const access = records.some(row => row.memoryAccess || row.inheritedMemory) ? await studio.memoryAccess?.(owner) : undefined
   const capabilities = new Map<RecordEntry, readonly string[]>(records.map(row => {
     const tools = recordReadTools(row)
     const component = row.turn.reply.component
@@ -52,7 +62,10 @@ async function privateAccess(studio: HistoryAccess, owner: string, records: Reco
   const unique = new Map(records.flatMap(row => row.communityRead && row.communityRead.owner !== owner
     ? [] : sources(row).flatMap(ref => ref.stamp ? [[ref.stamp, ref] as const] : [])))
   const current = unique.size ? await studio.communityReadable?.(owner, [...unique.values()]) : undefined
-  return (row: RecordEntry) => {
+  const allowed = (row: RecordEntry) => {
+    if (invalidRefs.has(row)) return false
+    if (row.inheritedMemory?.some(stamp => !access || access.version !== stamp.version ||
+        access.epoch !== stamp.epoch || access.ask && !stamp.approved)) return false
     const stamp = row.memoryAccess
     if (stamp && (!access || access.version !== stamp.version || access.epoch !== stamp.epoch || access.ask && !stamp.approved)) return false
     if (!stamp && (row.globalMemory?.list || row.globalMemory?.pending?.command.action === 'item' && row.globalMemory.pending.phase !== 'read')) return false
@@ -60,13 +73,14 @@ async function privateAccess(studio: HistoryAccess, owner: string, records: Reco
     if (row.communityRead && (row.communityRead.owner !== owner || !row.communityRead.refs.length)) return false
     return sources(row).every(ref => ref.stamp && current?.has(ref.stamp))
   }
+  return { allowed, labels }
 }
 
 // Persisted UI is a snapshot, never a permission. Resolve one page in
 // batches. Preserve the cursor without exposing the original turn.
 export async function readableTurns(studio: HistoryAccess, owner: string, records: RecordEntry[],
-  activity?: { active: ReadonlySet<string>; now?: number }, purpose: 'display' | 'context' = 'display'): Promise<InkTurn[]> {
-  const allowed = await privateAccess(studio, owner, records, purpose === 'display')
+  activity?: { active: ReadonlySet<string>; now?: number; version?: number; latest?: string }, purpose: 'display' | 'context' = 'display'): Promise<InkTurn[]> {
+  const { allowed, labels } = await privateAccess(studio, owner, records, purpose === 'display')
   const refs: ReadSet = { books: new Set(), sessions: new Set(), chapters: new Set() }
   for (const row of records) {
     if (row.hidden || !allowed(row)) continue
@@ -97,7 +111,12 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
   }
   const allow = refs.books.size || refs.sessions.size || refs.chapters.size || refs.assets?.size ? await studio.readable(owner, refs) : null
   return records.map(row => {
-    const { turn, scope, hidden, observation, delivery } = row
+    const { scope, hidden, observation, delivery } = row
+    const turn = { ...row.turn }
+    if (row.phase === 'unknown' || row.phase === 'done' && turn.reply.delivery ||
+        row.outcome === 'cancelled') delete turn.modelReadAt
+    delete turn.contextLabels
+    if (labels.has(row)) turn.contextLabels = labels.get(row)
     const masked = { at: turn.at, id: turn.id, reply: inaccessible }
     if (hidden || !allowed(row) || (scope && !allow?.books.has(scope))) return masked
     if (row.accountContext && protectedCopy(turn.reply.text, row.verifiedReward === true)) return masked
@@ -132,19 +151,47 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
       if (!current || !saved || saved.chapterId !== card.chapterId || saved.novelId !== card.novelId ||
         current.novelId !== card.novelId || current.savedAt !== saved.savedAt) return masked
     }
+    if (card?.kind === 'target' && !card.options.some(t => allow?.sessions.get(t.sessionId) === t.novelId)) return masked
+    if (card?.kind === 'books' && !card.options.some(b => allow?.books.has(b.id))) return masked
+    // Check access above, then suppress the source before any interactive
+    // card projection can revive an already delivered duplicate.
+    const work = activity && describeActivity(row, activity.active)
+    if (activity && row.answeredBy) {
+      return { ...turn, reply: { text: '' }, answeredBy: row.answeredBy, ...(work && { activity: work }) }
+    }
     if (card?.kind === 'target') {
       const options = card.options.filter(t => allow?.sessions.get(t.sessionId) === t.novelId)
       return options.length ? { ...turn, reply: { ...turn.reply, component: { ...card, options } } } : masked
     }
     // Choices authorize a single action. Do not revive spent or expired
     // controls when reading history on a second device.
+    if (activity?.version !== undefined && row.version !== activity.version &&
+      (card?.kind === 'action' || card?.kind === 'studio')) {
+      return { ...turn, reply: { ...turn.reply, component: undefined } }
+    }
+    if (activity && card?.kind === 'action' && (!row.actionOffer || row.actionConsumedBy || row.actionOffer.deadline <= (activity.now ?? Date.now()))) {
+      return { ...turn, reply: { ...turn.reply, component: undefined } }
+    }
     if (card?.kind === 'studio' && (!row.studioOffer || row.studioOffer.deadline <= (activity?.now ?? Date.now()))) {
       return { ...turn, reply: { ...turn.reply, component: undefined } }
     }
-    if (card?.kind === 'communitySend' && (!row.communitySendOffer || row.communitySendOffer.deadline <= (activity?.now ?? Date.now()))) {
+    const stale = activity?.latest !== undefined && activity.latest !== row.turn.id
+    const now = activity?.now ?? Date.now()
+    const pending = row.globalMemory?.pending
+    const created = row.offerCreatedAt ?? Date.parse(turn.at)
+    if (activity && (card?.kind === 'global-memory' && (stale || !pending || pending.id !== card.id ||
+        row.globalMemory?.owner !== owner || now < pending.at || now - pending.at >= 300000) ||
+        card?.kind === 'draftBook' && (stale || !row.confirmBookTitle || !Number.isFinite(created) || now < created || now - created > 300000) ||
+        card?.kind === 'authorModel' && (!row.authorModelOffer || row.authorModelOffer.owner !== owner ||
+          row.authorModelOffer.turnId !== turn.id || row.authorModelOffer.deadline <= now))) {
+      return { ...turn, reply: { text: '这条确认已过期，请重新发起预览。', plain: true } }
+    }
+    if (card?.kind === 'communitySend' && (!row.communitySendOffer || row.communitySendOffer.owner !== owner ||
+        row.communitySendOffer.turnId !== turn.id || row.communitySendOffer.deadline <= (activity?.now ?? Date.now()))) {
       return { ...turn, reply: { text: '发送预览已过期，请重新核对后再发送。', plain: true } }
     }
-    if (card?.kind === 'profileAvatar' && (!row.profileAvatarOffer || row.profileAvatarOffer.deadline <= (activity?.now ?? Date.now()))) {
+    if (card?.kind === 'profileAvatar' && (stale || !row.profileAvatarOffer || row.profileAvatarOffer.owner !== owner ||
+        row.profileAvatarOffer.turnId !== turn.id || row.profileAvatarOffer.deadline <= (activity?.now ?? Date.now()))) {
       return { ...turn, reply: { text: '头像预览已过期，请重新选择图片。' } }
     }
     if (card?.kind === 'books') {
@@ -158,10 +205,6 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
     if (activity && card?.kind === 'studio-limit' && row.offer &&
         (row.offer.usedBy || row.offer.deadline <= (activity.now ?? 0))) {
       return { ...turn, reply: { ...turn.reply, component: { ...card, next: card.next.filter(n => n !== 'confirm-card') } } }
-    }
-    const work = activity && describeActivity(row, activity.active)
-    if (activity && row.answeredBy) {
-      return { ...turn, reply: { text: '' }, answeredBy: row.answeredBy, ...(work && { activity: work }) }
     }
     if (row.phase === 'cancel-pending') return { ...turn, withdrawing: true, ...(work && { activity: work }) }
     if (row.phase === 'pending') return { ...turn, pending: true, ...(work && { activity: work }) }
@@ -178,12 +221,29 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
   })
 }
 
+// Older derived rows retained the no-archive and account guards but no
+// tool ledger. Treat those receipts as display-only as well.
+export function privateReceipt(row: RecordEntry) {
+  return Boolean(row.privateReceipt || row.tools?.private || row.noArchive &&
+    (row.followUp && row.accountContext || row.readTools?.includes('account_preferences_get') ||
+      row.profileAvatarOffer || row.authorModelOffer || row.craftOffer))
+}
+
 // Carry the original permission boundaries through replies and subsequent
 // context. Never save an excerpt or an expanded copy of the original message.
 export function inheritAccess(entry: RecordEntry, rows: RecordEntry[]) {
   const guards = new Map<string, NonNullable<RecordEntry['dependencies']>[number]>()
   for (const ref of entry.dependencies ?? []) guards.set(sourceKey(ref), ref)
   for (const row of rows) {
+    if (row.memoryAccess || row.globalMemory || row.globalMemoryPrivate) {
+      entry.globalMemoryPrivate = true
+      entry.noArchive = true
+      const stamps = [...(entry.inheritedMemory ?? []), ...(row.inheritedMemory ?? []), ...(row.memoryAccess ? [row.memoryAccess] : [])]
+      if (stamps.length) entry.inheritedMemory = [...new Map(stamps.map(stamp => [JSON.stringify(stamp), stamp])).values()]
+    }
+    const witnesses = [...(row.referenceSources ?? []), ...(row.contextRefs?.length ? [{ source: row.turn.id, refs: row.contextRefs }] : [])]
+    if (witnesses.length) entry.referenceSources = [...new Map([...(entry.referenceSources ?? []), ...witnesses].map(w => [w.source, w])).values()]
+    if (privateReceipt(row)) entry.privateReceipt = entry.noArchive = true
     if (row.accountContext) entry.accountContext = true
     if (row.noArchive || row.accountContext) entry.noArchive = true
     if (row.communityPrivate) entry.communityPrivate = true
@@ -206,9 +266,13 @@ export function inheritAccess(entry: RecordEntry, rows: RecordEntry[]) {
   if (guards.size) entry.dependencies = [...guards.values()]
 }
 
-export async function contextFor(studio: StudioBridge, owner: string, records: RecordEntry[]) {
+export async function visibleContext(studio: StudioBridge, owner: string, records: RecordEntry[]) {
   const visible = await readableTurns(studio, owner, records, undefined, 'context')
-  return records.filter((_, i) => visible[i].reply !== inaccessible).slice(-6)
+  return records.filter((row, i) => !row.globalMemoryPrivate && !row.globalMemory && !row.memoryAccess && visible[i].reply !== inaccessible)
+}
+
+export async function contextFor(studio: StudioBridge, owner: string, records: RecordEntry[]) {
+  return (await visibleContext(studio, owner, records.filter(row => !privateReceipt(row)))).slice(-6)
 }
 
 export async function readableSource(studio: HistoryAccess, owner: string, row: RecordEntry) {

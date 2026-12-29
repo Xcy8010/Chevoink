@@ -14,10 +14,11 @@ export { resumeCandidate, resumeIntent }
 export { inspectResume, resumeResult } from './resume-tracking.js'
 export type { ResumePoint } from './resume-points.js'
 
-function authorized(request: string, delivery: Delivery) {
+function authorized(request: string, delivery: Delivery, confirmed = false) {
   const { queueId, prompt, sender, target } = delivery
   if (request !== queueId || !z.string().uuid().safeParse(request).success || !sender.trim() || delivery.mode !== 'delegate' ||
     delivery.targetRunId !== undefined || delivery.newSession !== undefined || delivery.query !== undefined) return false
+  if (confirmed) return true
   const intent = resumeIntent(addressedText(prompt.trim(), sender))
   return intent && !intent.needsSupplement && !intent.inspectOnly &&
     (!intent.book || intent.book === target.novelTitle) && (!intent.title || intent.title === target.title)
@@ -27,7 +28,7 @@ function authorized(request: string, delivery: Delivery) {
  * turn and the precise paused checkpoint chosen by the author. */
 export async function admitResume(db: PrismaClient, owner: string, request: string, delivery: Delivery): Promise<StudioState> {
   const point = delivery.resume
-  if (!point || !authorized(request, delivery)) return 'attention'
+  if (!point || !authorized(request, delivery, true)) return 'attention'
   const { prisma, DataAccessError } = await import('../prisma.js')
   const { lockNovelActiveScope } = await import('../data/novel-write-lock.js')
   const { assertStudioAccountAccess } = await import('../account-access.js')
@@ -59,7 +60,7 @@ export async function admitResume(db: PrismaClient, owner: string, request: stri
         if (legacy) return stale()
         return 'replay' as const
       }
-      if (account.name !== delivery.sender || !matchesAuthor(entry, delivery) || !await verifyResumeSource(tx, owner, entry, delivery)) return stale()
+      if (!authorized(request, delivery, !!entry.confirmedAction) || account.name !== delivery.sender || !matchesAuthor(entry, delivery) || !await verifyResumeSource(tx, owner, entry, delivery)) return stale()
       const source = await lockOwnedRun(tx, owner, sourceRunId)
       if (source.novelId !== delivery.target.novelId || source.sessionId !== delivery.target.sessionId ||
         !isDeepStrictEqual(await resumeCandidate(tx, owner, delivery.target), point)) return stale()

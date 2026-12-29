@@ -5,13 +5,84 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import type { AdminYunshuOperations as Payload, AdminYunshuOperationsQuery } from '../../shared/contracts/admin-yunshu-usage.js'
 import { adminYunshuOperationsFixture as fixture } from '../fixtures/admin-yunshu-operations'
+import { ApiClientError } from '../../src/app/api-client'
 const read=vi.hoisted(()=>vi.fn())
+vi.mock('../../src/features/admin/admin-shared', () => ({ useAdminSession: () => ({ admin: { id: 'synthetic' } }) }))
 vi.mock('../../src/features/admin/api',()=>({getAdminYunshuOperations:read}))
 import AdminYunshuOperations from '../../src/features/admin/components/AdminYunshuOperations'
 let client: QueryClient
 beforeEach(()=>{vi.clearAllMocks();client=new QueryClient({defaultOptions:{queries:{retry:false,gcTime:0}}});read.mockImplementation(async query=>fixture(query));vi.spyOn(document,'hasFocus').mockReturnValue(true)})
 afterEach(()=>{cleanup();client.clear();vi.restoreAllMocks();vi.useRealTimers()})
 const element=(view:AdminYunshuOperationsQuery['view'],period:'today'|'month'='today')=><QueryClientProvider client={client}><MemoryRouter><AdminYunshuOperations key={`${view}:${period}`} view={view} period={period}/></MemoryRouter></QueryClientProvider>
+
+function emptySnapshot(): Payload {
+  const data = fixture()
+  data.records = { ...data.records, items: [], total: 0, totalObserved: 0, totalPages: 1, hasMore: false }
+  data.health = { observation: 'no_samples', consumeCount: 0, refundCount: 0, errorCount: 0,
+    streamSuccessCount: 0, streamErrorCount: 0, unknownOutcomeCount: 0, durationSamples: 0,
+    lastSampleAt: null, p50Ms: null, p95Ms: null }
+  data.cost = { ...data.cost, deductionQuota: '0', refundQuota: '0', netQuota: '0', unknownDeductionCount: 0,
+    display: { ...data.cost.display, deduction: '0', refund: '0', net: '0' } }
+  return data
+}
+
+it('distinguishes a short page, a verified empty read and cached health after refresh failure', async () => {
+  read.mockResolvedValueOnce({ ...emptySnapshot(), paginationComplete: false })
+    .mockResolvedValueOnce(emptySnapshot()).mockRejectedValueOnce(new Error('offline'))
+  const view = render(element('health'))
+  const uncertain = '当前快照未见日志样本，需重新核实。'
+  const refresh = () => fireEvent.click(screen.getByRole('button', { name: '刷新云枢数据' }))
+  await screen.findByText(uncertain)
+  expect(screen.queryByText('消费记录')).toBeNull()
+  refresh()
+  await screen.findByText('该范围无日志样本')
+  expect(screen.getByText('消费记录').nextElementSibling?.textContent).toBe('0')
+  refresh()
+  await screen.findByText(uncertain)
+  expect(screen.queryByText('该范围无日志样本')).toBeNull()
+  view.rerender(element('health', 'month'))
+  await screen.findByText('1,400 ms')
+  expect(screen.getByText('消费记录').nextElementSibling?.textContent).toBe('38')
+  expect(screen.queryByText(uncertain)).toBeNull()
+})
+
+it('keeps stale zero fees distinct from verified zero deductions and the independent account balance', async () => {
+  read.mockResolvedValueOnce({ ...emptySnapshot(), state: 'stale' }).mockResolvedValueOnce(emptySnapshot())
+  render(element('cost'))
+  await screen.findByText('云枢扣费快照')
+  expect(screen.getAllByText('待核实')).toHaveLength(3)
+  expect(screen.queryByText('0 USD')).toBeNull()
+  expect(screen.getByText('18,014,398,509,481.986 USD')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '刷新云枢数据' }))
+  await screen.findByText('云枢实际扣费')
+  expect(screen.getAllByText('0 USD')).toHaveLength(3)
+})
+
+it('starts a different period on the first page when the parent keeps the same component', async () => {
+  const records = (period: 'today' | 'month') => <QueryClientProvider client={client}>
+    <MemoryRouter><AdminYunshuOperations view="records" period={period}/></MemoryRouter>
+  </QueryClientProvider>
+  const view = render(records('today'))
+  fireEvent.click(await screen.findByRole('button', { name: '下一页' }))
+  await screen.findAllByText('gateway-today-2')
+  view.rerender(records('month'))
+  await screen.findAllByText('gateway-month-1')
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ period: 'month', page: 1 }), expect.any(AbortSignal))
+})
+
+it('removes the authorized cost snapshot on local denial even across a later network error', async () => {
+  read.mockResolvedValueOnce(fixture()).mockRejectedValueOnce(new ApiClientError('private', 403)).mockRejectedValue(new Error('private'))
+  render(element('cost'))
+  await screen.findByRole('heading', { name: '云枢实际扣费' })
+  fireEvent.click(screen.getByRole('button', { name: '刷新云枢数据' }))
+  await screen.findByText('当前管理员无权查看此数据。')
+  expect(screen.queryByText('云枢实际扣费')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '刷新云枢数据' }))
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(3))
+  await screen.findByRole('button', { name: '刷新云枢数据' })
+  expect(screen.queryByText('云枢实际扣费')).toBeNull()
+  expect(screen.queryByText('private')).toBeNull()
+})
 
 it('shows normalized gateway reasons on the health and records views', async () => {
   read.mockImplementation(async query=>{

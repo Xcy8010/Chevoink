@@ -11,6 +11,7 @@ import type { Chapter, ChapterListItem, Comment, CommentTargetType, Conversation
 import { hasConfiguredPassword } from '../password.js'
 import { accountEmailAuthEnabled, requiresStudioPhoneVerification, studioPhoneVerificationExempt } from '../account-email-auth-scope.js'
 import { DataAccessError, prisma } from '../prisma.js'
+import { ensureNonEmptyText } from '../non-empty-text.js'
 
 // Creative scope only. Public readers and historical/moderation paths must not
 // inherit this predicate: import archival does not unpublish retained snapshots.
@@ -967,15 +968,7 @@ export function toCoverAsset(record: CoverAssetRecord): CoverAsset {
 
 
 
-export function ensureNonEmptyText(value: string, field: string): string {
-  const normalized = value.trim()
-
-  if (!normalized) {
-    throw new DataAccessError(400, 'VALIDATION_ERROR', `${field}不能为空。`)
-  }
-
-  return normalized
-}
+export { ensureNonEmptyText }
 
 
 
@@ -1068,6 +1061,7 @@ export async function recalculateNovelStats(tx: Prisma.TransactionClient, novelI
   const chapters = await tx.chapter.findMany({
     where: activeChapterScope(novelId),
     orderBy: { orderIndex: 'asc' },
+    select: { title: true, wordCount: true },
   })
 
   const latestChapter = chapters[chapters.length - 1] ?? null

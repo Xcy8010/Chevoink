@@ -4,9 +4,9 @@ import type { InkRepeat } from '../../../../shared/contracts/ink-assistant'
 import type { InkSessionState } from '../ink-context'
 import type { DraftScope } from './use-ink-draft'
 
-export const tabs = ['活动', '文件', '记忆', '自定义'] as const
+export const tabs = ['活动', '文件', '自定义'] as const
 export const repeatLabels: Record<InkRepeat, string> = { daily: '每天提醒', weekdays: '周一至周五提醒', weekly: '每周提醒' }
-type Selection = { tab: typeof tabs[number]; expanded?: string }
+type Selection = { tab: typeof tabs[number]; expanded?: string; memory?: boolean }
 type Preference = Selection & { open: boolean; full: boolean }
 const prefix = 'chevoink:ink:inspector:'
 const key = (owner: string, epoch: number) => prefix + owner + ':' + epoch
@@ -33,7 +33,7 @@ export function useInspectorSession(owner: string | null, epoch?: number) {
 function restore(storageKey: string): Preference | undefined {
   try {
     const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null')
-    const tab = tabs.find(name => name === saved?.tab)
+    const tab = saved?.tab === '记忆' ? '自定义' : tabs.find(name => name === saved?.tab)
     if (tab && typeof saved.full === 'boolean') return { tab, open: saved.open === true, full: saved.full }
   } catch { /* Use the activity tab if the stored preference is unavailable. */ }
 }
@@ -56,5 +56,28 @@ export function useInspector({ owner, identity, draft: scope, full, mini }: Host
     try { sessionStorage.setItem(storageKey, JSON.stringify({ tab: selection.tab, open, full })) }
     catch { /* In-memory navigation remains available. */ }
   }, [storageKey, selection.tab, open, full])
-  return { drawer, show, selection, select, carry: () => selections.set(scope, { ...selection, open: drawer, full: !full }) }
+  function setDrawer(on: boolean) {
+    if (!on) select(current => ({ tab: current.tab }))
+    show(on)
+  }
+  return { drawer, show: setDrawer, selection, select, carry: () => selections.set(scope, { ...selection, open: drawer, full: !full }) }
+}
+
+// The native back handler runs outside the chat's shadow root. Dispatch to
+// the focused editor first, preserving its own Escape and modal handling.
+export function dismissInkInspector() {
+  const root = document.getElementById('ink-dialog-layer')?.shadowRoot
+  if (!root) return false
+  const dialog = root.querySelector<HTMLDialogElement>('dialog[open]')
+  if (dialog) {
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    return true
+  }
+  const drawer = root.querySelector<HTMLElement>('[data-ink-phone] .drawer:not([hidden])')
+  if (!drawer) return false
+  if (!drawer.inert && !drawer.hasAttribute('data-composing')) {
+    const target = root.activeElement && drawer.contains(root.activeElement) ? root.activeElement : drawer
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  }
+  return true
 }

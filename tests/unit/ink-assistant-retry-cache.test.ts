@@ -59,6 +59,24 @@ describe('tab-scoped failed assistant submissions', () => {
     close?.()
   })
 
+  it('restores only the original text of an interrupted device handshake and never persists the receipt', async () => {
+    const box = open()
+    const stop = keepFailedChats(box, 'browser')
+    await ready()
+    const command = chat('设置问题')
+    command.action = { kind: 'chat', text: '设置问题', deviceCheck: true }
+    const request = { command, prepare: vi.fn() }
+    box.start(request, false)
+    const raw = cache.save.mock.calls.at(-1)![0]
+    expect(JSON.parse(raw)[0].command).toEqual({ ...command, action: { kind: 'chat', text: '设置问题' } })
+    expect(command.action.deviceCheck).toBe(true)
+    cache.save.mockClear()
+    box.finish({ command, deviceApplied: true }, 'uncertain')
+    expect(cache.save).not.toHaveBeenCalled()
+    expect(cache.clear).toHaveBeenCalled()
+    stop?.()
+  })
+
   it('persists a first send while the POST is still in flight without exposing a second send button', async () => {
     const box = open()
     const stop = keepFailedChats(box, 'browser')

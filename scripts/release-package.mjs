@@ -11,7 +11,10 @@ const digest = value => createHash('sha256').update(value).digest('hex')
 export function archiveRevision(revision, archive, root) {
   // Preserve committed LF bytes and owner-only archive modes. Git's default
   // tar mask creates group-writable source directories rejected by retention.
-  execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'tar.umask=0077', 'archive', '--format=tar.gz', `--output=${archive}`, revision], { cwd: root })
+  // Keep historical review evidence in Git. Shipping it would make every
+  // retired release look like a protected operator evidence directory.
+  execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'tar.umask=0077', 'archive', '--format=tar.gz', `--output=${archive}`,
+    revision, '--', '.', ':(top,exclude,literal)plan/evidence'], { cwd: root })
 }
 
 export function sourceManifest(revision, root) {

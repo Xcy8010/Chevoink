@@ -29,7 +29,14 @@ flock -n 9
 if [[ "$PUBLICATION" == api-only ]]; then
   WEB_INDEX_BEFORE=$(sha256sum "$WEB_ROOT/index.html" | cut -d' ' -f1)
 fi
-phase() { printf '{"revision":"%s","phase":"%s","at":"%s","publication":"%s"}\n' "$REVISION" "$1" "$(date -u +%FT%TZ)" "$PUBLICATION" >> "$JOURNAL"; }
+phase() {
+  local proof=''
+  if [[ "$1" == prepared ]]; then
+    [[ "$RUNTIME_HASH" =~ ^[a-f0-9]{64}$ ]]
+    proof=',"runtimeSha256":"'"$RUNTIME_HASH"'"'
+  fi
+  printf '{"revision":"%s","phase":"%s","at":"%s","publication":"%s"%s}\n' "$REVISION" "$1" "$(date -u +%FT%TZ)" "$PUBLICATION" "$proof" >> "$JOURNAL"
+}
 trap 'echo "[chevoink] release stopped; inspect $JOURNAL and actual paths/process before retrying" >&2' ERR
 PINNED_NODE=$(tr -d '\r\n' < .node-version)
 [[ "$PINNED_NODE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -121,6 +128,16 @@ npm run build:client
 verify_baseline
 [[ "$(snapshot_process)" == "$PROCESS_BEFORE" ]]
 printf '{"revision":"%s","archiveSha256":"%s"}\n' "$REVISION" "$ARCHIVE_HASH" > "$STAGE/.chevoink-release.json"
+# Bind the fresh, locked build to its own journal before touching the database
+# or stopping the running API. Do not bootstrap a proof from a retired copy.
+RUNTIME_HASH=$(node --input-type=module - "$APP_ROOT/app" "$REVISION" <<'JS'
+import { readFileSync } from 'node:fs'
+import { recordRuntimeProof } from './scripts/prune-application-copies.mjs'
+const hash = recordRuntimeProof({ root: process.argv[2], uid: process.getuid(), processes: () => [],
+  mountinfo: () => readFileSync('/proc/self/mountinfo', 'utf8') }, process.argv[3])
+process.stdout.write(hash)
+JS
+)
 phase prepared
 if [[ "$MIGRATION_PLAN" == "20261227080000_ink_assistant" || "$MIGRATION_PLAN" == "20261224080000_app_release_reads" || "$MIGRATION_PLAN" == "20261220000100_admin_workbench" || \
       "$MIGRATION_PLAN" == "20261207090000_credit_reset_cards" || "$MIGRATION_PLAN" == "20261206_agent_device_execution" || "$MIGRATION_PLAN" == "20261205120000_membership_jsapi_pilot" || "$MIGRATION_PLAN" == "20261205_membership" || "$MIGRATION_PLAN" == "20261202010000_email_template_settings" || "$MIGRATION_PLAN" == "20261129032000_agent_next_prompt_supplement" ]] || \
@@ -178,7 +195,7 @@ echo "[chevoink] deployed $REVISION; previous release retained at $PREVIOUS"
 # Cleanup has its own durable receipt and reacquires the same lock without waiting.
 # A completed API deployment is never retried because copy cleanup needs review.
 trap - ERR
-if flock -u 9 && APP_ENV=production node scripts/prune-application-copies.mjs; then
+if flock -u 9 && APP_ENV=production node scripts/prune-application-copies.mjs --apply; then
   :
 else
   echo "[chevoink] deployment completed; old application copy cleanup needs review (部署已完成，旧副本清理需核对)" >&2

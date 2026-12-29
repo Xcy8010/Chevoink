@@ -258,6 +258,8 @@ export type CreateChapterRequest = {
 export type UpdateChapterRequest = Partial<CreateChapterRequest> & {
   /** 新客户端必须回传；旧 APP 缺省时服务端走兼容写入，但仍递增 revision。 */
   expectedRevision?: number
+  /** 仅恢复未确认写入时使用，必须指定 expectedRevision，禁止同时编辑。 */
+  fenceUnconfirmed?: true
 }
 
 export type GetChapterResponse = ApiSuccess<{ chapter: Chapter }>

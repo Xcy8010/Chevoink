@@ -734,6 +734,8 @@ it.each(['乙设备后发的补充。', '请继续'])('fills an earlier remote i
   const first = { id: 'live-from-device-a', role: 'user' as const, runId, liveInput: true as const, createdAt: times[1],
     parts: [{ type: 'text' as const, text: '甲设备先发的补充。' }] }
   let second: typeof first | undefined
+  let liveInputRevision = 0
+  const failure = '补充未送达，引用无读取权限，请核对设置'
   let releaseAdmission!: () => void
   const admission = new Promise<void>(resolve => { releaseAdmission = resolve })
   let releaseReconciliation!: (response: Response) => void
@@ -745,7 +747,7 @@ it.each(['乙设备后发的补充。', '请继续'])('fills an earlier remote i
     close() {}
   })
   const head = () => ({ latestRunId: runId, latestRunStatus: 'running', historyRevision: 'fixed-active-revision',
-    ...(second ? { liveInputMessageId: second.id } : {}) })
+    ...(second ? { liveInputMessageId: second.id, liveInputRevision: liveInputRevision || undefined } : {}) })
   let reads = 0
   vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (resource, init) => {
     const url = String(resource)
@@ -762,6 +764,8 @@ it.each(['乙设备后发的补充。', '请继续'])('fills an earlier remote i
     if (url.endsWith('/queue')) return encode({ ...head(), items: [] })
     if (url.includes('/messages?runLimit=10')) {
       reads++
+      if (liveInputRevision) return encode({ historyHead: head(), activeRunId: runId, messages: [original, oldAnswer,
+        { ...first, contextLabels: [{ kind: 'chapter', offset: 0, name: failure }] }, second] })
       return second ? delayed : encode({ historyHead: head(), activeRunId: runId, messages: [original, oldAnswer] })
     }
     return encode(null)
@@ -815,6 +819,12 @@ it.each(['乙设备后发的补充。', '请继续'])('fills an earlier remote i
   const remoteText = await screen.findByText('甲设备先发的补充。')
   const localText = screen.getByText(prompt)
   expect(remoteText.compareDocumentPosition(localText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  liveInputRevision = 1
+  const refresh = () => client.refetchQueries({ queryKey: ['agent-queue', sessionId], exact: true })
+  await act(async () => { await refresh() })
+  expect(await screen.findByText(failure)).toBeTruthy()
+  await act(async () => { await refresh() })
+  expect(reads).toBe(readCount + 2)
   expect(useAgentStore.getState().messages.map(message => message.id)).toEqual([original.id, oldAnswer.id, first.id, second!.id])
   expect(document.querySelector('[data-author-timer]')).toBe(timer)
   expect(timer?.querySelector('[data-clock-ticking]')).toBeTruthy()

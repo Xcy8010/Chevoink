@@ -1,3 +1,4 @@
+import {localContextLabels} from '../../src/features/studio/context-display'
 import { deviceRequestId } from '../../src/features/studio/agent/device-runtime-support'
 import { isContinuationRequest } from '../../shared/agent-continuation.js'
 import { readCreditResetCardCommand } from '../../shared/credit-reset-card-command.js'
@@ -30,7 +31,7 @@ function loadCallback(name: string, context: Record<string, unknown>) {
 }
 function sending(overrides: Record<string, unknown> = {}) {
   const context = {
-    unconfirmedStart, continueModelRef: { current: null }, goalView: { goal: null }, isContinuationRequest, handleGoalResume: vi.fn().mockResolvedValue(true),
+    localContextLabels, unconfirmedStart, continueModelRef: { current: null }, goalView: { goal: null }, isContinuationRequest, handleGoalResume: vi.fn().mockResolvedValue(true),
     setActionError: vi.fn(), setActionNotice: vi.fn(), readSessionMessagesCache, deliveryErrorRef: { current: null as null | { clientRequestId: string; scope: string; sessionId: string | null; message: string } }, pinnedToBottomRef: { current: false }, useOutgoingMessages,
     sendScope: 'u:a:local-task', novelId: 'a', sessionId: null, voiceScopeKey: 'u:a:local-task',
     inheritMain: true, creditSummaryQuery: { data: null }, modelTier: 'speed', customModelId: null, selectedReasoningEffort: 'high', modelSelectionExplicit: false,
@@ -720,4 +721,16 @@ it('keeps an admitted but not started execution in preparation despite empty ass
   } }
   useOutgoingMessages.getState().reconcile([user, assistant], 'scope', 'a', 's')
   expect(useOutgoingMessages.getState().requestClocks[0].timing).toMatchObject({ elapsedMs: null, activeSince: null })
+})
+
+it('echoes the selected tool through the real send handler without adding display fields to the request', async () => {
+  const {context}=sending({sessionId:'s',viewSession:{current:'s'}})
+  const send=loadCallback('handleSend',context)
+  const refs=[{id:'create_style',kind:'create_style',offset:2}]
+  await send('😀新要求',[],'balanced','premium',[],undefined,undefined,undefined,refs)
+  const input=context.startAgentLoopRun.mock.calls[0][0]
+  expect(input.contextRefs).toEqual(refs)
+  expect(input).not.toHaveProperty('contextLabels')
+  expect(useAgentStore.getState().messages.find(message=>message.role==='user')?.contextLabels)
+    .toEqual([{kind:'create_style',offset:2,name:'创建文笔'}])
 })

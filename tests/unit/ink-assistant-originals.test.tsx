@@ -17,6 +17,7 @@ vi.mock('@/features/studio/agent/agent-attachments', async importOriginal => ({
   ...await importOriginal<typeof import('@/features/studio/agent/agent-attachments')>(), prepareAgentImage: image,
 }))
 const initial = useShellStore.getState()
+const share = () => fireEvent.click(screen.getByRole('checkbox', { name: '附带原件交给写作会话' }))
 const submit = () => fireEvent.click(screen.getByRole('button', { name: '发送' }))
 const field = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: '发送消息' })
 const type = (value: string) => fireEvent.change(field(), { target: { value } })
@@ -73,6 +74,7 @@ describe('Studio originals in the assistant composer', () => {
     expect(upload).not.toHaveBeenCalled()
     expect(ui.send).not.toHaveBeenCalled()
     type(task)
+    share()
     submit()
     submit()
     await waitFor(() => expect(ui.send).toHaveBeenCalledOnce())
@@ -108,11 +110,33 @@ describe('Studio originals in the assistant composer', () => {
     expect(image).not.toHaveBeenCalled()
   })
 
+  it('never treats wording as original-file consent and submits the inline document together with an explicit original', async () => {
+    const ui = mount()
+    const short = Object.assign(new File(['节选'], '正文.md'), { text: async () => '节选' })
+    select(short)
+    await screen.findByText('正文.md')
+    type(task)
+    submit()
+    expect(upload).not.toHaveBeenCalled()
+    expect(ui.send.mock.calls[0][0]).not.toHaveProperty('attachments')
+    select(short)
+    await screen.findByText('正文.md')
+    share()
+    type('帮我处理这份')
+    submit()
+    await waitFor(() => expect(ui.send).toHaveBeenCalledTimes(2))
+    const action = ui.send.mock.calls[1][0]
+    expect(action).toMatchObject({ document: { name: '正文.md', text: '节选' },
+      attachments: [receipt({ kind: 'file', name: '正文.md' })] })
+    expect(inkCommand.safeParse({ id: crypto.randomUUID(), epoch: 1, action }).success).toBe(true)
+  })
+
   it('does not mix a quote, a negative instruction or a pending action into a transfer', async () => {
     const ui = mount({ quote: { turnId: crypto.randomUUID(), side: 'user' } })
     select(doc())
     await screen.findByText('提纲.pdf')
     type(task)
+    share()
     submit()
     expect(ui.setNotice).toHaveBeenCalledWith(expect.stringContaining('取消引用'))
     ui.show({ busy: true })
@@ -131,6 +155,7 @@ describe('Studio originals in the assistant composer', () => {
     select(doc(), doc('段落.docx'))
     await screen.findByText('段落.docx')
     type(task)
+    share()
     submit()
     await screen.findByText(/附件上传未完成/u)
     expect(screen.queryByText(/internal detail/u)).toBeNull()
@@ -153,6 +178,7 @@ describe('Studio originals in the assistant composer', () => {
     select(doc(), doc('私稿.doc'))
     await screen.findByText('私稿.doc')
     type(task)
+    share()
     submit()
     await waitFor(() => expect(upload).toHaveBeenCalledOnce())
     if (change === 'session') ui.show({ session: 'other' })
@@ -173,6 +199,7 @@ describe('Studio originals in the assistant composer', () => {
     select(doc())
     await screen.findByText('提纲.pdf')
     type(task)
+    share()
     submit()
     await screen.findByText(/请检查后重新发送/u)
     login('other')
@@ -209,7 +236,7 @@ describe('Studio originals in the assistant composer', () => {
     const name = '<img src=x>.md'
     const command: InkCommand = { id: crypto.randomUUID(), epoch: 1, action: { kind: 'chat', text: '帮我生成一张图片',
       attachments: [receipt({ kind: 'file', name })] } }
-    bindDrawing(command, [], '小墨')
+    bindDrawing(command, [])
     const outbox = createInkOutbox('me', 1)
     const record = { command }
     expect(outbox.start(record, false)).toBe(true)

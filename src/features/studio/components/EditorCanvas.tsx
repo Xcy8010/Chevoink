@@ -1,3 +1,4 @@
+import { BlankSlate } from '@/features/studio/Handheld'
 import { StudioPresence } from './StudioPresence'
 import StudioPaneSkeleton from './StudioPaneSkeleton'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
@@ -480,6 +481,7 @@ export default function EditorCanvas({
     )
   }
 
+  if (isMobile&&!chapterDraft&&window.innerWidth<768)return <BlankSlate icon={FilePenLine} title="从章节目录中选择一章" text="也可以直接新建章节，马上开始写作。" action="新建章节" onClick={onCreateChapter}/>
   if (!chapterDraft) {
     return (
       <section className="flex h-full min-h-0 items-center justify-center p-6">

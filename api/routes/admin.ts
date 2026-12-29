@@ -6,6 +6,7 @@ import { readGovernanceReconciliation } from '../lib/governance-reconciliation.j
 import { requireAppReleaseCapability } from '../lib/app-releases.js'
 import governanceRestrictionsRouter from './governance-restrictions.js'
 import membershipAdminRouter from './admin-membership.js'
+import inkAdminRouter from './admin-ink.js'
 import { userIdentityUpdateSchema } from '../../shared/contracts/tester.js'
 import { updateUserIdentity } from '../lib/tester-entitlement.js'
 import { modelPlanScopeSchema } from '../../shared/model-plan-scope.js'
@@ -140,6 +141,7 @@ import {
 const router = Router()
 router.use('/governance', governanceRestrictionsRouter)
 router.use(membershipAdminRouter)
+router.use('/ink', inkAdminRouter)
 
 /* ---------------- 请求体校验 schema（文案与历史提示保持一致） ---------------- */
 
@@ -807,17 +809,24 @@ router.post('/users/:userId/reset-password', async (req: Request, res: Response)
 
 /* ---------------- 作品管理 ---------------- */
 
+const contentListQuery = z.object({
+  search: z.string().trim().max(160).optional(),
+  page: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(1_000_000)).default(1),
+  pageSize: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(100)).default(20),
+}).strict()
+const novelListQuery = contentListQuery.extend({
+  status: querySelection(['draft', 'published', 'completed', 'archived']).or(z.literal('').transform(() => undefined)).optional(),
+})
+const commentListQuery = contentListQuery.extend({
+  category: querySelection(['novel', 'post']).or(z.literal('').transform(() => undefined)).optional(),
+})
+
 router.get('/novels', async (req: Request, res: Response): Promise<void> => {
   const requestId = createRequestId()
 
   try {
     await requireAdmin(req)
-    const payload = await listAdminNovelsData({
-      search: typeof req.query.search === 'string' ? req.query.search : undefined,
-      status: parseBody(querySelection(['draft','published','completed','archived']).optional(), req.query.status || undefined, '作品状态无效。'),
-      page: parsePositiveInt(req.query.page, 1),
-      pageSize: parsePositiveInt(req.query.pageSize, 20),
-    })
+    const payload = await listAdminNovelsData(parseBody(novelListQuery, req.query, '作品筛选或分页条件无效。'))
     res.status(200).json(buildSuccess(requestId, payload))
   } catch (error) {
     sendRouteError(res, requestId, error)
@@ -1027,12 +1036,7 @@ router.get('/comments', async (req: Request, res: Response): Promise<void> => {
 
   try {
     await requireAdmin(req)
-    const payload = await listAdminCommentsData({
-      category: parseBody(querySelection(['novel','post']).optional(), req.query.category || undefined, '评论类型无效。'),
-      search: typeof req.query.search === 'string' ? req.query.search : undefined,
-      page: parsePositiveInt(req.query.page, 1),
-      pageSize: parsePositiveInt(req.query.pageSize, 20),
-    })
+    const payload = await listAdminCommentsData(parseBody(commentListQuery, req.query, '评论筛选或分页条件无效。'))
     res.status(200).json(buildSuccess(requestId, payload))
   } catch (error) {
     sendRouteError(res, requestId, error)

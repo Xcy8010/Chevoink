@@ -1,3 +1,4 @@
+import { discover, nativeCall, queueTools } from '../unit/ink-assistant-native.fixture.js'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
@@ -114,19 +115,26 @@ describe.runIf(available)('小墨从原任务工作点恢复', () => {
       const other = await db.agentSession.create({ data: { title: target.title, userId: owner,
         novelId: f.novelId, updatedAt: new Date(Date.now() + 10000) } })
       await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
-      const say = (text: string) => service.execute(owner, command({ kind: 'chat', text }))
       const original = '帮我继续《' + target.novelTitle + '》「' + target.title + '」暂停的任务'
-      expect((await say(original)).component).toMatchObject({ kind: 'target', options: [{ sessionId: other.id }, target] })
-      expect((await say(target.title)).component).toMatchObject({ kind: 'target', options: [{ sessionId: other.id }, target] })
+      const first = command({ kind: 'chat', text: original })
+      queueTools(a, [[discover('studio_task_manage')], [nativeCall('studio_task_manage', {
+        action: 'resume', book: target.novelTitle, session: target.title,
+      })]], '请选择会话。')
+      expect((await service.execute(owner, first)).component).toMatchObject({ kind: 'target', options: [{ sessionId: other.id }, target] })
+      await service.execute(owner, command({ kind: 'chat', text: target.title }))
       expect(await db.agentRun.count({ where: { userId: owner } })).toBe(1)
-      const choice = command({ kind: 'chat', text: '第二个' })
+      queueTools(a, [[discover('studio_target_choose')], [nativeCall('studio_target_choose', { index: 2 })]], '请确认。')
+      const select = command({ kind: 'chat', text: '第二个', replyTo: { turnId: first.id, side: 'ink' } })
+      expect((await service.execute(owner, select)).component).toMatchObject({ kind: 'action' })
+      expect(await db.agentRun.count({ where: { userId: owner } })).toBe(1)
+      const choice = command({ kind: 'actionConfirm', offerId: select.id })
       const reply = await service.execute(owner, choice)
       expect(reply.component).toMatchObject({ kind: 'task', status: 'running', target })
       expect(await service.execute(owner, choice)).toEqual(reply)
       expect(await db.agentRun.count({ where: { userId: owner, sessionId: other.id } })).toBe(0)
       expect(await db.agentRun.count({ where: { userId: owner, sessionId: f.sessionId, taskRootId: f.rootId } })).toBe(2)
       expect(await db.agentQueuedRequest.count({ where: { userId: owner } })).toBe(0)
-      expect(a.post).not.toHaveBeenCalled()
+      expect(a.post).toHaveBeenCalledTimes(7)
       throw discard
     }).catch(error => { if (error !== discard) throw error })
     expect(await prisma.agentRun.count({ where: { userId: owner } })).toBe(1)

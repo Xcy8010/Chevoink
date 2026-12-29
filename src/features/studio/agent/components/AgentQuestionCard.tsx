@@ -1,3 +1,4 @@
+import { isHandheldUI } from '@/lib/handheld'
 import { decisionCard, decisionRing as focusRing } from './agent-decision-styles'
 import { useStudioPresence, studioInert } from '@/features/studio/components/use-studio-presence'
 import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
@@ -416,13 +417,13 @@ function QuestionForm({ question, onAnswer, coverImages, draftStorageKey, draftE
               className={cn('inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50', focusRing)}>
               {phase === 'cancelling' ? <LoaderCircle aria-hidden className="h-3.5 w-3.5 motion-safe:animate-spin" /> : null}
               <span aria-live="polite">{phase === 'cancelling' ? '取消中…' : phase === 'cancelled' ? '已取消' : '取消'}</span>
-              {phase === 'ready' ? <kbd aria-hidden className="inline-grid h-5 min-w-7 translate-y-px place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] leading-none text-[var(--text-secondary)]">Esc</kbd> : null}
+              {phase === 'ready' && !isHandheldUI() ? <kbd aria-hidden className="inline-grid h-5 min-w-7 translate-y-px place-items-center rounded-[5px] bg-[var(--surface-muted)] px-1 text-[10px] leading-none text-[var(--text-secondary)]">Esc</kbd> : null}
             </button>
             <button type="button" disabled={locked || !answer} onClick={advance}
               className={cn('inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#2c6b52] px-3.5 text-sm font-medium text-white hover:bg-[#347a5e] disabled:bg-[#254435] disabled:text-[#a3b5aa]', focusRing)}>
               {phase === 'sending' ? <LoaderCircle aria-hidden className="h-3.5 w-3.5 motion-safe:animate-spin" /> : null}
               <span aria-live="polite">{phase === 'sending' ? '提交中…' : phase === 'sent' ? '已提交' : last ? submitLabel : '继续'}</span>
-              <CornerDownLeft aria-hidden className="h-4 w-4 shrink-0" />
+              {!isHandheldUI() && <CornerDownLeft aria-hidden className="h-4 w-4 shrink-0" />}
             </button>
           </div>
         </div>

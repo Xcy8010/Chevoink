@@ -16,18 +16,15 @@ function tail(container: HTMLElement, viewport: HTMLElement) {
   return visible
 }
 
-function send(node: HTMLElement, width: number) {
-  node.style.setProperty('--ink-start-width', Math.min(252, width * .78) + 'px')
-  node.classList.add('ink-sending')
-  const flight = node.animate([
-    { transform: 'translateY(43px)', opacity: .55, easing: 'cubic-bezier(.2,0,.2,1)' },
-    { transform: 'translateY(-2px)', opacity: 1, offset: .61, easing: 'ease-out' },
-    { transform: 'translateY(0)', opacity: 1 },
-  ], { duration: 462 })
-  flight.onfinish = flight.oncancel = () => {
-    node.classList.remove('ink-sending')
-    node.style.removeProperty('--ink-start-width')
-  }
+// The phone reference grows from the lower-right corner in seven equal
+// frame intervals. No independent backing layer, opacity ramp or overshoot.
+const sendScales = [.015, .15, .57, .81, .89, .965, .99, 1]
+const sendFlight = 'ink-bubble-send'
+const sendOrigin = 'calc(100% + 12px) calc(100% + 7px)'
+
+function send(node: HTMLElement) {
+  node.animate(sendScales.map(scale => ({ transform: 'scale(' + scale + ')', transformOrigin: sendOrigin })),
+    { id: sendFlight, duration: 182 })
 }
 
 function enter(node: HTMLElement, replacing: boolean, delay: number) {
@@ -37,25 +34,66 @@ function enter(node: HTMLElement, replacing: boolean, delay: number) {
   ], { duration: replacing ? 145 : 220, easing: 'cubic-bezier(.2,.72,.26,1)', delay, fill: 'backwards' })
 }
 
-export function prepareArrival(container: HTMLElement, viewport: HTMLElement) {
+// A fast server update can add a receipt midway through the lift and the
+// layout correction. Share those transform clocks without replaying the send
+// or delaying the receipt. Leave its opacity and the bubble's text untouched.
+function followBubble(receipt: HTMLElement, bubble: HTMLElement) {
+  for (const motion of bubble.getAnimations?.() ?? []) {
+    const effect = motion.effect
+    if (!(effect instanceof KeyframeEffect) || effect.pseudoElement || motion.playState !== 'running') continue
+    // Follow the lower edge of a growing message at normal text size.
+    const frames = motion.id === sendFlight
+      ? sendScales.map(scale => ({ transform: 'translateY(' + 7 * (1 - scale) + 'px)' }))
+      : effect.getKeyframes().map(({ computedOffset, easing, transform }) =>
+        ({ offset: computedOffset, easing, transform }))
+    if (!frames.length || !frames.every(frame => typeof frame.transform === 'string')) continue
+    const mirror = receipt.animate(frames, { ...effect.getTiming(), composite: 'add' })
+    if (motion.startTime !== null) mirror.startTime = motion.startTime
+  }
+}
+
+// The composer can briefly release its preview height during layout, clamping
+// scrollTop before the collapse animation restores the initial footer height.
+// Keep the original coordinates only for this local send, never for a receipt.
+export function outgoingMotion(container: HTMLElement, viewport: HTMLElement) {
+  type Arrival = { id: string }
+  let pending: { arrival: Arrival; play: () => void } | undefined
+  return {
+    capture(arrival: Arrival) {
+      pending = { arrival, play: prepareArrival(container, viewport, arrival.id) }
+    },
+    cancel() { pending = undefined },
+    take(arrival?: Arrival) {
+      const snapshot = pending
+      pending = undefined
+      return snapshot && snapshot.arrival === arrival ? snapshot.play : undefined
+    },
+  }
+}
+
+export function prepareArrival(container: HTMLElement, viewport: HTMLElement, sentId?: string) {
   const before = tail(container, viewport)
   return () => {
     const after = tail(container, viewport)
-    const width = container.clientWidth
     // A no-op revalidation or a new page of older messages must not start
     // a second animation on an already moving bubble.
     const fellSilent = before.has('status:waiting') && !after.has('status:waiting')
     if (!fellSilent && ![...after].some(([key, { node }]) => before.get(key)?.node !== node)) return
     let replies = 0
+    let receipt: HTMLElement | undefined
     for (const [key, { node, y }] of [...after].reverse()) {
       const prev = before.get(key)
       if (prev?.node === node) {
-        const dy = Math.min(104, Math.max(-72, prev.y - y))
-        if (Math.abs(dy) > 1 && !node.classList.contains('ink-sending')) node.animate([
+        const dy = Math.min(sentId ? viewport.clientHeight : 104, Math.max(-72, prev.y - y))
+        // Add a new layout delta to any lift still in progress. A second
+        // message or a fast acknowledgement must not interrupt the first.
+        if (Math.abs(dy) > 1) node.animate([
           { transform: 'translateY(' + dy + 'px)' }, { transform: 'translateY(0)' },
-        ], { duration: 213, easing: 'cubic-bezier(.4,0,.2,1)' })
+        ], { duration: sentId ? 233 : 213, easing: 'cubic-bezier(.4,0,.2,1)', composite: 'add' })
+      } else if (node.dataset.read) {
+        receipt = node
       } else if (node.matches('.bubble.user')) {
-        if (!prev) send(node, width)
+        if (!prev && sentId && node.dataset.turn === sentId) send(node)
       } else if (node.matches('.message-options')) {
         Array.from(node.children).forEach((button, index) => {
           if (button instanceof HTMLElement) enter(button, false, 88 + Math.min(index, 4) * 32)
@@ -64,6 +102,10 @@ export function prepareArrival(container: HTMLElement, viewport: HTMLElement) {
         const wasTyping = before.has('status:waiting')
         enter(node, wasTyping || !!prev, Math.min(replies++, 6) * 105)
       }
+    }
+    if (receipt?.dataset.read) {
+      const bubble = after.get(receipt.dataset.read)?.node
+      if (bubble) followBubble(receipt, bubble)
     }
   }
 }

@@ -23,6 +23,14 @@ export function recallsWork(text: string) {
   return /^(?:请你?|帮我|麻烦你|给我|替我|为我|直接|现在|再){0,3}(?:[为给]《[^《》]{1,80}》)?(?:画|绘制|绘|生成|做|制作|设计|出图|联网搜索?|联网查|上网查|搜索|联网检索)(?:过(?!去|年|节|程|桥)|了|的|好的|出来的|到的|到过|完[了的])/u.test(s)
 }
 
+// A refusal to fund this turn blocks even the chat request. Questions
+// about pricing still permit conversation, never a paid Studio operation.
+export function declinesCharge(text: string) {
+  const s = compact(maskAuthorQuotations(text).masked).replace(/会不会|要不要|需不需要|能不能|可不可以/gu, '')
+  return /(?:别|勿|莫|不(?:要|用|许|可|能|准|想|愿意|允许|需要|希望)?|禁止|无需|避免|拒绝|没同意)[^,。!?;、]{0,18}(?:扣(?:钱|除|款|费|分|点|我|积分|额度)|收费|付费|花钱|消费|花费|计费|占用额度|用掉额度|产生费用|(?:消耗|耗费|占用|用掉|使用|用|花)(?!了|过|量|多少)[^,。!?;、]{0,10}(?:余额|点数|次数|费用|额度|积分|代币|credits?|tokens?))/iu.test(s)
+    || /(?:只用免费|只要免费|免费才|免费的话|如果免费|除非免费|不花钱才|收费就|要钱就|扣费就|要花钱就|免费的?就)/u.test(s)
+}
+
 export function refusesSpending(text: string) {
   const s = compact(text)
   return /(?:别|勿|莫|不(?:要|用|许|可|能|准|想|愿意|允许|需要|希望)?|禁止|无需|避免|拒绝|没同意).{0,18}(?:扣(?:钱|除|款|费|分|点|我|积分|额度)|收费|付费|花钱|消费|花费|计费|占用额度|用掉额度|产生费用|(?:消耗|耗费|占用|用掉|使用|用|花).{0,10}(?:余额|点数|次数|费用|额度|积分|代币|credits?|tokens?))/iu.test(s)

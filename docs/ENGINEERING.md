@@ -5,13 +5,21 @@
 ## 小墨的账号、对话和任务边界
 
 - 小墨在 `api/lib/ink-assistant` 下通过 `catalog-query.ts` 和 `library.ts` 查找当前账号的作品。`lookup-tools.ts` 处理模型查询。`read-policy.ts` 和 `history.ts` 检查历史、引用和原文的读取权限。单次授权只覆盖当次读取。
-- `blank-book.ts` 与手动建书共用初始化逻辑。作者明确交办时，`service.ts` 和 `work-orders.ts` 核对目标，重名或指代冲突先澄清。`ink_studio` 通过 [写作工具清单](INK-WRITING-TOOLS.md) 查找能力，使用 `prepare` 只产生待确认的交办。执行沿用创作队列和工具权限。恢复任务前检查原会话、任务根、暂停点及待答事项。
+- **发现与执行**。在 `api/lib/ink-assistant/` 中，`model.ts` 按上下文预算组装原生函数。`tool-loop.ts` 提供核心工具，模型可通过 `ink_tools` 按组或名称加载定义，受限请求可能只有伙伴工具。`tool-contract.ts` 描述参数及执行方式。服务端校验后按调用标识回传结果，模型可继续调用或回答。区分查询成功、变更已提交、未变化、待确认、失败和结果未知。身份修改以 `commit=ok` 为准，模型回复不能作为落库证据。
+- **目标与权限**。`identity-tools.ts` 区分伙伴显示名和作者私人称呼。`personal-tools.ts` 对公开昵称、简介和头像先预览再确认。`action-tools.ts` 中空白作品走 `blank-book.ts` 和建书权限，初始化与写作交办需要确认。`studio-tools.ts` 的 `ink_studio.catalog` 按目标与模式查询[写作工具清单](INK-WRITING-TOOLS.md)，`prepare` 只生成交办卡。确认后写作 Agent 依原授权选择工具，执行时仍检查会话、作品、版本和审批。恢复前检查原会话、任务根、暂停点和待答事项。
+
 - `account-insights.ts` 和 `usage-insights.ts` 分开投影套餐剩余百分比、奖励、恢复时间和相对趋势。历史工具结果按相同口径过滤。带旧账单明细的冻结请求在首次派发前停止，已派发的请求按原回执核对。
 - `community-read*.ts` 只在用户指定时读取私信正文。小墨的通知与私信预览保留未读状态。`community-send*.ts` 将代发预览绑定到对象和正文，确认后重新检查权限。侧栏和会话通过 `studio-events.ts` 在事务提交后按目标同步。
-- **上下文与原文**。`memory-context.ts` 给近期对话和相关记忆分别留出空间。近期最多选六轮，旧对话按需要检索。跨会话复用作品决定时核对作品归属和原文版本。用户明确要求留在本地的文字不能进入模型请求或下一轮历史。
+- **身份与环境（L0–L2）**。`product-context.ts` 提供产品身份和分端说明，`model.ts` 合并当前伙伴资料和本轮可用能力。`src/features/ink-assistant/ink-context.ts` 与服务端 `context-facts.ts` 区分当前页面、引用、设备、时间和最近访问对象。最近对象提示有效期为 30 分钟，目标和读取权仍需核实。
+- **任务与连续性（L3–L5）**。`context-facts.ts` 从近期记录筛选最多四个符合版本、作用域和可见性条件的未决项，仅提供工作摘要，详情通过 `assistant_tasks` 核对。`memory-context.ts` 为相关记忆与最多六轮近期对话分别留出空间。`history.ts` 核对原文权限与版本，受限内容不得借历史回流。旧回复不构成新的授权。
+- **按需读取（L6）**。按实际问题调用 `platform_help`、`ink_find`、`ink_studio`。`lookup-tools.ts` 区分小墨历史与指定写作任务历史，`archive-tools.ts` 按作者范围查询归档作品和会话。需要跨作品或会话时重新核实目标和读取范围。工具可见性、提交结果及客户端收到更新应分别验证。
+- **活动与回执**。`activity.ts` 与 `shared/ink-activity.ts` 提供状态。`src/features/ink-assistant/thread/activity-item.ts` 在已获准读取的记录内关联单项活动、回复与结果，引用只展示对应一侧。`thread/timeline.ts` 区分服务端送达和供应商接收。迟到消息本身不能证明任务完成。`device-tools.ts` 检查设备撤销凭据和冲突，需要原窗口核实时不得覆盖后续编辑。
+- **手机与通知**。`src/features/studio/StudioWorkspace.tsx` 接入 `use-pocket-navigation.ts`，全屏小墨和工作台、写作、更多共用手机导航。`src/features/notifications/delivery.ts` 按账号和回执协调同源窗口，支持时使用 Web Locks 和 BroadcastChannel。正在前台查看对应会话时抑制声音。`sound.ts` 依赖交互解锁，后台播放受系统和浏览器限制。
+
 - **翻页与缓存**。首屏按约 100 条气泡取数，向上翻页每批约 50 条，同一轮保持完整。游标指向本页最早一轮，下一页不包含该轮。`src/features/ink-assistant/thread/use-ink-history.ts` 在当前登录范围内短时复用已读页，关闭两分钟后过期。`history-window.ts` 限制长对话同时挂载的内容。
 - **回执**。`allowance.ts` 分开处理试用、付费和主动分析。未知请求保留原预留和请求标识。迟到回执需要按派发时点核对当时有效的支出，即使期间发生过其他结算。创作区的任务和图片沿用各自的结算记录。
-- **验证范围**。`tests/unit` 与 `tests/integration` 下的 `ink-assistant` 用例分别覆盖意图、消息和恢复行为，以及隔离数据库下的读取、授权和持久化。浏览器长列表性能、设备通知到达与实际模型表现需要分开验收。
+- **兼容与恢复**。`writing-admission.ts` 保留旧记录校验。新请求仍需校验权限、隐私、消费和结果。结果未知时按原请求和预留核对，禁止重新派发。版本回退前核对旧版能否读取当前未决记录、检查点和结算凭据，无法确认兼容时保留原记录并停止切换。
+- **验证范围**。`tests/unit/ink-assistant-native-loop.test.ts` 使用合成调用检查协议，`tests/unit/ink-assistant-receipt-integrity.test.ts` 核对回执。`tests/integration/ink-assistant-writing-authority.test.ts` 需隔离 PostgreSQL 和测试作者，用于核对交办与持久化权限。模拟调用无法证明真实模型的意图判断。浏览器长列表性能、设备通知到达与实际模型表现需要分开验收。
 
 ## 创作区 Agent 5.0 · 本地候选
 

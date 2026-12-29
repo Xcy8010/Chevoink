@@ -82,9 +82,46 @@ export function chatFlow({sheet,log,paper,onLatest}){
  }
  const events=['wheel','touchstart','pointerdown','keydown']
  for(const type of events)log.addEventListener(type,interrupt,{passive:true})
- const observer=new ResizeObserver(queue)
- observer.observe(log);observer.observe(paper)
- return {work,end,interrupt,dispose(){log.onscroll=null;for(const type of events)log.removeEventListener(type,interrupt);interrupt();cancelAnimationFrame(measureFrame);observer.disconnect();anchor.remove()},following:()=>following&&!returnFrame&&distance()<54,
+ // Only the bottom tab reserve moves when the phone composer gains focus.
+ // Lay out the new viewport once. Move its bottom edge and, for a reader
+ // following the tail, the conversation together on the compositor.
+ const footer=thread.querySelector('footer')
+ let dockHeight=0,typing=false
+ const motions=new Map()
+ function dock(){
+   const next=thread.clientHeight,active=thread.hasAttribute('data-ink-typing')
+   const offset=dockHeight-next,changed=!!dockHeight&&active!==typing
+   dockHeight=next;typing=active
+   if(!offset)return
+   if(!changed||Math.abs(offset)>84||!footer.animate||!sheet.hasAttribute('data-ink-phone')){
+     for(const animation of motions.values())animation.cancel()
+     motions.clear()
+     return
+   }
+   const style=getComputedStyle(thread)
+   const duration=parseFloat(style.getPropertyValue('--bar-duration'))
+   if(!duration||matchMedia('(prefers-reduced-motion:reduce)').matches)return
+   const easing=style.getPropertyValue('--ease').trim()
+   for(const node of [footer,log]){
+     const previous=motions.get(node)
+     const current=previous ? parseFloat(getComputedStyle(node).translate.split(' ')[1])||0 : 0
+     previous?.cancel()
+     motions.delete(node)
+     if(node===log&&(!following||returnFrame))continue
+     const motion=node.animate([{translate:'0 '+(offset+current)+'px'},{translate:'0 0'}],{duration,easing})
+     motions.set(node,motion)
+     motion.onfinish=()=>{if(motions.get(node)===motion)motions.delete(node)}
+   }
+ }
+ // Composer growth and collapse resize the viewport between React commits.
+ // Follow the tail only for readers who were already there.
+ const observer=new ResizeObserver(entries=>{
+   if(entries.some(entry=>entry.target===thread))dock()
+   if(entries.some(entry=>entry.target===log)&&viewport!==log.clientHeight)end()
+   else queue()
+ })
+ observer.observe(log);observer.observe(paper);observer.observe(thread)
+ return {work,end,interrupt,dispose(){log.onscroll=null;for(const type of events)log.removeEventListener(type,interrupt);interrupt();cancelAnimationFrame(measureFrame);observer.disconnect();for(const motion of motions.values())motion.cancel();anchor.remove()},following:()=>following&&!returnFrame&&distance()<54,
    reconnect(value){if(value!==offline){offline=value;sync()}},
    reset(){interrupt();job='';offline=false;following=true;previous=0;sync()}}
 }

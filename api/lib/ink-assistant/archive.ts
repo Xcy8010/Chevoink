@@ -1,6 +1,6 @@
 import type { InkScope } from '../../../shared/contracts/ink-assistant.js'
-import { contextFor, inheritAccess } from './history.js'
-import { compact, topicTerms } from './memory-context.js'
+import { contextFor, inheritAccess, privateReceipt } from './history.js'
+import { compact } from './memory-context.js'
 import { relevantNotes, includeNoteSources } from './memory-notebook.js'
 import type { Account, ControlAccount, Journal, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
@@ -28,14 +28,10 @@ function earliest(account: ControlAccount, scope?: string) {
 // In-flight inference still requires the exact revision. For completed
 // history, appending a new note does not invalidate preceding conversations.
 export function recallable(account: ControlAccount, row: RecordEntry, scope?: string) {
-  if (row.epoch !== account.epoch || row.scope !== scope || row.hidden || row.noArchive || row.accountContext) return false
+  if (account.assistantMemoryDisabled || row.epoch !== account.epoch || row.scope !== scope || row.hidden || privateReceipt(row) || row.noArchive || row.accountContext) return false
   const stamp = row.memoryRevision ?? row.version
   return stamp >= earliest(account, scope) &&
     !row.dependencies?.some(ref => stamp < earliest(account, ref.novelId))
-}
-
-export function referringToPast(text: string) {
-  return /(?:还记得|上次|以前|之前|当时|曾经|前几天|最早|原先|那天|上周|上个月|去年|刚才|提到过|聊过|说过|提过|还记着|我们聊|回忆|记不记得|后来怎么|那时|约定的|我定的|我选的|我们定的|我的偏好|我的要求|我哪些要求)/u.test(text)
 }
 
 function centered(text: string, terms: string[], length: number) {
@@ -54,13 +50,14 @@ export function recallExcerpt(matched: RecordEntry[], terms: string[]) {
 }
 
 export async function recoverConversation(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
-  scope: string | undefined, query: string, already: RecordEntry[] = [], exact = false,
-  rememberSources?: (rows: RecordEntry[], terms: string[]) => void) {
-  const terms = (exact ? [query.trim()] : topicTerms(query)).filter(t => t.length > 1).map(t => t.toLowerCase()).slice(0, 5)
-  if (!terms.length) return
+  scope: string | undefined, query: string) {
+  if (tx.account.assistantMemoryDisabled) return
+  const term = query.trim().toLowerCase()
+  if (term.length < 2) return
+  const terms = [term]
   const { account } = tx
   const rows = await tx.recall({ scope, epoch: account.epoch, floor: earliest(account, scope), terms })
-  const candidates = rows.filter(row => recallable(account, row, scope) && !already.some(r => r.turn.id === row.turn.id))
+  const candidates = rows.filter(row => recallable(account, row, scope))
   const scored = (record: RecordEntry) => {
     const message = record.turn.message?.toLowerCase()
     const answer = record.turn.reply.text.toLowerCase()
@@ -68,10 +65,9 @@ export async function recoverConversation(tx: Journal, studio: StudioBridge, own
   }
   const ordered = candidates.map(row => ({ row, score: scored(row) })).sort((a, b) => a.score - b.score).map(s => s.row)
   const matched = (await contextFor(studio, owner, ordered)).slice(-3)
-  const notes = exact ? await relevantNotes(studio, owner, account.notes.filter(n =>
-    terms.some(t => n.label.toLowerCase().includes(t) || n.value.toLowerCase().includes(t))), query, scope, 4) : []
+  const notes = await relevantNotes(studio, owner, account.notes.filter(n =>
+    terms.some(t => n.label.toLowerCase().includes(t) || n.value.toLowerCase().includes(t))), query, scope, 4)
   if (!matched.length && !notes.length) return
-  rememberSources?.(matched, terms)
   inheritAccess(entry, matched)
   includeNoteSources(entry, notes)
   if (notes.length && scope && scope !== entry.scope) (entry.dependencies ??= []).push({ book: true, novelId: scope })

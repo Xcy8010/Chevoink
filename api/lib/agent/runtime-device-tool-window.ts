@@ -224,6 +224,8 @@ export function applyDeviceModelToolWindow(tools: OpenAIToolDefinition[], select
   return { tools: tools.filter(tool => names.has(tool.function.name)),
     note: expected.names.length < work.tools.length ? [
       '工具目录仅供选择，不是待办或授权。资料够用就直接回答，不擅自写入。聊天交稿按作者要求给成稿。未加载的工具可用 execution_context_read 的 toolNames 一次请求多个准确名称，下一轮按定义调用。',
+      deferred.includes('style_create') && 'style_create 根据作者文字创建私有文笔，启用需由本人选择。',
+      deferred.includes('style_apply') && 'style_apply 仅由作者选择卡触发，不接受自主指定。',
       deferred.includes('style_learn') && 'style_learn 用于从附件学习文笔，区别于阅读和作品导入。',
       deferred.includes('skill_install_writing') && 'skill_install_writing 用于安装写作技能，区别于加载已有技能。',
       '尚未加载：' + deferred.join('、'),

@@ -1,3 +1,4 @@
+import { nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { describe, expect, it, vi } from 'vitest'
 import { createAdminYunshuUsageService } from '../../api/lib/admin-yunshu-usage.js'
 import { fixture, receipt, tariff } from './ink-assistant.fixture.js'
@@ -75,6 +76,8 @@ describe('lost body after receipt headers', () => {
   it.each(['usage', 'refunded'] as const)('reconciles an older %s after the author has moved on', async kind => {
     const f = await missing()
     const hold = f.store.read().account.budget.hold!
+    f.identity({ user_address: '阿夏' })
+    if (kind === 'refunded') queueTools(f, [[nativeCall('user_address_preference_update', { name: '阿夏' })]])
     const subsequent = await f.say(kind === 'refunded' ? '叫我阿夏' : '除此之外，还有别的方向吗？')
     expect(subsequent.text).toContain('盐痕')
     const before = (await f.view()).inbox
@@ -84,7 +87,8 @@ describe('lost body after receipt headers', () => {
     expect(f.model.recover).toHaveBeenCalledExactlyOnceWith({ ...input, dispatchedAt: hold.dispatchedAt })
     expect(f.store.read().charges.at(-1)).toMatchObject({ price: kind === 'usage' ? 460 : 0, request: hold.request, gatewayId: id })
     expect(f.store.read().account.budget.unresolved).toBeUndefined()
-    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.post).toHaveBeenCalledTimes(kind === 'refunded' ? 3 : 2)
+    if (kind === 'refunded') expect(f.store.read().account.notes[0].value).toBe('阿夏')
     const { inbox, turns } = await f.view()
     expect(inbox).toEqual(before)
     expect(turns.at(-1)?.reply).toEqual(subsequent)

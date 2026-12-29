@@ -25,6 +25,7 @@ export const adminNavigation = [
     label: '创作与模型',
     items: [
       page('/admin/creation-records', '创作记录 运行 任务 工具 导入 统计'),
+      page('/admin/ink-runs', '伙伴 领养 对话 工具调用 额度与成本 任务联动 记忆管理 异常记录 运行统计'),
       page('/admin/models', '模型中心 协议 Search Fetch 供应商 模型与用量 渠道'),
       page('/admin/tokens', '用量与运行 成本 Token 余额 缓存 对账'),
     ],

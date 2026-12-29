@@ -1,3 +1,4 @@
+import {copyToClipboard} from '../../../lib/clipboard.ts'
 import pages from './emoji/map.json'
 import {chatSymbols} from './chat-symbols.js'
 
@@ -159,7 +160,25 @@ export function emojiPanel({thread,choose,reply,release}){
      const respond=iconButton('CornerDownLeft','回复这条消息','rx-touch-reply')
      respond.append(make('span','','回复'))
      respond.onclick=()=>{const b=owner;close();reply(b)}
-     root.classList.add('rx-press');root.append(respond)
+     root.classList.add('rx-press')
+     const parts=matchMedia('(max-width:767px)').matches?Array.from(owner.querySelectorAll(':scope > .content')):[]
+     const text=parts.map(part=>part.innerText).join('\n')
+     if(text.trim()){
+       const row=make('div','rx-touch-actions')
+       const copy=make('button','rx-touch-copy')
+       copy.type='button'
+       copy.setAttribute('aria-label','复制消息')
+       const label=make('span','','复制')
+       label.setAttribute('aria-live','polite')
+       copy.append(make('span','rx-copy-icon'),label)
+       copy.onclick=async()=>{
+         const ok=await copyToClipboard(text,row)
+         if(!copy.isConnected)return
+         label.textContent=ok?'已复制':'复制失败'
+         if(ok)setTimeout(()=>{if(copy.isConnected)close()},780)
+       }
+       row.append(copy,respond);root.append(row)
+     }else root.append(respond)
    }
    position()
    if(keyboard)row.firstElementChild.focus({preventScroll:true})

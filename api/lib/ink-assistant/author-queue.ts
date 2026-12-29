@@ -1,3 +1,4 @@
+import { writingRefs } from './studio-tools.js'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -7,7 +8,7 @@ import { addressedText, requestsWritingAttachments } from '../../../shared/ink-w
 import { verifyWritingAttachments, writingAttachmentKey } from './writing-attachments.js'
 import { newSessionTitle, ownsDraft, queuePayload, supplementTarget, type Status } from './workspace.js'
 import { owned, visible } from './catalog-access.js'
-import { sensitiveOrder } from './work-orders.js'
+import { authorizedInstruction, sensitiveOrder } from './work-orders.js'
 import { isPlainRunContinuation } from '../../../shared/contracts/agent-queue.js'
 import { readCreditResetCardCommand } from '../../../shared/credit-reset-card-command.js'
 
@@ -20,6 +21,9 @@ export function orderBinding(entry: RecordEntry, delivery: Delivery) {
     entry.epoch, entry.turn.id, entry.fingerprint, entry.turn.message, entry.targetFrom,
     queueId, target.novelId, target.sessionId, target.novelTitle, target.title, prompt, sender, mode, query,
     ...(delivery.protocol ? ['ink', delivery.protocol, delivery.initialize, delivery.execution] : []),
+    ...(entry.confirmedAction ? ['confirmed', entry.confirmedAction.source, entry.confirmedAction.instruction] : []),
+    ...(delivery.initializeTitle ? ['title', delivery.initializeTitle] : []),
+    ...(delivery.contextRefs ? ['refs', delivery.contextRefs.map(r => [r.kind, r.id, r.offset, r.novelId, r.version, r.start, r.end])] : []),
     ...(delivery.attachments ? ['attachments', writingAttachmentKey(delivery.attachments)] : []),
     ...(delivery.resume ? [delivery.resume.kind, delivery.resume.sourceRunId, delivery.resume.taskRootId, delivery.resume.pauseEventId] : []),
     // Keep existing pending independent orders valid across a deployment.
@@ -30,14 +34,16 @@ export function orderBinding(entry: RecordEntry, delivery: Delivery) {
 // Only start() records an authorized work request. Neither a model output,
 // an activity nor the queue payload can supply the binding.
 export function matchesAuthor(entry: RecordEntry | null, delivery: Delivery) {
+  const prompt = entry?.confirmedAction?.instruction ?? entry?.turn.message
+  if (entry?.confirmedAction && delivery.mode === 'delegate' && delivery.prompt !== prompt) return false
   if (delivery.attachments && (!delivery.attachments.length || delivery.protocol !== 1 || delivery.mode !== 'delegate' ||
-      delivery.targetRunId || delivery.resume || delivery.query || entry?.targetFrom || delivery.prompt !== entry?.turn.message ||
-      !requestsWritingAttachments(addressedText(delivery.prompt, delivery.sender)))) return false
+      delivery.targetRunId || delivery.resume || delivery.query || entry?.targetFrom || delivery.prompt !== prompt ||
+      !entry?.confirmedAction && !requestsWritingAttachments(addressedText(delivery.prompt, delivery.sender)))) return false
   if (delivery.initialize && (delivery.protocol !== 1 || !delivery.newSession || delivery.execution ||
-      delivery.prompt !== entry?.turn.message || entry?.targetFrom || !z.uuid().safeParse(delivery.target.novelId).success)) return false
+      delivery.prompt !== prompt || entry?.targetFrom || !z.uuid().safeParse(delivery.target.novelId).success)) return false
   if (delivery.execution && (delivery.protocol !== 1 || delivery.targetRunId || delivery.mode !== 'delegate')) return false
   if (delivery.resume && (delivery.newSession !== undefined || delivery.targetRunId !== undefined || delivery.mode !== 'delegate' ||
-      delivery.query !== undefined || !delivery.sender.trim() || delivery.execution || !entry?.targetFrom && entry?.turn.message !== delivery.prompt)) return false
+      delivery.query !== undefined || !delivery.sender.trim() || delivery.execution || !entry?.targetFrom && prompt !== delivery.prompt)) return false
   if (delivery.newSession !== undefined || delivery.targetRunId !== undefined) {
     if (delivery.mode !== 'delegate' || delivery.query !== undefined || !delivery.sender.trim() ||
       sensitiveOrder(delivery.prompt) || isPlainRunContinuation(delivery)) return false
@@ -53,10 +59,46 @@ export function matchesAuthor(entry: RecordEntry | null, delivery: Delivery) {
     readCreditResetCardCommand(delivery.prompt) !== 'use'
 }
 
+async function confirmedSource(tx: Prisma.TransactionClient, owner: string, entry: RecordEntry, delivery: Delivery) {
+  const grant = entry.confirmedAction
+  if (!grant) return false
+  const [row] = await tx.$queryRaw<{ data: RecordEntry }[]>`
+    SELECT data FROM ink_assistant_turns WHERE owner = ${owner} AND id = ${grant.source}::uuid FOR UPDATE
+  `
+  const source = row?.data
+  const action = source?.actionOffer?.action
+  const instruction = action?.kind === 'submit' ? action.instructionSource : undefined
+  if (instruction && (source?.targetFrom !== instruction || source.actionSource)) return false
+  const id = instruction ?? source?.actionSource
+  const origin = id ? (await tx.$queryRaw<{ data: RecordEntry }[]>`
+    SELECT data FROM ink_assistant_turns WHERE owner = ${owner} AND id = ${id}::uuid FOR UPDATE
+  `)[0]?.data : source
+  if (!source || source.turn.id !== grant.source || source.hidden || source.epoch !== entry.epoch ||
+      source.version !== entry.version || source.phase !== 'done' || source.actionConsumedBy !== entry.turn.id ||
+      !origin?.turn.message || origin.turn.id !== (id ?? grant.source) || origin.hidden ||
+      origin.phase !== 'done' || origin.version !== source.version || origin.epoch !== entry.epoch ||
+      action?.kind !== 'submit' || !source.actionOffer || source.actionOffer.deadline <= Date.parse(entry.turn.at)) return false
+  if (delivery.mode === 'delegate' && !isDeepStrictEqual(delivery.contextRefs ?? [],
+    writingRefs(origin, delivery.target.novelId, delivery.prompt))) return false
+  if (delivery.mode === 'delegate' ? !authorizedInstruction(origin.turn.message, grant.instruction, origin)
+    : origin.turn.message !== grant.instruction) return false
+  if (instruction) {
+    const card = origin.turn.reply.component
+    const question = origin.targetQuestion
+    if (origin.actionConsumedBy !== source.turn.id || !question ||
+        (question.kind === 'search' ? delivery.mode !== 'search' || question.query !== delivery.query
+          : delivery.mode !== 'delegate' || question.text !== delivery.prompt || !!question.resume !== !!delivery.resume ||
+            question.execution !== delivery.execution) || card?.kind !== 'target' ||
+        !card.options.some(candidate => isDeepStrictEqual(candidate, delivery.target))) return false
+  }
+  return isDeepStrictEqual(delivery, action.delivery.resume ? { ...action.delivery, queueId: entry.turn.id } : action.delivery)
+}
+
 // Choosing among identically titled sessions is a continuation of the
 // original question. Revalidate the prompt and the actual option under lock.
 export async function verifyResumeSource(tx: Prisma.TransactionClient, owner: string, entry: RecordEntry, delivery: Delivery) {
   if (!delivery.resume || delivery.queueId !== entry.turn.id || !matchesAuthor(entry, delivery)) return false
+  if (entry.confirmedAction) return confirmedSource(tx, owner, entry, delivery)
   if (!entry.targetFrom) return entry.turn.message === delivery.prompt
   async function readSource(id: string) {
     const [row] = await tx.$queryRaw<{ data: RecordEntry }[]>`
@@ -113,10 +155,16 @@ export async function admitAuthorDraft(db: PrismaClient, owner: string, request:
       SELECT data FROM ink_assistant_turns WHERE owner = ${owner} AND id = ${request}::uuid FOR UPDATE
     `
     if (command?.data.turn.id !== request || !matchesAuthor(command.data, delivery)) return rejected
+    if (command.data.confirmedAction && !await confirmedSource(tx, owner, command.data, delivery)) return rejected
     const prior = await tx.agentQueuedRequest.findUnique({ where: { id: delivery.queueId },
       select: { userId: true, sessionId: true, payload: true } })
     if (prior) return prior.userId === owner && prior.sessionId === sessionId && ownsDraft(prior.payload, delivery)
       ? 'queued' as const : rejected
+    if (delivery.contextRefs?.length) {
+      if (!command.data.confirmedAction || delivery.targetRunId || delivery.initialize) return rejected
+      const { checkedAgentRefs } = await import('../agent/context-refs.js')
+      if (!await checkedAgentRefs(owner, draft, tx)) return rejected
+    }
     if (delivery.attachments) {
       if (!delivery.newSession && (await tx.agentQueuedRequest.findFirst({ where: { userId: owner, sessionId,
         status: { in: ['pending', 'held'] } }, select: { id: true } }) ||
@@ -146,7 +194,7 @@ export async function admitAuthorDraft(db: PrismaClient, owner: string, request:
     if (delivery.newSession) {
       if (delivery.initialize) {
         const { initializePrivateNovel } = await import('./writing-admission.js')
-        if (!await initializePrivateNovel(tx, owner, delivery)) return rejected
+        if (!await initializePrivateNovel(tx, owner, delivery, !!command.data.confirmedAction)) return rejected
       }
       // A failed insert below rolls back both rows, including the empty window.
       await tx.agentSession.create({ data: { id: sessionId, userId: owner, novelId, title, status: 'active' } })

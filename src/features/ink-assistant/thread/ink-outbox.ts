@@ -1,6 +1,5 @@
+import {localContextLabels} from '../../studio/context-display'
 import type { InkAction, InkCommand, InkReply, InkTurn } from '../../../../shared/contracts/ink-assistant'
-import { imageDirection, imageRequest } from '../../../../shared/ink-image-request'
-import { addressedText } from '../../../../shared/ink-work-intent'
 import { choiceMessage } from '../../../../shared/ink-dialogue'
 
 export type Submission = {
@@ -8,9 +7,9 @@ export type Submission = {
   prepare?: (approval: InkReply) => Promise<InkAction | undefined>
   deviceApplied?: true
 }
-type Local = { turn: InkTurn; retry?: Submission; sending?: Submission }
+type Local = { turn: InkTurn; awaitingEcho?: true; retry?: Submission; sending?: Submission }
 type Arrival = { id: string; until: number }
-type Snapshot = { slots: ReadonlyMap<string, Local | undefined>; sending: boolean; arrival?: Arrival; restored?: true }
+type Snapshot = { shown?: { through: number; at: number }; slots: ReadonlyMap<string, Local | undefined>; sending: boolean; arrival?: Arrival; restored?: true }
 
 // Text, including instructions to draw a new picture, can be sent while
 // another request runs. Explicit actions and image revisions stay single-use.
@@ -20,28 +19,24 @@ export function ordinaryChat(action: InkAction) {
 
 // Carry the authoring order over HTTP independently of response order and
 // keep the same marker if a disconnected submission is retried.
-export function bindDrawing(command: InkCommand, rows: InkTurn[], name: string) {
+export function bindDrawing(command: InkCommand, rows: InkTurn[]) {
   const { action } = command
   if (action.kind !== 'chat' || action.document || action.attachments || action.replyTo || action.image || action.coverQuestionId) return
-  const text = addressedText(action.text, name)
-  const intent = imageDirection(text, 'square')
-  if (!intent) return
   let latest: InkTurn | undefined
   for (let index = rows.length - 1; index >= 0; index--) {
     if (rows[index].pending && rows[index].drawing) { latest = rows[index]; break }
   }
-  if (!latest?.drawing || intent.kind !== 'cancel' && latest !== rows.at(-1)) return
+  if (!latest?.drawing) return
   const { root, rank } = latest.drawing
   action.drawing = { root, rank: Math.max(rank + 1, Date.now()) }
 }
 
 function outgoing({ id, action }: InkCommand): InkTurn {
   return {
-    attachmentNames: action.kind === 'chat' ? action.attachments?.map(file => file.name) : undefined,
-    drawing: action.kind === 'chat' ? action.drawing ?? (!action.image && !action.document && !action.attachments && !action.replyTo &&
-      imageRequest(action.text)?.kind === 'draw' ? { root: id, rank: 0 } : undefined) : undefined,
+    ...(action.kind==='chat'&&action.contextRefs?.length?{contextLabels:localContextLabels(action.contextRefs)}:{}),
+    attachmentNames: action.kind === 'chat' ? action.document ? [action.document.name] : action.attachments?.map(file => file.name) : undefined,
+    drawing: action.kind === 'chat' ? action.drawing : undefined,
     id, at: new Date().toISOString(), message: 'text' in action ? action.text : choiceMessage(action),
-    acknowledgement: action.kind === 'apply-cover' ? '我来换封面。' : undefined,
     replyTo: action.kind === 'chat' ? action.replyTo : undefined,
     pending: true, reply: { text: '' },
   }
@@ -53,13 +48,15 @@ function outgoing({ id, action }: InkCommand): InkTurn {
 export function createInkOutbox(owner: string | null, epoch?: number) {
   const observers = new Set<() => void>()
   const flights = new Set<string>()
+  const offers = new Map<string, string>()
   const settings = new Set<string>()
   const acknowledged = new Set<string>()
   const slots = new Map<string, Local | undefined>()
+  let shown: Snapshot['shown']
   let arrival: Arrival | undefined
   let generation = 0
   let restored: true | undefined
-  const snapshot = (): Snapshot => ({ slots: new Map(slots), sending: flights.size > 0, arrival, restored })
+  const snapshot = (): Snapshot => ({ slots: new Map(slots), sending: flights.size > 0, arrival, restored, shown })
   let state = snapshot()
   function update() {
     state = snapshot()
@@ -69,6 +66,12 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
     owner, epoch,
     read: () => state,
     generation: () => generation,
+    // The popup and workspace share the same delivery clock across remounts.
+    reveal(sequence: number) {
+      if (shown && sequence <= shown.through) return
+      shown = { through: sequence, at: Date.now() }
+      update()
+    },
     restore(rows: { command: InkCommand; at: string; before?: string }[]) {
       if (!rows.length) return
       const live = new Map(slots)
@@ -96,7 +99,19 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
       const { id } = command
       const prior = slots.get(id)
       if (flights.has(id) || (retry && prior?.retry !== submission)) return false
-      if (!ordinaryChat(command.action) && (flights.size || !retry && [...slots.values()].some(item => item?.retry))) return false
+      const action = command.action
+      if (action.kind === 'actionCancel') {
+        // A cancellation must reach the server while the original drawing
+        // POST is still open. Never race a decision for the same offer, or
+        // replace an unresolved submission with a different command ID.
+        if (offers.has(action.offerId)) return false
+        for (const item of slots.values()) {
+          const other = item?.retry?.command
+          if (other && other.id !== id && (other.action.kind === 'actionConfirm' || other.action.kind === 'actionCancel' ||
+            other.action.kind === 'apply-cover') && other.action.offerId === action.offerId) return false
+        }
+      } else if (!ordinaryChat(action) && (flights.size || !retry && [...slots.values()].some(item => item?.retry))) return false
+      if (action.kind === 'actionCancel' || action.kind === 'actionConfirm' || action.kind === 'apply-cover') offers.set(action.offerId, id)
       flights.add(id)
       if (!retry) arrival = { id, until: Date.now() + 350 }
       // Status checks and retransmission have no durable result yet. Keep
@@ -120,7 +135,8 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
       if (!flights.delete(id)) return
       const local = slots.get(id)
       if (local && receipt && !local.retry && !receipt.absent && !receipt.deviceReady && !receipt.failure) {
-        slots.set(id, { turn: { ...local.turn, reply: receipt } })
+        slots.set(id, receipt.delivery ? { turn: { ...local.turn, reply: receipt } }
+          : { turn: { ...local.turn, reply: { text: '' } }, awaitingEcho: true })
       }
       update()
     },
@@ -131,8 +147,9 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
       return true
     },
     finish(submission: Submission, result: InkReply | 'uncertain' | undefined) {
-      const { id } = submission.command
+      const { id, action } = submission.command
       if (!flights.delete(id)) return
+      if ('offerId' in action && action.offerId && offers.get(action.offerId) === id) offers.delete(action.offerId)
       const local = slots.get(id)
       if (local) {
         if (!result) slots.delete(id)
@@ -141,7 +158,13 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
           if (arrival?.id === id) arrival = undefined
           const reply: InkReply = result === 'uncertain' ? { text: '', delivery: 'unanswered' } : result
           slots.set(id, { turn: { ...local.turn, pending: false, reply }, retry: submission })
-        } else slots.set(id, { turn: { ...local.turn, pending: false, reply: result } })
+        } else if (result.delivery || result.failure || result.component?.kind === 'recheck') {
+          slots.set(id, { turn: { ...local.turn, pending: false, reply: result } })
+        } else {
+          // The POST identifies the command, not the position or id of its
+          // reply. The next authoritative page may carry a separate tail row.
+          slots.set(id, { turn: { ...local.turn, pending: false, reply: { text: '' } }, awaitingEcho: true })
+        }
       }
       update()
     },
@@ -175,7 +198,9 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
     clear() {
       generation++
       restored = undefined
+      shown = undefined
       flights.clear()
+      offers.clear()
       settings.clear()
       acknowledged.clear()
       slots.clear()

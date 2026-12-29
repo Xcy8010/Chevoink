@@ -1,3 +1,4 @@
+import { SlidingFilters, ToolSearch } from '@/features/studio/Handheld'
 import { useStudioPresence, studioInert } from '@/features/studio/components/use-studio-presence'
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react'
 import {
@@ -291,14 +292,14 @@ export default function AgentOperationsCenter({
         </header>
 
         <div className="flex min-h-0 flex-1 flex-col">
-          <nav className="studio-settings-operation-tabs" aria-label="Agent 操作导航">
+          {embedded&&window.innerWidth<768?<SlidingFilters name="Agent 操作导航" labels={tabs.map(t=>t.label)} value={tabs.find(t=>t.id===tab)!.label} change={value=>setTab(tabs.find(t=>t.label===value)!.id)}/>:<nav className="studio-settings-operation-tabs" aria-label="Agent 操作导航">
             {tabs.map((item) => (
               <button key={item.id} type="button" aria-pressed={tab === item.id} onClick={() => setTab(item.id)} className="studio-settings-button">
                 <item.icon className="h-4 w-4 shrink-0" />
                 {item.label}
               </button>
             ))}
-          </nav>
+          </nav>}
 
           <div className={cn('min-h-0 flex-1', embedded ? 'mt-5' : 'overflow-y-auto px-4 py-5 pb-[calc(1.25rem+var(--bottom-bar-inset))] sm:px-7 sm:py-7')}>
             <div className="studio-settings-card py-5">
@@ -307,11 +308,14 @@ export default function AgentOperationsCenter({
 
               {tab === 'tasks' ? (
                 <section>
-                  <SectionHeader title="任务" description="查找全部作品中的 Agent 对话，快速打开、置顶或归档。" />
+                  {embedded&&window.innerWidth<768?<>
+   <div className="ink-task-filters"><label><input type="checkbox" checked={includeArchived} onChange={event=>setIncludeArchived(event.target.checked)}/>显示已归档</label></div>
+   <ToolSearch value={query} set={setQuery} placeholder="搜索任务标题或作品名"/>
+   </>:<><SectionHeader title="任务" description="查找全部作品中的 Agent 对话，快速打开、置顶或归档。" />
                   <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
                     <label className="relative flex-1"><Search className="absolute left-3 top-3 h-4 w-4 text-[var(--text-tertiary)]" /><input className={`${inputClass} pl-9`} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索任务标题或作品名" /></label>
                     <label className="inline-flex h-10 items-center gap-2 text-xs text-[var(--text-secondary)]"><input type="checkbox" checked={includeArchived} onChange={(event) => setIncludeArchived(event.target.checked)} className="h-4 w-4 rounded border-[var(--border-strong)]" />显示已归档</label>
-                  </div>
+                  </div></>}
                   <div className="mt-5 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
                     {tasks.map((item) => (
                       <div key={item.id} className="group flex items-center gap-3 py-3.5">

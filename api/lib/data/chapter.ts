@@ -240,6 +240,7 @@ export async function updateChapterData(
   novelId: string,
   chapterId: string,
   input: UpdateChapterRequest,
+  onCommitted?: (revision: number) => void,
 ): Promise<Chapter | null> {
   await ensureNovelOwner(userId, novelId)
 
@@ -255,24 +256,63 @@ export async function updateChapterData(
     throw new DataAccessError(409, CHAPTER_REVISION_CONFLICT_CODE, CHAPTER_REVISION_CONFLICT_MESSAGE)
   }
 
+  // An undo may read the original text while the disconnected PATCH is still
+  // queued. Advance just the exact owned revision under the same mutation lock.
+  // Ordinary no-op PATCHes below still perform no writes.
+  if (input.fenceUnconfirmed === true) {
+    if (input.expectedRevision === undefined ||
+      Object.keys(input).some(key => key !== 'expectedRevision' && key !== 'fenceUnconfirmed')) {
+      throw new DataAccessError(400, 'CHAPTER_RECOVERY_INVALID', '核对未确认保存时仅允许指定章节版本。')
+    }
+    const fenced = await prisma.$transaction(async tx => {
+      await lockNovelActiveScope(tx, novelId)
+      await ensureNovelOwner(userId, novelId, tx)
+      await updateActiveChapter(tx, { id: chapterId, authorId: userId, novelId, revision: existing.revision },
+        { revision: { increment: 1 }, updatedAt: existing.updatedAt })
+      const current = await tx.chapter.findFirst({
+        where: { id: chapterId, authorId: userId, ...activeChapterScope(novelId), revision: existing.revision + 1 },
+      })
+      if (!current) throw new DataAccessError(409, CHAPTER_REVISION_CONFLICT_CODE, CHAPTER_REVISION_CONFLICT_MESSAGE)
+      return current
+    })
+    // No manuscript edit: do not schedule assistant observations. Existing
+    // revision-stream reconciliation still refreshes other connected editors.
+    return toChapter(fenced)
+  }
+
   const nextStatus = input.status ?? existing.status
   const publishingForFirstTime = nextStatus === 'published' && existing.status !== 'published'
   if (nextStatus === 'published' && (input.visibility ?? existing.visibility) !== 'private'
     && (publishingForFirstTime || input.visibility !== undefined && input.visibility !== existing.visibility)) await assertGovernanceAllowed(userId, 'novel_publish')
   const nextTitle = input.title === undefined ? existing.title : ensureNonEmptyText(plainChapterTitle(input.title), 'title')
-  const nextSummary = input.summary === undefined ? existing.summary : input.summary
+  const nextSummary = input.summary === undefined || (input.summary === '' && existing.summary === null) ? existing.summary : input.summary
   const nextContent = input.content ?? existing.content
   const nextRevision = existing.revision + 1
+  const changes: Prisma.ChapterUpdateManyMutationInput = {}
+  if (nextTitle !== existing.title) changes.title = nextTitle
+  if (nextSummary !== existing.summary) changes.summary = nextSummary
+  if (nextContent !== existing.content) changes.content = nextContent
+  if (input.content !== undefined && nextContent.length !== existing.wordCount) changes.wordCount = nextContent.length
+  if (nextStatus !== existing.status) changes.status = nextStatus
+  if (input.visibility !== undefined && input.visibility !== existing.visibility) changes.visibility = input.visibility
+  if (input.status === 'published' && !existing.publishedAt) changes.publishedAt = new Date()
+  if (input.status === 'draft' && existing.publishedAt) changes.publishedAt = null
+
+  // A full-form PATCH from an older client can be identical. Keep the same
+  // import/restore boundary and revision fence, without touching either row.
+  if (!Object.keys(changes).length) {
+    const current = await prisma.$transaction(async tx => {
+      await lockNovelActiveScope(tx, novelId)
+      return tx.chapter.findFirst({ where: { id: chapterId, ...activeChapterScope(novelId), revision: existing.revision } })
+    })
+    if (!current) throw new DataAccessError(409, CHAPTER_REVISION_CONFLICT_CODE, CHAPTER_REVISION_CONFLICT_MESSAGE)
+    return toChapter(current)
+  }
 
   const updated = await prisma.$transaction(async (tx) => {
     await lockNovelActiveScope(tx, novelId)
     const data: Prisma.ChapterUpdateManyMutationInput = {
-      title: input.title === undefined ? undefined : nextTitle,
-      summary: input.summary === undefined ? undefined : input.summary,
-      content: input.content ?? undefined,
-      status: input.status ?? undefined,
-      visibility: input.visibility ?? undefined,
-      wordCount: input.content === undefined ? undefined : input.content.length,
+      ...changes,
       revision: { increment: 1 },
       // 已发布章节的普通保存只更新创作稿；只有首次进入 published 才建立读者快照。
       publishedTitle: publishingForFirstTime ? nextTitle : undefined,
@@ -280,14 +320,6 @@ export async function updateChapterData(
       publishedContent: publishingForFirstTime ? nextContent : undefined,
       publishedWordCount: publishingForFirstTime ? nextContent.length : undefined,
       publishedRevision: publishingForFirstTime ? nextRevision : undefined,
-      publishedAt:
-        input.status === undefined
-          ? undefined
-          : nextStatus === 'published'
-            ? existing.publishedAt ?? new Date()
-            : nextStatus === 'draft'
-              ? null
-              : existing.publishedAt,
     }
 
     // Even a legacy request without expectedRevision must not commit a snapshot
@@ -303,6 +335,7 @@ export async function updateChapterData(
     return record
   })
 
+  onCommitted?.(updated.revision)
   return toChapter(updated)
 }
 

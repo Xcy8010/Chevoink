@@ -16,6 +16,7 @@ import { AdminLoading, AdminRouteLoading } from './AdminLoading'
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   BookOpen,
+  Bot,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -76,6 +77,7 @@ const pageIcons: Record<string, typeof Users> = {
   '/admin/email': Mail,
   '/admin/messages': MessageSquare,
   '/admin/creation-records': Activity,
+  '/admin/ink-runs': Bot,
   '/admin/evals': Activity,
   '/admin/craft': FileText,
   '/admin/models': Workflow,

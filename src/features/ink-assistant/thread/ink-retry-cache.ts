@@ -28,7 +28,7 @@ export function pendingChatSave(box: Outbox) {
 // Approval buttons and device receipts never become replayable messages.
 function eligible({ command: { action, formId }, prepare, deviceApplied }: Submission) {
   return !prepare && !deviceApplied && !formId && action.kind === 'chat' &&
-    !action.device && !action.deviceCheck && !action.coverQuestionId && !action.image?.revise &&
+    !action.device && !action.deviceCheck && !action.deviceReceipt && !action.coverQuestionId && !action.image?.revise &&
     !containsCredential(action.text) && !action.attachments?.some(file => containsCredential(file.name)) &&
     (!action.document || !containsCredential(action.document.name) && !containsCredential(action.document.text))
 }
@@ -73,8 +73,15 @@ export function keepFailedChats(box: Outbox, device: string | null) {
     let size = 0
     for (const { id, submission, at } of rows.reverse()) {
       if (!submission || !at) { before = id; continue }
-      if (!eligible(submission)) continue
-      const { command } = submission
+      let { command } = submission
+      const action = command.action
+      if (submission.prepare && !submission.deviceApplied && action.kind === 'chat' && action.deviceCheck) {
+        const chat = { ...action }
+        delete chat.device
+        delete chat.deviceCheck
+        command = { ...command, action: chat }
+      } else if (submission.prepare || submission.deviceApplied) continue
+      if (!eligible({ command })) continue
       // Leave space for encryption, base64 and unrelated tab state. A large
       // file must not evict the newer failures the author can still retry.
       const length = JSON.stringify(command).length

@@ -1,12 +1,15 @@
+import {contextFragments,contextIcon,contextName} from '../../context-display'
 import { newTabTarget } from '@/lib/web-client'
 import { FileText } from 'lucide-react'
 import { displayComposerPrompt } from '../composer-content'
-import type { AgentMessagePart } from '../../../../../shared/contracts/index.js'
+import type { AgentMessagePart, AgentUIMessage } from '../../../../../shared/contracts/index.js'
 
-export function AuthorRequestBubble({ parts, onPreview }: {
+export function AuthorRequestBubble({ parts, contextLabels, onPreview }: {
   parts: readonly AgentMessagePart[]
+  contextLabels?: AgentUIMessage['contextLabels']
   onPreview: (image: { url: string; name: string }) => void
 }) {
+  const text = parts.map(part => part.type === 'text' ? part.text : '').join('')
   const attachments = parts.filter(part => part.type === 'attachment')
   return (
     <div className="flex max-w-full flex-col items-end gap-1.5">
@@ -28,8 +31,11 @@ export function AuthorRequestBubble({ parts, onPreview }: {
           ))}
         </div>
       ) : null}
-      <div className="whitespace-pre-wrap break-words rounded-[20px] bg-[var(--studio-user-bubble,var(--surface-muted))] px-4 py-3 text-sm leading-7 text-[var(--text-primary)]">
-        {displayComposerPrompt(parts.map(part => part.type === 'text' ? part.text : '').join(''))}
+      <div data-message-bubble="" className="whitespace-pre-wrap break-words rounded-[20px] bg-[var(--studio-user-bubble,var(--surface-muted))] px-4 py-3 text-sm leading-7 text-[var(--text-primary)]">
+        {contextFragments(text, contextLabels, displayComposerPrompt(text)).map((part, index) =>
+          typeof part === 'string' ? part : <span key={index} className="context-label">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={contextIcon(part.kind)} /></svg>{contextName(part)}
+          </span>)}
       </div>
     </div>
   )

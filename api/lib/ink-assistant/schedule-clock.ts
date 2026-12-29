@@ -1,10 +1,45 @@
 import type { InkRepeat } from '../../../shared/contracts/ink-assistant.js'
+import type { RecordEntry } from './store.js'
 
 const minute = 60_000
 const day = minute * 1440
 const weekdays = '日一二三四五六'
 type Scheduled = { due: number; zone: string; repeat?: InkRepeat }
 const chinese = '零一二三四五六七八九'
+
+// Structured device/tool fields are identifiers, not user language. An
+// equal offset today does not make two civil calendars interchangeable.
+export function ianaZone(value: unknown) {
+  if (typeof value !== 'string' || value.length > 64 ||
+      !/^(?:UTC|GMT|[a-z][a-z0-9_+-]*(?:\/[a-z0-9_+-]+)+)$/iu.test(value)) return
+  try { return new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone }
+  catch (error) { if (!(error instanceof RangeError)) throw error }
+}
+
+// An ISO Z value is an instant. A numeric offset also asserts the local
+// clock, which must exist in the selected zone at that very instant.
+export function scheduledWall(iso: string, zone: string) {
+  const due = Date.parse(iso)
+  if (!Number.isFinite(due) || !ianaZone(zone)) return
+  const wall = clock(zone)
+  const local = wall(due)
+  const stamp = new Date(local + due % minute).toISOString()
+  if (!iso.endsWith('Z') && iso.slice(0, 16) !== stamp.slice(0, 16)) return
+  return { day: stamp.slice(0, 10), time: stamp.slice(11, -1), repeated: instants(local, wall).length > 1 }
+}
+
+type TimeQuestion = Extract<RecordEntry['privateQuestion'], { kind: 'time' }>
+export function pendingClock(q: TimeQuestion, device?: string) {
+  const first = ianaZone(q.deviceZone)
+  const current = ianaZone(device)
+  const zone = ianaZone(q.zone)
+  const explicit = !!zone && !!q.explicitZone && !q.original
+  const needsZone = !explicit && (!!q.original || !first || device !== undefined && current !== first || !!zone && first !== zone)
+  return { missing: q.localTime ? 'zone' : 'time', day: q.day || undefined, localTime: q.localTime,
+    zone, firstDeviceZone: first ?? null, currentDeviceZone: current ?? null, explicit, needsZone,
+    repeat: q.repeat, askedAt: new Date(q.original?.askedAt ?? q.askedAt).toISOString() }
+}
+
 export function numeric(value: string) {
   if (/^\d{1,4}$/u.test(value)) return Number(value)
   if (value === '半') return .5

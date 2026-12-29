@@ -1,4 +1,6 @@
 import { requestJson } from '@/app/api-client'
+import type { DeviceDecision, DeviceResolution } from '../../../shared/ink-device-plan'
+import type { InkApplied, InkReceived } from '../../../shared/contracts/ink-assistant'
 import { deviceRequestId } from '@/features/studio/agent/device-runtime-support'
 import type { InkAction, InkCommand, InkHistoryCheck, InkHistoryDelta, InkInbox, InkMemories, InkReaction, InkReply, InkTag, InkView } from '../../../shared/contracts/ink-assistant'
 
@@ -8,17 +10,19 @@ export type InkNoticeSetting = { mode: NoticeMode; publicKey: string | null; own
 export type InkNotice = { kind: 'agreed' | 'attention' | 'both' | 'result'; result?: true }
 const base = '/api/ink-assistant'
 const controls = { 'X-Ink-Controls': '2' }
+const deviceControls = { ...controls, 'X-Ink-Device': '1' }
 function post<T>(path: string, payload: unknown) {
   return requestJson<T>(base + path, { method: 'POST', body: JSON.stringify(payload),
-    ...((path === '/commands' || path === '/retry') && { headers: controls }) })
+    ...((path === '/commands' || path === '/device') ? { headers: deviceControls } : path === '/retry' && { headers: controls }) })
 }
 
 export const inkApi = {
+  receipt: (value: InkApplied | InkReceived) => post<{ ok: boolean }>('/receipt', value),
   retryOne: (epoch: number, request: string, attempt: string) => post<InkReply>('/retry', { epoch, request, attempt }),
   identity: (signal?: AbortSignal) => requestJson<InkIdentity>(base + '/identity', { signal }),
   access: (signal?: AbortSignal) => requestJson<{ access: 'trial' | 'included' | 'unavailable' }>(base + '/access', { signal }),
   view: (signal?: AbortSignal, before?: string) => requestJson<InkView>(base + '/' +
-    (before ? '?before=' + encodeURIComponent(before) : ''), { signal, headers: controls }),
+    (before ? '?before=' + encodeURIComponent(before) : ''), { signal, headers: deviceControls }),
   memories: (signal?: AbortSignal, before?: string) => requestJson<InkMemories>(base + '/memories' +
     (before ? '?before=' + encodeURIComponent(before) : ''), { signal, cache: 'no-store' }),
   notices: (signal?: AbortSignal) => requestJson<InkNoticeSetting>(base + '/notices', { signal }),
@@ -31,6 +35,7 @@ export const inkApi = {
   checkHistory: (input: InkHistoryCheck, signal?: AbortSignal) =>
     requestJson<InkHistoryDelta>(base + '/history/check', { method: 'POST', body: JSON.stringify(input), signal, headers: controls, cache: 'no-store' }),
   execute: (command: InkCommand) => post<InkReply>('/commands', command),
+  device: (decision: DeviceDecision) => post<DeviceResolution>('/device', decision),
   status: (id: string, epoch?: number) => requestJson<InkReply>(base + '/status/' + encodeURIComponent(id) +
     (epoch === undefined ? '' : '?epoch=' + epoch), { headers: controls, cache: 'no-store' }),
 }

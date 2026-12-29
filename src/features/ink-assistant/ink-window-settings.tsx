@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
 import { getSessionQueryScope } from '@/app/session-query-cache'
+import { requestJson } from '@/app/api-client'
 import { useAgentWindowConfiguration, windowConfigurationQueryKey } from '@/features/studio/agent/useAgentWindowConfiguration'
 import { useShellStore } from '@/store/useShellStore'
 import type { AgentWindowConfigurationPayload } from '../../../shared/contracts/agent-window-configuration'
@@ -22,9 +23,26 @@ type Task = Exclude<InkWindowRequest, { field: 'clarify' }>
 type Job = {
   target: InkWorkspaceModes
   task: Task
+  dispatched?: { revision?: number }
   guard?: ModeGuard
   active: () => boolean
   finish: (result: InkWindowResult) => void
+}
+
+// Only a fresh read of the original authorized session can describe the
+// current value. Even an exact match does not prove who submitted the PATCH.
+async function inspectUnconfirmed(job: Job): Promise<InkWindowResult> {
+  const { sessionId, novelId } = job.target
+  const revision = job.dispatched?.revision
+  const unknown = { issue: 'unverified' } as const
+  if (!sessionId || revision === undefined || job.task.field !== 'creativeFreedom' || !job.task.value || !job.active()) return unknown
+  try {
+    const actual = await requestJson<AgentWindowConfigurationPayload>(
+      '/api/agent/sessions/' + encodeURIComponent(sessionId) + '/configuration', { cache: 'no-store', signal: AbortSignal.timeout(4000) })
+    if (job.active() && actual.sessionId === sessionId && actual.novelId === novelId && actual.revision === revision + 1 &&
+        actual.configuration.creativeFreedom === job.task.value) return { ...unknown, observed: 'requested' }
+  } catch { /* No receipt. A read failure must not schedule another mutation. */ }
+  return unknown
 }
 
 // Mount the normal settings hook only for the duration of an explicit request.
@@ -69,9 +87,14 @@ function WritingMode({ job }: { job: Job }) {
         return job.finish({ issue: 'changed' })
       }
       if (!value || current.value === value) return job.finish({ creativeFreedom: current.value })
-      const result = await preferences.update({ creativeFreedom: value }, before => job.active() && (!before ||
-        before.sessionId === sessionId && before.novelId === novelId && before.configuration.creativeFreedom === current.value &&
-        (!undo || before.revision === undo.revision)))
+      const result = await preferences.update({ creativeFreedom: value }, before => {
+        if (!job.active()) return false
+        if (!before) return true
+        if (before.sessionId !== sessionId || before.novelId !== novelId || before.configuration.creativeFreedom !== current.value ||
+            undo && before.revision !== undo.revision) return false
+        job.dispatched = { revision: before.revision }
+        return true
+      })
       if (!job.active()) return job.finish({ issue: 'changed' })
       if (result.sessionId !== scope || result.novelId !== novelId || result.configuration.creativeFreedom !== value) {
         return job.finish({ issue: 'unverified' })
@@ -125,6 +148,7 @@ export function InkWindowControls({ binding, source }: { binding: InkSessionStat
         if (!task.value || task.value === target.perspective) return { perspective: target.perspective }
       }
       return new Promise<InkWindowResult>(resolve => {
+        let checking = false
         const timer = window.setTimeout(() => job.finish({ issue: 'unverified' }), 15000)
         const job: Job = {
           target, task, guard,
@@ -134,23 +158,39 @@ export function InkWindowControls({ binding, source }: { binding: InkSessionStat
               current.novelId === target.novelId && current.sessionId === target.sessionId && current.draftScope === target.draftScope
           },
           finish(result) {
-            if (active.current !== job) return
-            active.current = undefined
+            if (active.current !== job || checking) return
             window.clearTimeout(timer)
+            if ('issue' in result && job.dispatched) {
+              checking = true
+              void inspectUnconfirmed(job).then(receipt => {
+                if (active.current === job) {
+                  active.current = undefined
+                  setWriting(undefined)
+                }
+                resolve(receipt)
+              })
+              return
+            }
+            active.current = undefined
             setWriting(undefined)
-            resolve(result)
+            resolve('issue' in result && result.issue === 'unverified' && task.value && target.sessionId
+              ? { issue: 'not_sent' } : result)
           },
         }
         active.current = job
         if (task.field === 'creativeFreedom') setWriting(job)
         else if (task.value) {
+          if (!job.active()) return job.finish({ issue: 'changed' })
+          job.dispatched = {}
           try { target.change(task.value) } catch { job.finish({ issue: 'unverified' }) }
         }
       })
     })
     return () => {
       inkWindowHosts.delete(binding)
-      active.current?.finish({ issue: 'changed' })
+      const job = active.current
+      job?.finish({ issue: 'changed' })
+      active.current = undefined
     }
   }, [binding, client, source.owner, source.novelId, source.sessionId, source.draftScope])
   return writing ? <WritingMode job={writing}/> : null

@@ -11,9 +11,10 @@ import { isNativeApp } from '@/lib/native-app'
 import { useShellStore } from '@/store/useShellStore'
 import type { UserMePayload } from '../../../shared/contracts'
 import type { InkAction, InkReply } from '../../../shared/contracts/ink-assistant'
-import { deviceSettings, requiresDeviceCheck, type InkDeviceState, type InkDeviceOutcome, type InkModeAction, type InkWindowResult } from '../../../shared/ink-device-settings'
+import { type InkDeviceState, type InkDeviceOutcome, type InkModeAction, type InkWindowResult } from '../../../shared/ink-device-settings'
 import { displayFields } from '../../../shared/ink-device-settings-undo'
-import { addressedText } from '../../../shared/ink-work-intent'
+import { deviceGrant, deviceGrantLifetime, deviceOffer, type DevicePlan } from '../../../shared/ink-device-plan'
+import { inkApi } from './ink-client'
 import type { InkSessionState } from './ink-context'
 import { changedDisplay, displayVersion, historyActive, inkWindowHosts, settingsHistory, updateDisplay, type ModeChange } from './ink-device-settings-history'
 
@@ -29,15 +30,27 @@ function deviceState(): InkDeviceState {
 
 // Only propose a device action. A plain sentence may still be the answer to
 // a server-side question, even when it resembles a fully formed instruction.
-export function withDeviceSettings(owner: string, action: InkAction, name = '小墨'): InkAction {
-  if (action.kind !== 'chat' || action.image || action.document || action.attachments || action.replyTo || action.coverQuestionId || action.drawing ||
-      action.device || action.deviceCheck) return action
+export function withDeviceSettings(owner: string, action: InkAction, _name = '小墨'): InkAction {
+  if (action.kind !== 'chat' || action.image || action.document || action.attachments || action.replyTo || action.coverQuestionId ||
+      action.device || action.deviceCheck || action.deviceReceipt) return action
   const shell = useShellStore.getState()
   if (shell.authStatus !== 'authenticated' || shell.sessionUser?.id !== owner) return action
-  const device = deviceState()
-  const text = addressedText(action.text, name)
-  if (!deviceSettings(text, device)) return action
-  return requiresDeviceCheck(text, device) ? { ...action, device, deviceCheck: true } : { ...action, device }
+  return { ...action, device: deviceState(), deviceCheck: true }
+}
+
+// One local stop applies only to this login's original request. Keep it
+// through a popup remount and a lost cancellation receipt, until the server
+// lease must have expired. The server still arbitrates in-flight claims.
+const stopped = new WeakMap<object, Set<string>>()
+export function cancelInkSettings(ink: InkSessionState, request: string, epoch: number) {
+  const history = settingsHistory(ink)
+  const requests = stopped.get(history) ?? new Set<string>()
+  if (!requests.has(request)) {
+    stopped.set(history, requests)
+    requests.add(request)
+    window.setTimeout(() => requests.delete(request), deviceGrantLifetime)
+  }
+  return inkApi.device({ kind: 'cancel', request, epoch })
 }
 
 export function prepareInkSettings(ink: InkSessionState, action: InkAction, name = '小墨', requestId?: string) {
@@ -45,23 +58,36 @@ export function prepareInkSettings(ink: InkSessionState, action: InkAction, name
   if (input === action || input.kind !== 'chat' || !input.deviceCheck || !input.device || action.kind !== 'chat') return { input }
   const original = action
   const initial = input.device
-  const task = deviceSettings(addressedText(input.text, name), initial)!
+  // Count from before the request, not when a delayed response arrives.
+  // Server and device need not share a wall clock. Sleep can pause the
+  // monotonic clock; a clock change must never extend the server lease.
+  const wall = Date.now()
+  const monotonic = globalThis.performance?.now?.() ?? NaN
+  let lifetime = 0
+  let task: DevicePlan
+  let ticket: string
   const client = getSessionQueryScope().client
   const history = settingsHistory(ink)
+  const cancelled = () => !!requestId && !!stopped.get(history)?.has(requestId)
   const previous = history.last
   const version = displayVersion()
-  const undoOf = task.undo && previous?.id
+  const undoOf = previous?.id
   if (undoOf) initial.undoOf = undoOf
   const host = inkWindowHosts.get(ink.binding)
-  function active() {
+  function sameSession() {
     const shell = useShellStore.getState()
     const live = client.getQueryData<{ epoch: number }>(['ink', ink.owner, 'identity'])
     return client === getSessionQueryScope().client && shell.authStatus === 'authenticated' &&
       shell.sessionUser?.id === ink.owner && historyActive(client, history) && shell.deviceSessionId === history.device &&
       history.epoch === ink.identity?.epoch && (!live || live.epoch === history.epoch)
   }
+  function active() {
+    const age = Date.now() - wall
+    const elapsed = (globalThis.performance?.now?.() ?? NaN) - monotonic
+    return !cancelled() && age >= 0 && elapsed >= 0 && Math.max(age, elapsed) < lifetime && sameSession()
+  }
   function receipt(extra: Pick<InkDeviceState, 'window' | 'outcome' | 'modified'> = {}): InkAction {
-    return { ...original, device: { ...deviceState(), ...(undoOf && { undoOf }), ...extra } }
+    return { ...original, deviceReceipt: ticket, device: { ...deviceState(), ...(undoOf && { undoOf }), ...extra } }
   }
   const issue = (status: Exclude<InkDeviceOutcome['status'], 'undone'>) => receipt({ outcome: { status } })
 
@@ -74,6 +100,7 @@ export function prepareInkSettings(ink: InkSessionState, action: InkAction, name
       if (!keys.length) return issue('missing')
       if (changedDisplay(keys, deviceState(), previous.after, previous.version)) return issue('conflict')
       const patch = Object.fromEntries(keys.map(key => [key, previous.before[key]]))
+      if (!active()) return
       const result = updateDisplay(patch, deviceState)
       if (!result || result.fields.length !== keys.length) return issue('failed')
       delete history.last
@@ -88,6 +115,7 @@ export function prepareInkSettings(ink: InkSessionState, action: InkAction, name
     const result = await host(ink.owner, original, restore, { active, undo: mode, saved: () => { restored = true } })
     if (!active()) return
     if ('issue' in result) {
+      if (result.issue === 'unverified') return receipt({ window: result })
       if (result.issue === 'changed') return issue('conflict')
       if (result.issue === 'busy') return issue('busy')
       return issue(result.issue === 'missing' || result.issue === 'disabled' ? 'window' : 'failed')
@@ -106,6 +134,7 @@ export function prepareInkSettings(ink: InkSessionState, action: InkAction, name
       if (task.patch) {
         const keys = displayFields.filter(key => task.patch![key] !== undefined)
         if (changedDisplay(keys, deviceState(), initial, version)) return issue('conflict')
+        if (!active()) return
         const result = updateDisplay(task.patch, deviceState)
         if (!result) return issue('failed')
         if (!requestId || !result.fields.length) return receipt()
@@ -133,9 +162,31 @@ export function prepareInkSettings(ink: InkSessionState, action: InkAction, name
   // A lost response can cause either phase to be retried. Reuse the result,
   // including for relative adjustments, but never replay the local write.
   let applied: Promise<InkAction | undefined> | undefined
+  function accept(reply: InkReply) {
+    const grant = deviceGrant.safeParse(reply.devicePlan)
+    if (reply.deviceReady !== true || reply.failure || reply.text || !sameSession() || !grant.success ||
+      grant.data.request !== requestId || grant.data.epoch !== history.epoch ||
+      (grant.data.plan.patch?.fullscreenEnabled !== undefined && initial.fullscreenEnabled === undefined)) return Promise.resolve(undefined)
+    if (applied) return grant.data.ticket === ticket ? applied : Promise.resolve(undefined)
+    lifetime = grant.data.deadline - grant.data.issuedAt
+    task = grant.data.plan
+    ticket = grant.data.ticket
+    return applied = apply()
+  }
+  let exchange: { nonce: string; task: Promise<InkAction | undefined> } | undefined
   return { input, prepare: (reply: InkReply) => {
-    if (reply.deviceReady !== true || reply.text || !active()) return Promise.resolve(undefined)
-    return applied ??= apply()
+    if (cancelled()) return Promise.resolve(undefined)
+    // A legacy server already delivered a grant. It cannot be revoked.
+    if (!reply.deviceOffer) return exchange ? Promise.resolve(undefined) : accept(reply)
+    const offer = deviceOffer.safeParse(reply.deviceOffer)
+    if (!offer.success || !sameSession() || reply.text || reply.devicePlan || reply.deviceReady ||
+        reply.delivery || reply.failure || offer.data.request !== requestId || offer.data.epoch !== history.epoch) return Promise.resolve(undefined)
+    if (exchange) return exchange.nonce === offer.data.nonce ? exchange.task : Promise.resolve(undefined)
+    if (applied) return Promise.resolve(undefined)
+    const task = inkApi.device({ kind: 'claim', ...offer.data }).then(result =>
+      result.state === 'granted' ? accept({ text: '', deviceReady: true, devicePlan: result.grant }) : undefined)
+    exchange = { nonce: offer.data.nonce, task }
+    return task
   } }
 }
 

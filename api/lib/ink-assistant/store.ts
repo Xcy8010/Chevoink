@@ -1,4 +1,6 @@
 import type { InkStudioChange } from '../live-configuration.js'
+import type { InkRunTrace, InkTraceStep } from '../../../shared/contracts/admin-ink.js'
+import { countDuplicate } from './trace-store.js'
 import type { Dependency } from './catalog-access.js'
 import type { LibraryQuery } from './catalog-query.js'
 import { inJournal } from './read-scope.js'
@@ -7,7 +9,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { readUpload } from './private-art.js'
 import { gallery, type Choice, type Gallery, type Picture, type PictureProof } from './pictures.js'
 import { snapshot } from './inbox.js'
-import type { InkInbox, InkRepeat, InkSource, InkProfile, InkScope, InkSilence, InkTarget, InkTurn } from '../../../shared/contracts/ink-assistant.js'
+import type { InkInbox, InkReply, InkRepeat, InkSource, InkProfile, InkScope, InkSilence, InkTarget, InkTurn } from '../../../shared/contracts/ink-assistant.js'
 import { emptyBudget, reservations, type Funding, type Metering, type Tariff } from './allowance.js'
 
 export type Note = {
@@ -23,12 +25,15 @@ export type Follow = { runId: string; sessionId: string; next: number; interval:
 export type Observation = { chapterId: string; novelId: string; savedAt: number; digest: string; length?: number; watchIds?: string[] }
 export type ReactionOffer = { target: InkSource; revision: number; at: number; version: number; received: number; latest?: string }
 export type Account = Funding & {
+  adoptedAt?: number
+  syncReceipt?: { request: string; epoch: number; version: number; until: number; profile?: string; memory?: string }
   platform: Funding
   observedAt?: number
   observationsAfter?: number
   bookAttention?: { novelId: string; muted: boolean; since: number }[]
   feedbackAt?: number
-  lastSetting?: { id: string; at: number; device: true } | { id: string; at: number; account: import('./account-settings.js').UndoSettings }
+  activeDevice?: { request: string; deadline: number }
+  lastSetting?: { id: string; at: number; device: true; session?: string; change?: import('./device-tools.js').DeviceChange } | { id: string; at: number; account: import('./account-settings.js').UndoSettings }
   reactionOffer?: ReactionOffer
   // Last unanswered reminder question. Background notifications must not
   // turn the answer into an unrelated, immediately billable instruction.
@@ -49,6 +54,7 @@ export type Account = Funding & {
   // affected scope, including older turns that carried it as a dependency.
   recallFloor?: { personal: number; works: { novelId: string; since: number }[] }
   profile: InkProfile | null
+  assistantMemoryDisabled?: boolean
   notes: Note[]
   agreements: Agreement[]
   // Platform analysis never locks a private conversation, even after a lost receipt.
@@ -56,13 +62,17 @@ export type Account = Funding & {
 export function emptyAccount(): Account {
   return { epoch: 0, version: 0, profile: null, notes: [], agreements: [], budget: emptyBudget(), silence: null, platform: { budget: emptyBudget() } }
 }
-export type Delivery = { queueId: string; target: InkTarget; prompt: string; sender: string; mode: 'delegate' | 'search' | 'cover'
+export type Delivery = { contextRefs?: import('../../../shared/contracts/context-refs.js').ContextRef[]; queueId: string; target: InkTarget; prompt: string; sender: string; mode: 'delegate' | 'search' | 'cover'
+  initializeTitle?: string
   attachments?: import('./writing-attachments.js').BoundWritingAttachment[]
   protocol?: 1; initialize?: true; execution?: 'plan' | 'review'
   query?: string; targetRunId?: string; newSession?: true; resume?: import('./resume.js').ResumePoint }
 export type CardOffer = { requested?: true; cardId: string; cycle: string; deadline: number; usedBy?: string }
 export type RecordEntry = {
+  trace?: InkRunTrace
+  clientTicket?: string
   turn: InkTurn
+  contextRefs?: import('../../../shared/contracts/context-refs.js').ContextRef[]
   ackSequence?: number
   replySequence?: number
   answeredBy?: string
@@ -73,8 +83,30 @@ export type RecordEntry = {
   version: number
   fingerprint: string
   // Private retry inputs are never part of the public turn or its projection.
+  // Persist effects and receipt metadata under the original owner and turn.
+  // Provider messages, model arguments and raw private results are transient.
+  tools?: {
+    // Zero-based indices into this entry's steps. No notebook identifiers,
+    // labels, values or model arguments belong in the durable receipt.
+    memoryState?: { version: number; enabled: boolean; closed: boolean; removed: number[]; superseded: number[] }
+    steps: (InkTraceStep & { name: string; state: 'ok' | 'pending' | 'failed' | 'unknown'; at: number; target?: number
+      profileFields?: ('name' | 'look')[]; reading?: 'title' | 'selection' | 'excerpt' })[]
+    additional?: import('./action-tools.js').ActionOffer[]
+    cards?: InkReply[]
+    presentation?: InkReply
+    private?: true
+    committed?: true
+  }
+  actionOffer?: import('./action-tools.js').ActionOffer
+  actionSource?: string
+  actionConsumedBy?: string
+  confirmedAction?: { source: string; instruction: string }
+  pause?: { runId: string; target: InkTarget }
   chatRetry?: import('./chat-retry.js').ChatRetry
+  originalCoverQuestion?: string
   deviceClaim?: string
+  deviceCancellation?: { session: string; at: number }
+  pendingDevice?: import('./device-tools.js').PendingDevice
   resumeOffer?: { target: InkTarget; point: import('./resume.js').ResumePoint }
   privateBalance?: true
   overview?: import('./studio-overview.js').StudioOverviewState
@@ -84,16 +116,21 @@ export type RecordEntry = {
   createdBook?: true
   askingBookTitle?: true
   confirmBookTitle?: string
+  offerCreatedAt?: number
   communitySources?: import('./community-read.js').CommunityRef[]
   communityRead?: import('./community-read.js').CommunityReadState
   communityPrivate?: true
   communitySendOffer?: import('./community-send.js').CommunitySendOffer
+  referenceSources?: { source: string; refs: NonNullable<RecordEntry['contextRefs']> }[]
+  inheritedMemory?: import('./global-memory.js').MemoryAccess[]
+  globalMemoryPrivate?: true
   memoryAccess?: import('./global-memory.js').MemoryAccess
   globalMemory?: import('./global-memory.js').GlobalMemoryState
   authorModelOffer?: import('./author-model.js').AuthorModelOffer
   phase: 'done' | 'pending' | 'unknown' | 'queued' | 'cancel-pending'
   context?: boolean
   noArchive?: boolean
+  privateReceipt?: true
   hidden?: boolean
   observation?: Observation
   feedback?: ReactionOffer
@@ -104,18 +141,31 @@ export type RecordEntry = {
   accountContext?: boolean
   readTools?: string[]
   library?: LibraryQuery
+  // Independent of the latest ordinary catalog page. Null retires the
+  // binding on withdrawal without reopening a different history scope.
+  historyQuery?: LibraryQuery | null
   bookReference?: { novelId: string; title: string }
+  // All-or-nothing lookup evidence. Empty means a list could not be verified.
+  bookCandidates?: { lookups: number; books: { novelId: string; title: string; chapterDigest?: string }[] }
   sessionReference?: { novelId: string; sessionId: string }
   outcome?: 'done' | 'cancelled'
   followUp?: boolean
-  work?: 'reading' | 'checking' | 'writing' | 'organizing' | 'comparing'
+  work?: 'reading' | 'checking' | 'writing' | 'organizing' | 'comparing' | 'books' | 'tasks' | 'preferences' | 'recalling' | 'information' | 'confirming'
   offeredHelp?: boolean
   chatBubbles?: true
   asked?: boolean
   imageQuestion?: ImageQuestion
   // Server-issued, single-turn clarification. Never projected to the client
   // or inferred from the content of an assistant/model message.
-  privateQuestion?: { kind: 'name' } | { kind: 'time'; zone: string; text: string; day: string; askedAt: number }
+  agreementZone?: string
+  agreementOrder?: string
+  privateQuestion?: { kind: 'name' } | {
+    kind: 'time'; zone: string; text: string; day: string; askedAt: number
+    // Missing deviceZone is a legacy question. Null is a reported unknown.
+    deviceZone?: string | null; explicitZone?: string; repeat?: InkRepeat; localTime?: string
+    // A single narrowed question can inherit the original subject/expiry.
+    original?: { id: string; binding: string; askedAt: number }
+  }
     | { kind: 'subject'; zone: string; due: number; repeat?: InkRepeat }
     | import('./schedule.js').ScheduleQuestion
   recurringId?: string
@@ -123,7 +173,7 @@ export type RecordEntry = {
   watchId?: string
   completedRun?: string
   picture?: Picture
-  waitingForPicture?: { parent: string; plan: import('./allowance.js').Plan }
+  waitingForPicture?: { parent: string; source?: string; offerId?: string; plan: import('./allowance.js').Plan }
   choice?: Choice
   offer?: CardOffer
   redemption?: CardOffer
@@ -140,6 +190,7 @@ export type RecordEntry = {
   delivery?: Delivery
 }
 export type Charge = { request: string; receipt: string; price: number; card: Tariff; usage: Metering; at: number; gatewayId?: string; refundedQuota?: number
+  turnId?: string; pool?: 'paid' | 'free' | 'proactive'
   disputed?: { receipt: string; usage: Metering; receivedAt: number } }
 export type Recall = { epoch: number; scope?: string; floor: number; terms: string[] }
 export interface Journal {
@@ -152,8 +203,11 @@ export interface Journal {
   issue(id: string, operation?: string): Promise<void>
   upload?(path: string): Promise<Buffer | undefined>
   attach?(id: string, image: Buffer, secondary?: Buffer): Promise<void>
-  save(entry: RecordEntry): Promise<void>
+  save(entry: RecordEntry, position?: 'resend'): Promise<void>
+  latestVisibleId(): Promise<string | undefined>
+  canMovePreview(origin: string): Promise<boolean>
   recent(limit: number, before?: string): Promise<RecordEntry[]>
+  taskRows(now: number, current?: string): Promise<RecordEntry[]>
   recall(query: Recall): Promise<RecordEntry[]>
   erase(): Promise<void>
   notify?(turnId: string): Promise<void>
@@ -164,12 +218,20 @@ export interface Journal {
 // Mailbox and receipt operations cannot read, replace or clear notes.
 export type ControlAccount = Omit<Account, 'notes'>
 export type ControlJournal = Omit<Journal, 'account'> & { account: ControlAccount }
-export type HistoryReader = Pick<Journal, 'entries' | 'recent'> & {
-  account: Pick<Account, 'epoch' | 'version' | 'inbox' | 'profile' | 'agreements' | 'silence' | 'quietOnce' | 'coverQuestionId'>
+export type HistoryReader = Pick<Journal, 'entries' | 'recent' | 'latestVisibleId'> & {
+  account: Pick<Account, 'epoch' | 'version' | 'inbox' | 'profile' | 'agreements' | 'silence' | 'quietOnce' | 'coverQuestionId' | 'assistantMemoryDisabled' | 'drawing' | 'syncReceipt'>
 }
 
-function historyQueries(tx: Prisma.TransactionClient, owner: string): Pick<HistoryReader, 'entries' | 'recent'> {
+function historyQueries(tx: Prisma.TransactionClient, owner: string): Omit<HistoryReader, 'account'> {
   return {
+    async latestVisibleId() {
+      const [row] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM ink_assistant_turns
+        WHERE owner = ${owner} AND data->>'hidden' IS DISTINCT FROM 'true'
+        ORDER BY seq DESC LIMIT 1
+      `
+      return row?.id
+    },
     async entries(ids) {
       if (!ids.length) return []
       const rows = await tx.$queryRaw<{ data: RecordEntry }[]>`
@@ -194,6 +256,7 @@ function historyQueries(tx: Prisma.TransactionClient, owner: string): Pick<Histo
 }
 
 export interface InkStore {
+  duplicate?(owner: string, request: string, epoch: number): Promise<void>
   control<T>(owner: string, run: (tx: ControlJournal) => Promise<T>): Promise<T>
   history<T>(owner: string, run: (tx: HistoryReader) => Promise<T>): Promise<T>
   inbox(owner: string): Promise<InkInbox>
@@ -265,6 +328,26 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
           return item?.data ?? null
         },
         ...historyQueries(tx, owner),
+        async canMovePreview(origin) {
+          // The original 101-visible-turn window includes the origin.
+          // Only the ordering and intervening card/operation flags matter.
+          const [row] = await tx.$queryRaw<{ allowed: boolean }[]>`
+            WITH anchor AS (
+              SELECT seq FROM ink_assistant_turns
+              WHERE owner = ${owner} AND id = ${origin}::uuid AND data->>'hidden' IS DISTINCT FROM 'true'
+            ), later AS (
+              SELECT data->>'chatBubbles' IS NOT DISTINCT FROM 'true'
+                AND data#>>'{turn,reply,component}' IS NULL AND data->>'tools' IS NULL
+                AND data->>'accountContext' IS DISTINCT FROM 'true' AS ordinary
+              FROM ink_assistant_turns
+              WHERE owner = ${owner} AND seq > (SELECT seq FROM anchor) AND data->>'hidden' IS DISTINCT FROM 'true'
+              ORDER BY seq DESC LIMIT 101
+            )
+            SELECT EXISTS (SELECT 1 FROM anchor) AND count(*) <= 100
+              AND coalesce(bool_and(ordinary), true) AS allowed FROM later
+          `
+          return row.allowed
+        },
         upload: path => readUpload(tx, owner, path),
         async attach(id, image, secondary) {
           const changed = await tx.$executeRaw`
@@ -273,7 +356,19 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
           `
           if (changed !== 1) throw Error('Missing conversation attachment owner')
         },
-        async save(entry) {
+        async save(entry, position) {
+          if (position === 'resend') {
+            // seq is GENERATED ALWAYS. Reposition exactly the consumed
+            // failure; retain the same row, attachments and foreign keys.
+            const moved = await tx.$executeRaw`
+              UPDATE ink_assistant_turns SET data = ${JSON.stringify(entry)}::jsonb, seq = DEFAULT, checks = 0
+              WHERE owner = ${owner} AND id = ${entry.turn.id}::uuid
+                AND data->>'phase' = 'done' AND data#>>'{turn,reply,delivery}' = 'not-sent'
+            `
+            if (moved !== 1) throw Error('Missing failed assistant message')
+            changed = true
+            return
+          }
           // A pending observation has no visible position. Move it to the
           // delivery end just once, preserving its original id for deduplication.
           if (entry.observation && !entry.hidden && entry.replySequence) {
@@ -282,7 +377,7 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
               WHERE owner = ${owner} AND id = ${entry.turn.id}::uuid AND data->>'hidden' = 'true'
             `
           }
-          const watch = entry.phase !== 'done' && (entry.delivery || entry.withdrawing || entry.redemption || entry.picture)
+          const watch = entry.phase !== 'done' && (entry.delivery || entry.withdrawing || entry.redemption || entry.picture || entry.pause)
           const recheck = watch ? new Date(Date.now() + 15_000) : null
           const count = await tx.$executeRaw`
             INSERT INTO ink_assistant_turns (owner, id, data, recheck_at)
@@ -293,6 +388,50 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
             WHERE ink_assistant_turns.data IS DISTINCT FROM EXCLUDED.data
           `
           if (count && !entry.hidden) changed = true
+        },
+        // Select work before limiting, so ordinary chat cannot bury a
+        // pending receipt. Keep this read separate from ledger reconciliation.
+        async taskRows(now, current) {
+          // Rank live cards before bounded paging. A late action/studio
+          // mirror has no independent lifecycle. Moved private previews do.
+          const rows = await tx.$queryRaw<{ data: RecordEntry }[]>`
+            SELECT data FROM (
+              SELECT data, seq, CASE
+                WHEN data->>'phase' = 'done' AND data->>'version' = ${String(account.version)}
+                  AND data->>'actionConsumedBy' IS NULL AND (
+                    data#>>'{turn,reply,component,kind}' IN ('action','books') OR
+                    COALESCE(data->>'answeredBy', id::text) = (
+                      SELECT id::text FROM ink_assistant_turns WHERE owner = ${owner}
+                        AND data->>'hidden' IS DISTINCT FROM 'true' AND id IS DISTINCT FROM ${current ?? null}::uuid
+                      ORDER BY seq DESC LIMIT 1
+                    )) AND (
+                    (data#>>'{actionOffer,deadline}')::bigint > ${now}
+                    OR (data#>>'{studioOffer,deadline}')::bigint > ${now}
+                    OR (data#>>'{authorModelOffer,deadline}')::bigint > ${now}
+                    OR (data#>>'{craftOffer,deadline}')::bigint > ${now}
+                    OR (data#>>'{profileAvatarOffer,deadline}')::bigint > ${now}
+                    OR (data#>>'{communitySendOffer,deadline}')::bigint > ${now}
+                    OR (data#>>'{offer,usedBy}' IS NULL AND (data#>>'{offer,deadline}')::bigint > ${now})
+                    OR (id = ${account.coverQuestionId ?? null}::uuid AND data#>>'{choice,used}' IS DISTINCT FROM 'true'
+                        AND (data#>>'{choice,deadline}')::bigint > ${now})) THEN 0
+                WHEN data->>'phase' = 'unknown' THEN 2
+                WHEN data->>'phase' = 'pending' AND data ?| ARRAY['chatRetry','chatBubbles'] THEN 3
+                WHEN data->>'phase' IN ('queued','pending','cancel-pending') OR
+                  (data#>>'{turn,reply,component,kind}' = 'task' AND
+                   data#>>'{turn,reply,component,status}' IN ('queued','pending','running')) THEN 1
+                WHEN ${!account.assistantMemoryDisabled} AND data ?| ARRAY['picture','delivery','pause','redemption'] THEN 4
+              END AS priority
+              FROM ink_assistant_turns
+              WHERE owner = ${owner} AND id IS DISTINCT FROM ${current ?? null}::uuid AND data->>'epoch' = ${String(account.epoch)}
+                AND data->>'hidden' IS DISTINCT FROM 'true' AND (data->>'version')::bigint <= ${account.version}
+                AND data#>>'{turn,at}' <= ${new Date(now).toISOString()}
+                AND (data#>>'{turn,resultOf}' IS NULL OR data ?| ARRAY['authorModelOffer','profileAvatarOffer','communitySendOffer'])
+                AND (NOT data ? 'pendingDevice' OR id = ${account.activeDevice?.request ?? null}::uuid
+                  AND (data#>>'{pendingDevice,deadline}')::bigint > ${now})
+            ) ranked WHERE priority IS NOT NULL ORDER BY priority, seq DESC
+            LIMIT 41
+          `
+          return rows.map(row => row.data)
         },
         async recall({ epoch, scope, floor, terms }) {
           if (!terms.length) return []
@@ -355,6 +494,7 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
           if (hold.phase === 'unresolved') return hold.gateway?.next ? [hold.gateway.next] : []
           return [(hold.dispatchedAt ?? hold.started) + 121000]
         })
+        if (account.activeDevice) checks.push(account.activeDevice.deadline)
         if (account.drawing) checks.push(Date.now() + 125000)
         const review = checks.length ? new Date(Math.min(...checks)) : null
         // Avoid repeatedly running the slow TOAST compressor for large
@@ -401,13 +541,14 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
       const [row] = await tx.$queryRaw<HistoryReader['account'][]>`
         SELECT meta.* FROM ink_assistant_accounts AS a
         CROSS JOIN LATERAL jsonb_to_record(a.data) AS meta(
-          epoch int, version int, inbox jsonb, profile jsonb, agreements jsonb,
-          silence jsonb, "quietOnce" jsonb, "coverQuestionId" text
+          epoch int, version int, inbox jsonb, profile jsonb, agreements jsonb, "syncReceipt" jsonb,
+          silence jsonb, "quietOnce" jsonb, "coverQuestionId" text, "assistantMemoryDisabled" boolean, drawing jsonb
         )
         WHERE a.owner = ${owner} FOR SHARE OF a
       `
       return inJournal(db, tx, () => run({ account: row ?? emptyAccount(), ...historyQueries(tx, owner) }))
     }),
+    duplicate: (owner, request, epoch) => countDuplicate(db, owner, request, epoch),
     async inbox(owner) {
       const [row] = await db.$queryRaw<Pick<Account, 'epoch' | 'inbox'>[]>`
         SELECT (data->>'epoch')::int AS epoch, data->'inbox' AS inbox

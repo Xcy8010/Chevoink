@@ -1,5 +1,9 @@
 import { selectionValues } from '../../../../shared/contracts/admin-filter'
 import AdminFilters from '../components/AdminFilters'
+import { FilteredQuotas, InkQuotaFilter, QuotaCell } from '../ink/InkQuotas'
+import { usePageQuotas } from '../ink/useInkRead'
+import { InkFailure } from '../ink/InkRead'
+import { time as timeLabel } from '../ink/display'
 import { PlanFilter } from '../components/PlanFilter'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
@@ -51,15 +55,17 @@ export default function AdminCreditsManagementPage() {
   const [bulk,setBulk]=useState(false)
   const { activeWithinDays, registeredSince, registeredBefore } = time.applied.data ?? {}
   const [tab, setTab] = useAdminQueryState('tab', 'accounts')
+  const [inkState, setInkState] = useAdminQueryState('inkState', '')
+  const filtered = tab !== 'policy' && !!inkState
   const [page, setPage] = useAdminNumberQuery('page', 1)
   const pageSize = 20
   const query = useQuery({
     queryKey: ['admin', 'credits', search, plan, page, pageSize, time.applied.data],
-    enabled: time.applied.success,
+    enabled: time.applied.success && !filtered,
     queryFn: () => getAdminCreditsManagement(search || undefined, { page, pageSize, ...(plan ? { plan } : {}), ...time.applied.data }),
   })
   const pendingBatches = useQuery({ queryKey: ['admin', 'credits', 'pending-batches'],
-    queryFn: listPendingAdminCreditBatches, enabled: Boolean(admin?.isSuperAdmin) })
+    queryFn: listPendingAdminCreditBatches, enabled: Boolean(admin?.isSuperAdmin) && !filtered })
   const [pending, setPending] = useState<PendingAction>(null)
   const [adjusting, setAdjusting] = useState<{ user: { id: string; nickname: string }; bonusBalance: number } | null>(null)
   const [changingPlan, setChangingPlan] = useState<{ user: { id: string; nickname: string }; current: AdminMembershipPlanVersion; resetsAt: string | null } | null>(null)
@@ -120,9 +126,16 @@ export default function AdminCreditsManagementPage() {
   useEffect(() => {
     setSelection({ allFiltered: false, ids: new Set() })
     setKeyword(search)
-  }, [search, plan, activeWithinDays, registeredSince, registeredBefore])
+  }, [search, plan, activeWithinDays, registeredSince, registeredBefore, inkState])
   const isSelected = (userId: string) => selection.allFiltered !== selection.ids.has(userId)
   const visibleIds = visibleUsers.map(item => item.user.id)
+  const ink = usePageQuotas(tab !== 'policy' && !filtered && query.isSuccess && !query.isFetching ? visibleIds : [])
+  function changeInkState(value: string) {
+    setInkState(value)
+    setPage(1)
+    setBulk(false)
+    clearSelection()
+  }
   const allSelected = visibleIds.length > 0 && visibleIds.every(isSelected)
   const selectedCount = selection.allFiltered ? Math.max(0, (data?.pagination.total ?? 0) - selection.ids.size) : selection.ids.size
 
@@ -156,14 +169,18 @@ export default function AdminCreditsManagementPage() {
       }}>
         <TextInput type="search" aria-label="搜索用户" placeholder="用户 ID、昵称或邮箱" value={keyword} onChange={event=>setKeyword(event.target.value)}/>
         <Button type="submit" disabled={!time.draftValid}>搜索</Button>
-        <AdminFilters active={!!plan||Object.values(time.draft).some(Boolean)} initial={!time.applied.success}>
+        <AdminFilters active={filtered||!!plan||Object.values(time.draft).some(Boolean)} initial={!time.applied.success||filtered}>
+          <InkQuotaFilter value={inkState} change={changeInkState} />
           <PlanFilter value={plan} onChange={id => { setPlan(id); setPage(1); clearSelection() }} />
           <AdminUserTimeFields value={time.draft} onChange={time.setDraft}/>
         {!time.draftValid || !time.applied.success ? <p role="alert" className="text-sm text-[var(--color-error)]">{ADMIN_USER_TIME_ERROR}</p> : null}
-          <Button type="button" onClick={() => { setPage(1); setKeyword(''); setPlan(''); setSearch(''); time.clear(); clearSelection() }}>清空</Button>
+          <Button type="button" onClick={() => { changeInkState(''); setKeyword(''); setPlan(''); setSearch(''); time.clear() }}>清空</Button>
         </AdminFilters>
       </form>
     </AdminCard> : null}
+    {filtered ? time.applied.success && <FilteredQuotas
+      filters={{ state: inkState, page, pageSize, search, plan, ...time.applied.data }}
+      setPage={setPage} clear={() => changeInkState('')} /> :
     <AdminPanelState state={query.isLoading ? 'loading' : query.isError ? 'error' : 'ready'}>
       {data ? <div className="space-y-4">
         {tab==='policy'&&<details className="wb-trends" open><summary>全局额度摘要</summary>
@@ -179,6 +196,7 @@ export default function AdminCreditsManagementPage() {
         {tab==='policy'&&<details className="wb-trends"><summary>额度使用趋势</summary><AdminAnalytics scope="credits"/></details>}
         {tab !== 'policy' ? <AdminCard>
           <div className="wb-list-tools"><span>共 {data.pagination.total} 位用户</span>
+            {visibleIds.length > 0 && <button disabled={ink.loading} onClick={ink.refresh}>刷新小墨额度</button>}
             <button onClick={()=>{clearSelection();setBulk(!bulk)}}>{bulk?'退出批量':'批量管理'}</button>
             {!bulk&&<button onClick={()=>setTab('policy')}>全局政策</button>}
           </div>
@@ -207,14 +225,17 @@ export default function AdminCreditsManagementPage() {
             <Button size="sm" disabled={resumeBatch.isPending} onClick={() => resumeBatch.mutate(pendingBatch.id)}>继续处理</Button>
           </div>)}
           {batchResult ? <p role="status" className="mb-3 text-sm">已处理 {batchResult.processed} 位。完成 {batchResult.applied} 位，跳过 {batchResult.skipped} 位，共 {batchResult.targetCount} 位。</p> : null}
-          {data.users.length === 0 ? <p className="py-6 text-center text-sm text-[var(--text-secondary)]">{search ? '未找到匹配的用户' : '暂无用户'}</p> : <div className="wb-credits" data-bulk={bulk}>
-            <div aria-hidden="true"><span/><span>用户 / 套餐</span><span>已用 / 额度</span><span>奖励余额</span><span>当前可用</span><span/></div>
+          {ink.error && <InkFailure error={ink.error} refresh={ink.refresh} />}
+          {ink.data && <p className="admin-ink-caption">剩余额度比例截至 {timeLabel(ink.data.snapshotAt)} · 恢复时间为北京时间</p>}
+          {data.users.length === 0 ? <p className="py-6 text-center text-sm text-[var(--text-secondary)]">{search ? '未找到匹配的用户' : '暂无用户'}</p> : <div className="wb-credits admin-ink-credits" data-bulk={bulk}>
+            <div aria-hidden="true"><span/><span>用户 / 套餐</span><span>已用 / 额度</span><span>创作区与小墨额度</span><span>奖励余额</span><span>当前可用</span><span/></div>
             {visibleUsers.map(item=><article key={item.user.id}>{bulk&&<input type="checkbox" checked={isSelected(item.user.id)} onChange={event => changeSelection([item.user.id], event.target.checked)} aria-label={`选择 ${item.user.nickname}`} />}
               <div><Link className="font-medium hover:underline" to={`/admin/users/${item.user.id}`}>{item.user.nickname}</Link>
                 <small>{item.planLabel} · {item.suspended ? '已暂停' : '正常'}</small>
               </div>
               <div><small>{data.summary.publicBetaEnabled?'今日已用':'已用额度'}</small>{formatCreditAmount(item.dailyUsed)} / {formatCreditAmount(item.dailyAllowance)}
                 {(data.summary.publicBetaEnabled||data.summary.formalMembershipEnabled)&&<progress aria-label="使用率" max={100} value={item.usedPercent}/>}</div>
+              <QuotaCell quota={ink.byOwner.get(item.user.id)} loading={ink.loading} />
               <div><small>奖励余额</small>{formatCreditAmount(item.bonusBalance)}</div>
               <div><small>当前可用</small>{formatCreditAmount(item.totalRemaining)}</div>
               <div><CreditActions subject={item.user.nickname}>{admin?.isSuperAdmin && item.planAdjustment ? <Button size="sm" onClick={() => setChangingPlan({ user: item.user, current: item.planAdjustment!, resetsAt: item.resetsAt })}>调整套餐</Button> : null}<Button size="sm" onClick={() => setAdjusting({ user: item.user, bonusBalance: item.bonusBalance })}>调整 Credits</Button><Button size="sm" onClick={() => openBatch({ kind: 'reset', mode: 'regular' }, item.user)}>{data.summary.formalMembershipEnabled ? '重置并保留周期' : '重置'}</Button>{data.summary.formalMembershipEnabled ? <Button size="sm" onClick={() => openBatch({ kind: 'reset', mode: 'restart' }, item.user)}>立即开启新周期</Button> : null}<Button size="sm" onClick={() => openBatch({ kind: 'grant' }, item.user)}>发放额度重置卡</Button><Button size="sm" onClick={() => setPending({ kind: 'pause-user', userId: item.user.id, name: item.user.nickname, paused: !item.suspended })}>{item.suspended ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}{item.suspended ? '恢复' : '暂停'}</Button></CreditActions></div>
@@ -222,7 +243,7 @@ export default function AdminCreditsManagementPage() {
           {pageCount>1&&<div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm"><p>筛选结果 {data.pagination.total} 位 · 每页 {pageSize} 位 · 第 {currentPage} / {pageCount} 页</p><div className="flex gap-2"><Button disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</Button><Button disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)}>下一页</Button></div></div>}
         </AdminCard> : null}
       </div> : null}
-    </AdminPanelState>
+    </AdminPanelState>}
     {adjusting ? <AdminCreditAdjustmentDialog key={adjusting.user.id} {...adjusting} onClose={() => setAdjusting(null)} onApplied={() => { setAdjusting(null); toast.success('奖励 Credits 已调整'); void queryClient.invalidateQueries({ queryKey: ['admin', 'credits'] }); void queryClient.invalidateQueries({ queryKey: ['credits'] }) }} /> : null}
     {changingPlan ? <AdminMembershipPlanDialog key={changingPlan.user.id} {...changingPlan} onClose={() => {
       setChangingPlan(null)

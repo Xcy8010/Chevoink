@@ -1,0 +1,99 @@
+.composer-palette{
+  --palette:var(--surface-default,var(--bg,#fff));
+  --hover:var(--surface-muted,var(--reply,#f1f1f1));
+  --ink:var(--text-primary,var(--text,#202124));
+  --note:var(--text-tertiary,var(--sub,#70757a));
+  position:absolute;z-index:94;inset:auto -1px calc(100% + 5px);box-sizing:border-box;
+  contain:layout style;max-height:420px;transform-origin:bottom center;
+  transition:transform 185ms cubic-bezier(.22,.68,.27,1),opacity 150ms ease-out;
+  padding:6px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;text-align:left;
+  background:var(--palette);border:1px solid color-mix(in srgb,var(--ink) 10%,transparent);border-radius:17px;
+  box-shadow:0 8px 28px #0002;font-size:14px;line-height:1.4;color:var(--ink)
+}
+.composer-palette[data-leaving]{
+  pointer-events:none;opacity:0;transform:translateY(8px);transition:transform 145ms ease-in,opacity 135ms ease-in
+}
+@starting-style{
+  .composer-palette:not([data-leaving]){opacity:0;transform:translateY(9px)}
+}
+@media(prefers-reduced-motion:reduce){.composer-palette{transition:none}}
+html[data-studio-reduced-motion=true] .composer-palette,:host-context([data-studio-reduced-motion=true]) .composer-palette{transition:none}
+:is(.dark,[data-theme=dark]) .composer-palette,:host-context(.dark) .composer-palette{
+  --palette:#2d2d2d;--hover:#3c3c3c;--ink:#ececec;--note:#afafaf
+}
+.composer-palette p,.composer-palette strong{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:5px 8px;margin:0;color:var(--note);font-size:.94em}
+.composer-palette strong{color:var(--ink);font-weight:500}
+.composer-palette button{
+  display:flex;align-items:center;justify-content:flex-start;gap:7px;text-align:left;color:inherit;
+  background:none;width:100%;min-height:32px;box-sizing:border-box;padding:5px 8px;border-radius:11px;
+  font:inherit;border:0;cursor:pointer
+}
+.composer-palette button[data-highlight],.composer-palette button:focus-visible{background:var(--hover)}
+.composer-palette button:disabled{opacity:.42;cursor:default}
+.composer-palette button span,.composer-palette small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.composer-palette button span{flex-shrink:0;max-width:86%;font-weight:500}
+.composer-palette small{color:var(--note);font-size:.92em}
+.composer-palette svg{width:1.16em;height:1.16em;stroke-width:1.8;flex:none}
+.composer-palette .context-back{color:var(--note)}
+@media(max-width:767px),(pointer:coarse){
+ .composer-palette{font-size:16px}
+ .composer-palette button{min-height:44px;gap:9px}
+}
+[data-composer-reference].context-chip{
+  display:inline-flex;max-width:85%;gap:.25em;align-items:center;vertical-align:baseline;
+  color:light-dark(#146ec7,#97c1ff);margin-inline:.14em;font-weight:500;cursor:pointer;user-select:none
+}
+.context-chip>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:inherit}
+.context-chip>button{background:none;padding:0;border:0;color:inherit;cursor:pointer;align-self:center;display:grid;place-items:center;flex:none}
+.context-chip>button svg{width:1em;height:1em;stroke-width:2;stroke:currentColor;fill:none}
+.context-chip>button:hover svg{display:none}
+.context-chip>button:hover:before{content:'×';width:1em}
+
+.sheet .composer{position:relative}
+.sheet .composer:has(>.composer-palette){overflow:visible;z-index:12}
+.sheet .thread .composeLine textarea[hidden]{display:none!important}
+.sheet .composeLine .ink-rich{outline:0;display:block;color:var(--text);font-size:14px;line-height:22px;min-height:32px;flex:1;min-width:0;padding:5px 0;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;scrollbar-width:none;overscroll-behavior:contain}
+.sheet .composeLine[data-multiline] .ink-rich,.sheet .withAttachments .ink-rich{grid-area:1/1/2/-1;min-width:0;width:100%;padding:2px 39px 2px 7px}
+.sheet .composeLine .ink-rich:not([contenteditable=true]){visibility:hidden}
+.sheet .composeLine .context-chip{color:color-mix(in srgb,#378fff 65%,var(--text))}
+:host-context(.dark) .sheet .composeLine .context-chip{color:#97c1ff}
+.sheet .composeLine .context-chip button{min-height:0;min-width:0;width:auto;height:auto;border:none}
+@media(max-width:767px){
+ .sheet.wide .composeLine .ink-rich{font-size:17px;line-height:26px;min-height:40px;padding:5px 2px 9px}
+ .sheet.wide .composeLine[data-multiline] .ink-rich{padding:2px 42px 2px 6px}
+ .sheet.wide .thread footer:has(.ink-rich:focus,.context-search input:focus){padding-inline:max(10px,calc(var(--gap-x,22px) - 7px))}
+}
+
+.composer-palette .context-search{position:sticky;top:-6px;display:flex;align-items:center;gap:4px;background:var(--palette);padding:6px 0;z-index:1}
+.composer-palette .context-search button{flex:none;width:36px;min-height:36px;justify-content:center;color:var(--note)}
+.composer-palette .context-search label{display:flex;min-width:0;flex:1;align-items:center;background:var(--hover);border-radius:12px;gap:6px;padding-left:10px;color:var(--note)}
+
+.composer-palette .context-search{--search-fill:#f0f1f3}
+:is(.dark,[data-theme=dark]) .composer-palette .context-search,:host-context(.dark) .composer-palette .context-search{--search-fill:#3c3c3c}
+.composer-palette .context-search label{background:var(--search-fill)}
+.composer-palette .context-search label:has(input:focus-visible) svg:first-child{color:#438de1}
+.composer-palette .context-search label:has(input:focus-visible){background:color-mix(in srgb,var(--search-fill) 94%,#598ad5)}
+.composer-palette .context-search input:focus-visible{caret-color:#4989df}
+@media(forced-colors:active){.composer-palette .context-search input:focus-visible{outline:1px solid Highlight;caret-color:auto}}
+
+
+.composer-palette .context-search input{flex:1;width:0;min-width:0;font:inherit;color:var(--ink);height:36px;padding:0;background:none;outline:0;border:none}
+.context-search input::-webkit-search-cancel-button{display:none}
+@media(pointer:coarse){.composer-palette .context-search button,.composer-palette .context-search input{height:44px}}
+
+.composer-palette{overflow-anchor:none;scroll-behavior:auto}
+.composer-palette .emoji-choices{display:grid;grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:1px}
+.composer-palette .emoji-choices button{justify-content:center;font-size:23px;min-height:44px;padding:0}
+.composer-palette .emoji-choices button:not([title]){grid-column:span 2;font-size:14px}
+@media(hover:hover){.composer-palette .emoji-choices button:hover{background:var(--hover)}}
+
+[data-context-trigger]>svg{rotate:0deg;transform-origin:center;transition:rotate 150ms cubic-bezier(.4,0,.2,1)}
+[data-context-trigger][aria-expanded=true]>svg{rotate:45deg}
+@media(prefers-reduced-motion:reduce){[data-context-trigger]>svg{transition:none}}
+html[data-studio-reduced-motion=true] [data-context-trigger]>svg,:host-context([data-studio-reduced-motion=true]) [data-context-trigger]>svg{transition:none}
+
+/* History echoes are static text, never editor controls. */
+.context-label{display:inline;color:#1267bc;font-weight:500;margin-inline:.12em;overflow-wrap:anywhere;unicode-bidi:isolate}
+.context-label svg{display:inline-block;width:1em;height:1em;vertical-align:-.13em;stroke:currentColor;fill:none;stroke-width:2;stroke-linejoin:round;margin-right:.16em}
+:is(.dark,[data-theme=dark]) .context-label,:host-context(.dark) .context-label{color:#91c9ff}
+.sheet .thread .bubble.user .context-label{background:#e0f2ff;color:#07539d;border-radius:.35em;padding:.06em .22em;box-decoration-break:clone;-webkit-box-decoration-break:clone}
