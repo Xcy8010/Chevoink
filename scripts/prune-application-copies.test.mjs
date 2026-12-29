@@ -854,6 +854,52 @@ function withVendor(stage) {
 }
 
 if (process.platform === 'linux') {
+  const generatedPrismaEngines = [
+    'node_modules/prisma/libquery_engine-debian-openssl-3.0.x.so.node',
+    'node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x',
+    'node_modules/@prisma/engines/libquery_engine-debian-openssl-3.0.x.so.node',
+    'node_modules/.prisma/client/libquery_engine-debian-openssl-3.0.x.so.node',
+  ]
+  test('seals freshly generated Prisma engines after removing only group/other write bits', t => {
+    const contents = new Map()
+    const f = builtRelease(t, { configure: stage => {
+      for (const relative of generatedPrismaEngines) {
+        const file = path.join(stage, relative)
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+        fs.writeFileSync(file, 'generated engine ' + relative)
+        fs.chmodSync(file, 0o775)
+        contents.set(relative, hash(fs.readFileSync(file)))
+      }
+    } })
+    const rows = new Map(JSON.parse(gunzipSync(fs.readFileSync(f.proof))).entries.map(row => [row[0], row]))
+    for (const relative of generatedPrismaEngines) {
+      const file = path.join(f.target, relative)
+      assert.equal(fs.statSync(file).mode & 0o777, 0o755)
+      assert.equal(rows.get(relative)[2] & 0o777, 0o755)
+      assert.equal(rows.get(relative)[4], contents.get(relative))
+      assert.equal(hash(fs.readFileSync(file)), contents.get(relative))
+    }
+  })
+  test('still rejects unlisted writable runtime files', t => {
+    assert.throws(() => builtRelease(t, { configure: stage => {
+      fs.chmodSync(path.join(stage, 'node_modules/pkg/index.js'), 0o775)
+    } }), { code: 'COPY_RUNTIME_WRITABLE' })
+  })
+  for (const linkType of ['symbolic', 'hard']) test('rejects a generated engine path linked outside its fresh stage: ' + linkType, t => {
+    let outside
+    assert.throws(() => builtRelease(t, { configure: stage => {
+      const file = path.join(stage, generatedPrismaEngines[3])
+      outside = path.join(path.dirname(stage), 'untouched-engine')
+      fs.writeFileSync(outside, 'outside fixture')
+      fs.chmodSync(outside, 0o775)
+      fs.unlinkSync(file)
+      if (linkType === 'symbolic') fs.symlinkSync(outside, file)
+      else fs.linkSync(outside, file)
+    } }), { code: 'COPY_RUNTIME_UNVERIFIED' })
+    assert.equal(fs.statSync(outside).mode & 0o777, 0o775)
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'outside fixture')
+  })
+
   test('the CI npm ci installation passes the same vendor, dependency and file checks before client build', () => {
     const entries = inspectInstalledDependencies(checkout)
     assert.deepEqual(entries.find(row => row[0] === 'node_modules/braces')?.slice(1, 3), ['link', '../vendor/braces'])

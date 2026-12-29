@@ -194,6 +194,34 @@ function runtimeInventory(directory, context, version = 3) {
   return raw
 }
 
+// Prisma's Linux engine installer explicitly adds group-write to these four
+// generated Debian/OpenSSL 3 binaries, even under the stage's umask 077.
+// Normalize only the fresh, owned candidate before sealing its full proof.
+// Do not grant new permissions, touch an active/retired copy or follow links.
+function normalizePrismaEngineModes(directory, context) {
+  if (process.platform !== 'linux') return
+  const engines = [
+    'node_modules/prisma/libquery_engine-debian-openssl-3.0.x.so.node',
+    'node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x',
+    'node_modules/@prisma/engines/libquery_engine-debian-openssl-3.0.x.so.node',
+    'node_modules/.prisma/client/libquery_engine-debian-openssl-3.0.x.so.node',
+  ]
+  for (const relative of engines) {
+    const file = path.join(directory, relative), value = stat(file)
+    if (!value || !(value.mode & 0o022n)) continue
+    for (let parent = path.dirname(file); parent !== directory; parent = path.dirname(parent)) owned(parent, context, 'isDirectory')
+    if (!value.isFile() || value.isSymbolicLink() || value.uid !== BigInt(context.uid) || String(value.dev) !== context.dev
+      || value.nlink !== 1n || fs.realpathSync(file) !== file) fail('COPY_RUNTIME_UNVERIFIED')
+    independentFile(value)
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+    try {
+      const opened = fs.fstatSync(fd, { bigint: true })
+      if (!sameIdentity(opened, identity(value)) || opened.uid !== value.uid || opened.mode !== value.mode || opened.nlink !== 1n) fail('COPY_RUNTIME_UNVERIFIED')
+      fs.fchmodSync(fd, Number(opened.mode & 0o7755n))
+    } finally { fs.closeSync(fd) }
+  }
+}
+
 // Called under the release lock after npm ci / generate / build, before any
 // migration or restart. A legacy deployment cannot be certified retroactively.
 export function recordRuntimeProof(options, revision) {
@@ -205,6 +233,7 @@ export function recordRuntimeProof(options, revision) {
   const rows = bounded(journal).toString('utf8').trim().split('\n').map(line => JSON.parse(line))
   if (marker(directory, context).revision !== revision || rows.length !== 1
     || rows[0].revision !== revision || rows[0].phase !== 'preparing') fail('COPY_RUNTIME_STAGE')
+  normalizePrismaEngineModes(directory, context)
   const bytes = gzipSync(runtimeInventory(directory, context))
   if (bytes.length > cacheManifestLimit) fail('COPY_RUNTIME_LIMIT')
   writeDurable(root, '.release-' + revision + '.runtime.json.gz', bytes)
