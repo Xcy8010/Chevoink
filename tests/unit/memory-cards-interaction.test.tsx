@@ -175,7 +175,11 @@ it('navigates a profile appearance by chapter identity even when two chapter tit
 })
 
 it('returns from the mobile reader to the same list and preserves a draft when switching cards', async () => {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)' }))
+  vi.stubGlobal('innerWidth', 390)
+  vi.stubGlobal('matchMedia', (query: string) => {
+    const width = /\(max-width:\s*(\d+)px\)/u.exec(query)
+    return { matches: !!width && window.innerWidth <= Number(width[1]) }
+  })
   vi.mocked(fetchStoryMemories).mockResolvedValueOnce({ total: 2, typeCounts: {}, items: [firstCard, secondCard] })
   render(<AgentMemoryCards novelId="n" />)
   await openWorldbuilding()
@@ -194,6 +198,7 @@ it('returns from the mobile reader to the same list and preserves a draft when s
   fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }))
   expect(dialog.hasAttribute('data-reading')).toBe(false)
   expect(within(dialog).getByRole('complementary')).toBe(list)
+  expect(document.activeElement).toBe(within(list).getByRole('heading', { name: /世界观/ }))
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(firstCard.title) }))
   fireEvent.click(screen.getByRole('button', { name: '编辑卡片' }))
   expect(screen.getByLabelText<HTMLTextAreaElement>('内容').value).toBe(firstCard.content)

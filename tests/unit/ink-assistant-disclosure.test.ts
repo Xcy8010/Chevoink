@@ -81,10 +81,12 @@ describe('allowance disclosure by source and unit', () => {
     const f = fixture()
     await f.adopt()
     for (const q of ['查查我绑定的邮箱和手机尾号', '我的设备标识是什么', '显示最近的登录记录', '我的UID是多少', '帮我查支付流水']) {
+      queueTools(f, [[discover('settings_link')], [nativeCall('settings_link', { page: 'security' })]], '这些私密资料请在账号安全设置中由你本人查看。')
       expect((await f.say(q)).links).toEqual([{ kind: 'settings', page: 'security' }])
+      expect(f.model.prepare.mock.calls.at(-1)![0].messages.filter(m => m.role === 'tool').at(-1)?.content).toContain('security')
     }
     expect(f.studio.account).not.toHaveBeenCalled()
-    expect(f.post).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledTimes(15)
   })
   it.each(['创作区和小墨额度分别还剩多少？', '小墨和创作区还剩多少额度？'])('reads both independent meters in %s', async text => {
     const f = fixture()

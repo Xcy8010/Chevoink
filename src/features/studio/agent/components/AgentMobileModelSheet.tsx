@@ -1,7 +1,7 @@
 import { isStudioPocketViewport } from '@/lib/handheld'
 import { studioInert } from '@/features/studio/components/use-studio-presence'
 import { ModelActivityBadge, ModelPriceDetails, ModelPriceSummary, ModelSelectionIndicator } from '../../components/ModelPriceDetails'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
@@ -33,6 +33,19 @@ export function AgentMobileModelSheet(props: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   const close = useRef(props.onClose)
   close.current = props.onClose
+  const closeRequested = useRef(phase === 'closing')
+  const previousPhase = useRef(phase)
+  if (previousPhase.current !== phase) {
+    previousPhase.current = phase
+    closeRequested.current = phase === 'closing'
+  }
+  // Window and visualViewport both report one responsive transition.
+  // They, the cancel gesture and the button share one close lifecycle.
+  const requestClose = useCallback(() => {
+    if (closeRequested.current) return
+    closeRequested.current = true
+    close.current()
+  }, [])
   useEffect(() => {
     const dialog = ref.current!
     const previous = document.activeElement as HTMLElement | null
@@ -43,7 +56,7 @@ export function AgentMobileModelSheet(props: Props) {
       const viewport = window.visualViewport
       dialog.style.maxHeight = `${Math.max(140, (viewport?.height ?? window.innerHeight) - Math.max(isStudioPocketViewport()?4:16,parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--safe-top"))||0))}px`
       dialog.style.bottom = `${Math.max(0, window.innerHeight - (viewport?.height ?? window.innerHeight) - (viewport?.offsetTop ?? 0))}px`
-      if (!isStudioPocketViewport()) close.current()
+      if (!isStudioPocketViewport()) requestClose()
     }
     resize()
     window.addEventListener('resize', resize)
@@ -57,7 +70,7 @@ export function AgentMobileModelSheet(props: Props) {
       document.body.style.overflow = overflow
       previous?.focus({ preventScroll: true })
     }
-  }, [])
+  }, [requestClose])
 
   const row = (key: string, label: string, selected: boolean, detail: ReactNode, onClick: () => void, badge?: ReactNode, locked = false) => (
     <button key={key} data-ink-choice="" type="button" aria-pressed={selected} disabled={locked} onClick={onClick} className={cn('flex min-h-12 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm disabled:cursor-not-allowed disabled:opacity-55', selected ? 'bg-[var(--surface-muted)]' : 'hover:bg-[var(--surface-muted)]')}>
@@ -68,7 +81,7 @@ export function AgentMobileModelSheet(props: Props) {
   )
 
   return createPortal(
-    <dialog data-ink-list="" data-expanded={more||undefined} data-studio-surface="sheet" data-phase={phase} {...studioInert(phase === 'closing')} ref={ref} data-native-back-dismiss aria-label="选择模型" onCancel={event => { event.preventDefault(); props.onClose() }} onClick={event => { if (event.target === event.currentTarget) props.onClose() }} className="studio-workspace fixed inset-x-0 bottom-0 top-auto m-0 w-full max-w-none overflow-hidden rounded-t-2xl border-0 bg-[var(--surface-solid)] p-0 text-[var(--text-primary)] backdrop:bg-black/35">
+    <dialog data-ink-list="" data-expanded={more||undefined} data-studio-surface="sheet" data-phase={phase} {...studioInert(phase === 'closing')} ref={ref} data-native-back-dismiss aria-label="选择模型" onCancel={event => { event.preventDefault(); requestClose() }} onClick={event => { if (event.target === event.currentTarget) requestClose() }} className="studio-workspace fixed inset-x-0 bottom-0 top-auto m-0 w-full max-w-none overflow-hidden rounded-t-2xl border-0 bg-[var(--surface-solid)] p-0 text-[var(--text-primary)] backdrop:bg-black/35">
       <div className="flex max-h-[inherit] flex-col pb-[max(12px,var(--bottom-bar-inset))]">
         <header className="ink-list-head"><h2>选择模型</h2></header>
         <div className="ink-list-body">
@@ -85,7 +98,7 @@ export function AgentMobileModelSheet(props: Props) {
           <button type="button" className="ink-config" onClick={props.onSettings}>配置自定义模型</button>
           </div></div>
         </div>
-        <footer className="ink-list-actions"><button type="button" onClick={props.onClose}>完成</button></footer>
+        <footer className="ink-list-actions"><button type="button" onClick={requestClose}>完成</button></footer>
       </div>
     </dialog>, document.body,
   )

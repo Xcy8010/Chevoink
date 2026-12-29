@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { describe, expect, it, vi } from 'vitest'
+import { URL as NodeURL } from 'node:url'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const script = readFileSync(new URL('../../public/boot-theme.js', import.meta.url), 'utf8')
+const script = readFileSync(new NodeURL('../../public/boot-theme.js', import.meta.url), 'utf8')
 
 function boot(saved: string | null, options: { darkSystem?: boolean; native?: boolean; userAgent?: string; url?: string; navigationType?: string; appearance?: (value: unknown) => Promise<void> } = {}) {
   let theme = ''
@@ -21,7 +23,7 @@ function boot(saved: string | null, options: { darkSystem?: boolean; native?: bo
     location: new URL(options.url ?? '/', 'https://example.test'),
     performance: { getEntriesByType: () => [{ type: options.navigationType ?? 'navigate' }] },
     URLSearchParams,
-    document: { documentElement: root, querySelector: () => meta, getElementById: () => splashVisible ? {} : null },
+    document: Object.assign(new EventTarget(), { documentElement: root, querySelector: () => meta, getElementById: () => splashVisible ? {} : null }),
     getComputedStyle: () => ({ getPropertyValue: () => theme === 'dark' ? '#0e0e0e' : '#f7f7f6' }),
     navigator: { userAgent: options.userAgent ?? (options.native ? 'Android ChevoinkApp/1.0.13' : 'Chrome') },
     window: { matchMedia: () => media, Capacitor: { Plugins: { ImmersiveMode: { setSystemBarAppearance: options.appearance } } } },
@@ -105,5 +107,131 @@ describe('loading page theme before the app bundle mounts', () => {
     expect(boot(null, { native: true, appearance }).theme).toBe('light')
     await Promise.resolve()
     expect(appearance).toHaveBeenCalledOnce()
+  })
+})
+
+function resourceBoot(url = 'https://example.test/') {
+  vi.useFakeTimers()
+  // A separate, browser-backed document keeps event capture, connection state,
+  // replacement scripts, attributes and cleanup realistic without fetching.
+  const doc = document.implementation.createHTMLDocument()
+  doc.documentElement.dataset.sessionActivity = 'native'
+  const base = doc.createElement('base')
+  base.href = 'https://example.test/'
+  doc.head.append(base)
+  const splash = doc.createElement('div')
+  splash.id = 'app-loading'
+  doc.body.append(splash)
+  const original = doc.createElement('script')
+  original.type = 'module'
+  original.src = '/assets/index-fakeHash_123.js'
+  original.setAttribute('crossorigin', 'anonymous')
+  original.nonce = 'fixture-nonce'
+  doc.head.append(original)
+  const remove = vi.spyOn(doc, 'removeEventListener')
+  runInNewContext(script, {
+    document: doc,
+    HTMLScriptElement,
+    URL,
+    URLSearchParams,
+    localStorage: { getItem: () => null },
+    location: new URL(url),
+    performance: { getEntriesByType: () => [{ type: 'navigate' }] },
+    getComputedStyle: () => ({ getPropertyValue: () => '#f7f7f6' }),
+    navigator: { userAgent: 'Chrome' },
+    window: {},
+    setTimeout,
+    clearTimeout,
+  })
+  function event(node: HTMLElement, type: 'error' | 'load') {
+    node.dispatchEvent(new Event(type))
+  }
+  function entry() {
+    return doc.head.querySelector<HTMLScriptElement>('script[type=module]')!
+  }
+  return { doc, splash, original, remove, event, entry }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('native entry resource recovery before the app bundle arrives', () => {
+  it('replaces only the failed entry with the same URL, attributes and nonce, then detaches listeners on success', () => {
+    const { doc, original, splash, event, entry, remove } = resourceBoot()
+    const ordinary = doc.createElement('script')
+    ordinary.type = 'module'
+    ordinary.src = '/assets/Feature-fake.js'
+    doc.head.append(ordinary)
+    const foreign = doc.createElement('script')
+    foreign.type = 'module'
+    foreign.src = 'https://other.test/assets/index-untrusted.js'
+    doc.head.append(foreign)
+    event(ordinary, 'error')
+    event(foreign, 'error')
+    vi.advanceTimersByTime(1200)
+    expect(entry()).toBe(original)
+    expect(splash.querySelector('[role=alert]')).toBeNull()
+
+    event(original, 'error')
+    event(original, 'error') // Duplicate delivery must not consume another attempt.
+    vi.advanceTimersByTime(299)
+    expect(entry()).toBe(original)
+    vi.advanceTimersByTime(1)
+    const first = entry()
+    expect(first).not.toBe(original)
+    expect(original.isConnected).toBe(false)
+    expect(first.src).toBe(original.src)
+    expect(first.type).toBe('module')
+    expect(first.getAttribute('crossorigin')).toBe('anonymous')
+    expect(first.nonce).toBe('fixture-nonce')
+    event(first, 'load')
+    expect(remove.mock.calls.map(args => [args[0], args[2]])).toEqual([['error', true], ['load', true]])
+    event(first, 'error')
+    vi.advanceTimersByTime(2000)
+    expect(entry()).toBe(first)
+    expect(splash.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('bounds automatic attempts and lets explicit retry use the original entry URL without reloading', () => {
+    const { original, splash, event, entry } = resourceBoot()
+    event(original, 'error')
+    vi.advanceTimersByTime(300)
+    const first = entry()
+    event(first, 'error')
+    vi.advanceTimersByTime(899)
+    expect(entry()).toBe(first)
+    vi.advanceTimersByTime(1)
+    const second = entry()
+    expect(second).not.toBe(first)
+    event(second, 'error')
+    vi.advanceTimersByTime(2000)
+    expect(entry()).toBe(second)
+    expect(splash.querySelector('[role=alert]')?.textContent).toContain('暂时无法加载应用')
+    splash.querySelector<HTMLButtonElement>('button')!.click()
+    const manual = entry()
+    expect(manual).not.toBe(second)
+    expect(manual.src).toBe(original.src)
+    expect(splash.querySelector('[role=alert]')).toBeNull()
+    event(manual, 'load')
+    expect(entry()).toBe(manual)
+  })
+
+  it('never installs recovery for immutable archived releases', () => {
+    const { original, event, entry, splash } = resourceBoot('https://example.test/api/app-releases/artifacts/stable/index.html?route=%2Fstudio')
+    event(original, 'error')
+    vi.advanceTimersByTime(3000)
+    expect(entry()).toBe(original)
+    expect(splash.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('does not recover a failure after its original entry leaves the document', () => {
+    const { original, event, doc, splash } = resourceBoot()
+    event(original, 'error')
+    original.remove()
+    vi.advanceTimersByTime(3000)
+    expect(doc.head.querySelector('script')).toBeNull()
+    expect(splash.querySelector('[role=alert]')).toBeNull()
   })
 })

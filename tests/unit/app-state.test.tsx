@@ -70,21 +70,25 @@ it('locks an asynchronous retry until it settles and permits a new retry after f
 it('shows search empty only after a successful response and retains result filters', async () => {
   const fetch = vi.fn()
     .mockRejectedValueOnce(new TypeError('offline'))
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockRejectedValueOnce(new TypeError('offline'))
     .mockResolvedValueOnce(Response.json({ success: true, data: { novels: [], authors: [], posts: [] } }))
   vi.stubGlobal('fetch', fetch)
   const { container } = renderRoute('/search?q=墨水', <SearchPage />)
 
-  expect(await screen.findByRole('heading', { name: '搜索失败' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { name: '搜索失败' }, { timeout: 3500 })).toBeTruthy()
+  expect(fetch).toHaveBeenCalledTimes(3)
   expect(container.querySelector('img')?.getAttribute('src')).toBe('/chevoink-agent-connection.webp')
   fireEvent.click(screen.getByRole('button', { name: '重新搜索' }))
   expect(await screen.findByRole('heading', { name: '未找到「墨水」的结果' })).toBeTruthy()
   expect(screen.getByRole('button', { name: '作品' })).toBeTruthy()
   expect(container.querySelector('img')?.getAttribute('src')).toBe('/chevoink-agent-search.webp')
-  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(fetch).toHaveBeenCalledTimes(4)
 })
 
 it('keeps cached search rows visible when an update fails', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')))
+  const fetch = vi.fn().mockRejectedValue(new TypeError('offline'))
+  vi.stubGlobal('fetch', fetch)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['search', '墨水'], {
     authors: [{ id: 'writer', nickname: '墨水作者', avatarUrl: null, bio: null }],
@@ -93,7 +97,10 @@ it('keeps cached search rows visible when an update fails', async () => {
   })
   const { container } = renderRoute('/search?q=墨水', <SearchPage />, client)
 
-  await waitFor(() => expect(screen.getByRole('status').textContent).toContain('更新失败'))
+  expect(screen.getByRole('link', { name: /墨水作者/ })).toBeTruthy()
+  expect(container.querySelector('[data-app-state="error"]')).toBeNull()
+  await waitFor(() => expect(screen.getByRole('status').textContent).toContain('更新失败'), { timeout: 3500 })
+  expect(fetch).toHaveBeenCalledTimes(3)
   expect(screen.getByRole('link', { name: /墨水作者/ })).toBeTruthy()
   expect(screen.getByRole('button', { name: '重试' })).toBeTruthy()
   expect(container.querySelector('[data-app-state="error"]')).toBeNull()
@@ -102,11 +109,14 @@ it('keeps cached search rows visible when an update fails', async () => {
 it('distinguishes an actual missing topic from a network failure', async () => {
   const fetch = vi.fn()
     .mockRejectedValueOnce(new TypeError('offline'))
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockRejectedValueOnce(new TypeError('offline'))
     .mockResolvedValueOnce(new Response('Not Found', { status: 404 }))
   vi.stubGlobal('fetch', fetch)
   const { container } = renderRoute('/community/topic/ink', <TopicPage />)
 
-  expect(await screen.findByRole('heading', { name: '话题暂时没有打开' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { name: '话题暂时没有打开' }, { timeout: 3500 })).toBeTruthy()
+  expect(fetch).toHaveBeenCalledTimes(3)
   fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
   expect(await screen.findByRole('heading', { name: '找不到这个话题' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: '重新加载' })).toBeNull()

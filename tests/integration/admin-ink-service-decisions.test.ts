@@ -150,9 +150,10 @@ describe.runIf(available)('小墨确认卡到后台的真实事务证据', () =>
       const read = (id: string) => readInkRun(db, owner, id, now)
       const countCharges = () => db.$queryRaw`SELECT count(*)::int AS n FROM ink_assistant_charges WHERE owner=${owner}`
       await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
-      await service.execute(owner, command({ kind: 'chat', text: '星野和Nova，这两个怎么样' }))
-      queueTools(f, [[nativeCall('assistant_profile_update', { name: 'Nova' })]], '请确认。')
-      const chat = command({ kind: 'chat', text: '对，就是第二个。' })
+      const nickname = 'Nova' + owner.slice(-8)
+      const original = await db.user.findUniqueOrThrow({ where: { id: owner }, select: { nickname: true } })
+      queueTools(f, [[nativeCall('account_profile_update', { nickname })]], '请确认。')
+      const chat = command({ kind: 'chat', text: '把我的墨域账号公开昵称改成' + nickname + '。' })
       expect((await service.execute(owner, chat)).component?.kind).toBe('action')
       const source = await store.locked(owner, tx => tx.entry(chat.id))
       const step = source!.tools!.steps[source!.actionOffer!.traceIndex!]
@@ -171,6 +172,7 @@ describe.runIf(available)('小墨确认卡到后台的真实事务证据', () =>
       const after = await service.view(owner)
       expect(after.turns).toEqual(before.turns)
       expect(after.profile).toEqual(before.profile)
+      expect((await db.user.findUniqueOrThrow({ where: { id: owner }, select: { nickname: true } })).nickname).toBe(original.nickname)
       const origin = await read(chat.id)
       expect(origin.status).toBe('awaiting')
       expect(origin.decisions).toMatchObject([
@@ -195,7 +197,9 @@ describe.runIf(available)('小墨确认卡到后台的真实事务证据', () =>
         { state: next === 'actionCancel' ? 'cancelled' : 'confirmed', runId: accept.id,
           commit: next === 'actionCancel' ? null : 'ok', appliedAt: null },
       ])
-      expect((await service.view(owner)).profile?.name).toBe(next === 'actionConfirm' ? 'Nova' : '小墨')
+      expect((await service.view(owner)).profile?.name).toBe('小墨')
+      expect((await db.user.findUniqueOrThrow({ where: { id: owner }, select: { nickname: true } })).nickname)
+        .toBe(next === 'actionConfirm' ? nickname : original.nickname)
       expect(await countCharges()).toEqual(charges)
       const stats = await readInkRuns(db, { ...page, kind: 'actionConfirm', tab: 'stats' }, now)
       expect(stats.summary).toMatchObject(next === 'actionConfirm'

@@ -320,7 +320,7 @@ export const actionTools: InkTool[] = [
     ctx.entry.offer = offer
     return receipt(limit.reply, false, {}, true)
   }),
-  inkTool('settings_link', '设置导航', '展示站内设置入口，安全设置仅本人查看。', z.strictObject({
+  inkTool('settings_link', '设置导航', '展示真实站内设置入口，不读取或修改设置。若用户需要查看仅本人可见的账号安全资料，选择 security，向本人提供入口，不能获取资料内容；同时可以继续处理其他独立请求。', z.strictObject({
     page: z.enum(settingDestinations),
   }), 'read', (_, { page }) => ({ data: { page }, reply: { text: '', links: [{ kind: 'settings', page }] } })),
   studioProgressTool,

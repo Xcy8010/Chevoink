@@ -9,7 +9,10 @@ const originalShow = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype
 const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close')
 beforeEach(() => {
   vi.stubGlobal('innerWidth', 320)
-  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  vi.stubGlobal('matchMedia', (query: string) => {
+    const width = /\(max-width:\s*(\d+)px\)/u.exec(query)
+    return { matches: !!width && window.innerWidth <= Number(width[1]), addEventListener: vi.fn(), removeEventListener: vi.fn() }
+  })
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute('open', '') } })
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.removeAttribute('open') } })
 })
@@ -90,6 +93,18 @@ it('locks background scrolling and restores it and focus when closed', () => {
   expect(document.body.style.overflow).toBe('')
   expect(document.activeElement).toBe(trigger)
   trigger.remove()
+})
+
+it('closes the pocket sheet once when window and visual viewport both transition to desktop', () => {
+  const viewport = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0 })
+  vi.stubGlobal('visualViewport', viewport)
+  const view = setup()
+  expect(view.onClose).not.toHaveBeenCalled()
+  vi.stubGlobal('innerWidth', 1280)
+  window.dispatchEvent(new Event('resize'))
+  viewport.dispatchEvent(new Event('resize'))
+  viewport.dispatchEvent(new Event('scroll'))
+  expect(view.onClose).toHaveBeenCalledOnce()
 })
 
 it('shows whole-card details at narrow width and selects with one touch tap without intercepting thinking', async () => {

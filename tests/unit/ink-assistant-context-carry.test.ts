@@ -299,8 +299,22 @@ describe('verified ordered book references (scripted native calls, isolated jour
     f.state.plan = 'free'
     f.policy.trial = minimumChat
     await f.say('后一本呢？', port.novelId)
-    expect(f.post).toHaveBeenCalledTimes(2)
+    // The compact-directory floor includes its schema. A text-only reply can
+    // instead use the spare bytes for the complete, still-authorized order.
+    expect(f.post).toHaveBeenCalledTimes(3)
+    const draft = f.model.prepare.mock.calls.at(-1)![0]
+    const facts = JSON.parse(draft.messages[1].content.slice('参考资料\n'.length)).墨域资料
+    expect(facts.最近明确讨论.上轮答复顺序).toEqual([port.title, book.title])
+    expect(facts.最近引用).toBeUndefined()
+    expect(draft.tools).toBeUndefined()
+    expect(draft.ceiling).toBeLessThanOrEqual(minimumChat)
     expect(f.studio.library).toHaveBeenCalledTimes(2)
+    const exhausted = await listed()
+    exhausted.state.plan = 'free'
+    exhausted.policy.trial = minimumChat - 1
+    await exhausted.say('后一本呢？', port.novelId)
+    expect(exhausted.post).toHaveBeenCalledTimes(2)
+    expect(exhausted.studio.library).toHaveBeenCalledTimes(2)
   })
 
   it('rechecks even the non-current title before a later provider request', async () => {

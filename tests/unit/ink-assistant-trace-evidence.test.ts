@@ -21,30 +21,73 @@ async function publicPreview() {
   return { f, id: input.id }
 }
 
-it('links a prior-turn name approval to the companion revision once, separately from the profile receipt', async () => {
+it('links a prior-turn public nickname approval to one verified write and preserves its trace across restarts', async () => {
   const f = fixture()
   await f.adopt()
-  await f.say('星野和Nova，这两个怎么样')
-  queueTools(f, [[nativeCall('assistant_profile_update', { name: 'Nova' })]], '请确认。')
-  const chat = command({ kind: 'chat', text: '对，就是第二个。' })
-  await f.service.execute('a', chat)
+  f.post.mockResolvedValueOnce(receipt('公开账号昵称可以选星野或阿夏。'))
+  await f.say('我的公开账号昵称选哪个比较好？')
+  const before = { nickname: '旧昵称', bio: null, updatedAt: new Date(origin), bannedAt: null }
+  let current = before
+  const updateMany = vi.fn(async ({ data }: { data: { nickname: string } }) => {
+    current = { ...current, nickname: data.nickname, updatedAt: new Date(origin + 1) }
+    return { count: 1 }
+  })
+  const db = { user: { findUnique: vi.fn(async () => current), findFirst: vi.fn(async () => null), updateMany },
+    $queryRaw: vi.fn(async () => [{ tool_rules: [] }]), $executeRaw: vi.fn() } as unknown as Prisma.TransactionClient
+  f.studio.account.mockImplementation(async (owner, intent) => {
+    if (!('settings' in intent)) throw Error('unexpected account intent')
+    return applyAccountSettings(db, owner, intent.settings)
+  })
+  queueTools(f, [[nickname()]], '请确认。')
+  const chat = command({ kind: 'chat', text: '对，就是第二个阿夏。把我的公开账号昵称改成阿夏。' })
+  const offered = await f.service.execute('a', chat)
+  expect(offered.component?.kind).toBe('action')
+  expect(updateMany).not.toHaveBeenCalled()
   const request = confirm(chat.id)
   const first = await f.service.execute('a', request)
+  expect(first.settingsChanged).toBe('profile')
   expect(await f.boot().execute('a', request)).toEqual(first)
   await f.service.execute('a', confirm(chat.id))
   const { entries, account } = f.store.read()
   const consumer = entries.get(request.id)!
   expect(consumer.trace?.decision).toEqual({ originId: chat.id, offerId: chat.id, index: 0, state: 'confirmed', commit: 'ok' })
   expect(consumer.tools).toBeUndefined()
+  expect(entries.get(chat.id)?.tools?.steps[0]).toMatchObject({ name: 'account_profile_update', state: 'pending', commit: 'ok' })
   expect([...entries.values()].filter(row => row.trace?.decision)).toHaveLength(1)
-  expect(account.profile?.name).toBe('Nova')
-  expect(account.syncReceipt).toMatchObject({ version: consumer.version, request: request.id, profile: expect.any(String) })
+  expect(updateMany).toHaveBeenCalledExactlyOnceWith({ where: { id: 'a', bannedAt: null, updatedAt: before.updatedAt }, data: { nickname: '阿夏' } })
+  expect(current.nickname).toBe('阿夏')
+  expect(f.studio.account).toHaveBeenCalledTimes(2) // preview + single verified commit
+  expect(account.profile?.name).toBe('小墨') // public nickname is not the companion name
+  expect(account.syncReceipt?.request).not.toBe(request.id)
   expect(consumer.trace?.appliedAt).toBeUndefined()
   expect(consumer.trace?.applyFailedAt).toBeUndefined()
-  expect(f.studio.account).not.toHaveBeenCalled()
-  expect(JSON.stringify(consumer.trace)).not.toContain('Nova')
+  expect(JSON.stringify(consumer.trace)).not.toMatch(/阿夏|旧昵称/u)
 })
 
+it('binds a directly chosen low-risk companion name to the real profile sync receipt, without inventing a confirmation trace', async () => {
+  const f = fixture()
+  await f.adopt()
+  f.post.mockResolvedValueOnce(receipt('可以选星野，或者Nova。'))
+  await f.say('你觉得换个什么名字好？')
+  const text = '对，就是第二个。'
+  queueTools(f, [[nativeCall('assistant_profile_update', { name: 'Nova', source: text })]], '好，那以后就叫我Nova。')
+  const chat = command({ kind: 'chat', text })
+  const first = await f.service.execute('a', chat)
+  expect(first.component).toBeUndefined()
+  expect(await f.boot().execute('a', chat)).toEqual(first)
+  const { entries, account } = f.store.read()
+  const row = entries.get(chat.id)!
+  expect(row.trace?.decision).toBeUndefined()
+  expect(row.tools?.steps[0]).toMatchObject({ name: 'assistant_profile_update', state: 'ok', commit: 'ok', profileFields: ['name'] })
+  expect([...entries.values()].filter(item => item.trace?.decision)).toHaveLength(0)
+  expect(account.profile?.name).toBe('Nova')
+  expect(account.syncReceipt).toMatchObject({ version: row.version, request: chat.id, profile: expect.any(String) })
+  expect(row.trace?.appliedAt).toBeUndefined()
+  expect(row.trace?.applyFailedAt).toBeUndefined()
+  expect(f.review).not.toHaveBeenCalled()
+  expect(f.studio.account).not.toHaveBeenCalled()
+  expect(JSON.stringify(row.trace)).not.toContain('Nova')
+})
 it('uses the visible late card, never an earlier hidden copy, and records cancellation without committing', async () => {
   const f = fixture()
   await f.adopt()

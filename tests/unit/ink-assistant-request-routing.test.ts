@@ -36,10 +36,13 @@ describe('author language is interpreted by the main model, not routed by a keyw
   it('does not block normal work merely because the request also mentions a protected account field', async () => {
     const f = fixture()
     await f.adopt()
-    queueTools(f, [[discover('reminder_create')], [nativeCall('reminder_create', { afterSeconds: 300 })]],
+    queueTools(f, [[discover('reminder_create', 'settings_link')], [nativeCall('reminder_create', { afterSeconds: 300 }),
+      nativeCall('settings_link', { page: 'security' })]],
       '提醒设置好了，手机号请在安全设置查看。')
     const reply = await f.say('我的手机号在哪里看？五分钟后叫我。')
     expect(reply.component).toMatchObject({ kind: 'reminder', text: '时间到啦' })
+    expect(reply.links).toEqual([{ kind: 'settings', page: 'security' }])
+    expect(f.studio.account).not.toHaveBeenCalled()
     expect(f.store.read().account.agreements).toHaveLength(1)
     expect(f.model.prepare.mock.calls[0][0].tools).toEqual(nativeTools())
   })

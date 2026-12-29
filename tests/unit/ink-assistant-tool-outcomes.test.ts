@@ -173,7 +173,7 @@ it('requires a new preview for a legacy ambiguous combined deletion', async () =
   expect(f.studio.account).toHaveBeenCalledOnce()
 })
 
-it('withdraws both recent discussion and recent references after memory changes', async () => {
+it('never carries an unbound recent discussion or reference from a prepared request into a later model round', async () => {
   const f = fixture()
   await f.adopt()
   f.post.mockImplementationOnce(async () => {
@@ -186,7 +186,35 @@ it('withdraws both recent discussion and recent references after memory changes'
   memoryReview(f, closeMemory)
   queueTools(f, [[nativeCall('assistant_memory_toggle', { enabled: false })]], '已核对。')
   await f.say('关闭小墨记忆')
-  expect(f.model.prepare.mock.calls[1][0].messages[1].content).toContain('过期书名')
+  expect(f.model.prepare.mock.calls[0][0].messages[1].content).toContain('过期书名')
+  expect(f.model.prepare.mock.calls[1][0].messages[1].content).not.toMatch(/过期书名|旧引用/)
   expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)).not.toMatch(/过期书名|旧引用/)
+  expect(f.store.read().account.assistantMemoryDisabled).toBe(true)
+})
+
+it.each(['最近明确讨论', '最近引用'] as const)('withdraws the actual authorized %s after disabling memory', async field => {
+  const f = fixture()
+  await f.adopt()
+  const book = { novelId: 'book', title: '独立已核对书名' }
+  f.studio.booksNamed.mockImplementation(async (owner, title) => owner === 'a' && title === book.title ? [book.novelId] : [])
+  f.studio.library.mockResolvedValue({
+    book, novelId: book.novelId, facts: { 作品: [book.title] },
+    dependencies: [{ book: true, novelId: book.novelId }], readTools: ['account_novels'],
+  })
+  queueTools(f, [[nativeCall('ink_find', { area: 'books', keyword: book.title })]], '找到了这部书。')
+  const initial = command({ kind: 'chat', text: '查这本书：' + book.title, novelId: book.novelId })
+  await f.service.execute('a', initial)
+  const previous = f.store.read().entries.get(initial.id)!
+  expect(previous.bookReference).toEqual(book)
+  f.state.now += 1000
+  memoryReview(f, closeMemory)
+  const start = f.model.prepare.mock.calls.length
+  queueTools(f, [[discover('assistant_memory_toggle')], [nativeCall('assistant_memory_toggle', { enabled: false })]], '已核对。')
+  await f.say('关闭小墨记忆', field === '最近引用' ? book.novelId : undefined)
+  const first = JSON.parse(f.model.prepare.mock.calls[start][0].messages[1].content.slice('参考资料\n'.length)).墨域资料
+  expect(first[field]).toEqual(field === '最近引用' ? book.title : { 作品名: book.title, 时间: previous.turn.at })
+  const continuation = JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)
+  expect(continuation).not.toContain(book.title)
+  expect(continuation).not.toMatch(/最近引用|最近明确讨论/)
   expect(f.store.read().account.assistantMemoryDisabled).toBe(true)
 })
