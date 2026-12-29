@@ -14,7 +14,7 @@ import { attachRunToDurableTask,initializeDurableTask } from '../../api/lib/agen
 import { revokeRunLease,withRunLease } from '../../api/lib/agent/runtime-lease.js'
 import { pauseDurableTask, pauseDurableTaskForAttention } from '../../api/lib/agent/runtime-lifecycle.js'
 import { commitOperationEffect,markProviderDispatched,markProviderNotDispatched,prepareOperation,prepareProviderAttempt,recordProviderResult } from '../../api/lib/agent/runtime-operations.js'
-import { reduceExecutionReceipt } from '../../api/lib/agent/runtime-reducer.js'
+import * as reducer from '../../api/lib/agent/runtime-reducer.js'
 import { resumeDurableTask } from '../../api/lib/agent/runtime-resume.js'
 import { initializeExecutionState,loadExecutionState,saveExecutionState } from '../../api/lib/agent/runtime-state.js'
 import * as storyMemory from '../../api/lib/agent/story-memory.js'
@@ -462,6 +462,7 @@ describe.runIf(available)('explicit durable resume admission', () => {
 })
 
 describe.runIf(available)('receipt context reduction', () => {
+  const { reduceExecutionReceipt } = reducer
   it.each(['replay', 'unknown', 'corrupt', 'missing-event', 'wrong-cursor', 'tool', 'new-run', 'wrong-call', 'wrong-args', 'incomplete', 'autosave', 'revoke'] as const)('%s', async scenario => {
     await fixture(async f => {
       let token = await claim(f)
@@ -519,11 +520,26 @@ describe.runIf(available)('receipt context reduction', () => {
         return chapterWriteTool.execute(ctx, args)
       }
       if (live) {
-        const committed = await executeWrite()
-        expect(committed.outcome).not.toBe('failed')
+        // The cursor writer normally commits AND reduces before returning.
+        // Interrupt only the first reduction, leaving the real effect durable.
+        const interruption = new Error('fixture interruption before chapter receipt reduction')
+        const reduction = vi.spyOn(reducer, 'reduceExecutionReceipt').mockRejectedValueOnce(interruption)
+        try {
+          await expect(executeWrite()).rejects.toBe(interruption)
+          expect(reduction).toHaveBeenCalledOnce()
+        } finally { reduction.mockRestore() }
         const pendingWrite = await loadExecutionState(f.userId, f.runId)
         expect(pendingWrite.frame.state.phase).toBe('awaiting_operation')
-        const operation = await prisma.agentOperation.findUniqueOrThrow({ where: { id: pendingWrite.frame.state.pendingOperationId! } })
+        const operation = await prisma.agentOperation.findUniqueOrThrow({ where: { id: pendingWrite.frame.state.pendingOperationId! },
+          include: { effectReceipt: true } })
+        expect(operation).toMatchObject({ taskRootId: f.rootId, action: 'chapter_write', status: 'succeeded',
+          effectReceipt: { operationId: operation.id, result: { toolResult: { display: { chapterId: f.chapterId, after: args.content, revision: 2 } } } } })
+        const effectCount = () => prisma.agentExecutionOutbox.count({ where: { operationId: operation.id, type: 'effect.committed' } })
+        const ledger = () => prisma.creditLedgerEntry.findMany({ where: { userId: f.userId }, orderBy: { id: 'asc' } })
+        const originalCharges = await ledger()
+        expect(originalCharges).toMatchObject([{ referenceId: op.id, deltaMilli: 0, dailyDeltaMilli: 0, packDeltaMilli: 0, bonusDeltaMilli: 0 }])
+        expect(await effectCount()).toBe(1)
+        expect(await prisma.chapter.findUniqueOrThrow({ where: { id: f.chapterId } })).toMatchObject({ revision: 2, content: args.content })
         expect(operation.inputSnapshot).toMatchObject({ input: { callId: 'call-1', normalization: {
           sourceRevision: a.revision, sourceSnapshotHash: a.snapshotHash, rawArguments: JSON.stringify(args),
         } } })
@@ -545,7 +561,12 @@ describe.runIf(available)('receipt context reduction', () => {
         const resumed = await resumeDurableTask({ userId, runId, pauseEventId: pause.id })
         const lease = await claim({ userId, runId: resumed.run.id })
         const step = () => runtimeExecutor.executeDurableStep(lease, new AbortController().signal)
+        expect((await loadExecutionState(userId, resumed.run.id)).frame.state)
+          .toMatchObject({ phase: 'awaiting_operation', pendingOperationId: operation.id })
         expect((await step()).kind).toBe('recovered')
+        const recovered = (await loadExecutionState(userId, resumed.run.id)).frame.state
+        expect(recovered).toMatchObject({ phase: 'idle', pendingOperationId: null })
+        expect(recovered.messages.at(-1)).toMatchObject({ role: 'tool', toolCallId: 'call-1' })
         expect(await prisma.agentQueuedRequest.count({ where: { userId, sessionId, status: 'in_run' } })).toBe(2)
         expect((await step()).kind).toBe('context')
         const { frame: delivered } = await loadExecutionState(userId, resumed.run.id)
@@ -563,7 +584,11 @@ describe.runIf(available)('receipt context reduction', () => {
         expect(history.messages.find(m => m.id === 'live-' + bad)?.contextLabels?.[0].name).toContain('补充未送达')
         expect(await prisma.agentOperation.count({ where: { taskRootId: f.rootId } })).toBe(2)
         expect(await prisma.agentProviderAttempt.count({ where: { operationId: op.id } })).toBe(1)
-        expect((await prisma.chapter.findUniqueOrThrow({ where: { id: chapterId } })).revision).toBe(scenario === 'autosave' ? 3 : 2)
+        expect(await effectCount()).toBe(1)
+        expect(await prisma.agentEffectReceipt.findUniqueOrThrow({ where: { operationId: operation.id } })).toEqual(operation.effectReceipt)
+        expect(await ledger()).toEqual(originalCharges)
+        expect(await prisma.chapter.findUniqueOrThrow({ where: { id: chapterId } })).toMatchObject(scenario === 'autosave'
+          ? { revision: 3, content: '不能自动替换的新版' } : { revision: 2, content: args.content })
         return
       }
       const write = await prepareOperation(token, { key: 'exec:1', kind: 'tool', action: 'chapter_write', input: {
