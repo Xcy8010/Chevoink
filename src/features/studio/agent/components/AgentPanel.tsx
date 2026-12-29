@@ -1965,7 +1965,7 @@ export function AgentPanel({
     if (workConversation.collapsed && (pendingApproval || pendingQuestion || combinedError || stoppedMessage || quotaDialogOpen)) workConversation.expand()
   }, [workConversation, pendingApproval, pendingQuestion, combinedError, stoppedMessage, quotaDialogOpen])
 
-  const floatingFooterRef = useComposerInset(scrollRef, pinnedToBottomRef, lastScrollTopRef, workConversation.collapsed)
+  const floatingFooterRef = useComposerInset(scrollRef, pinnedToBottomRef, lastScrollTopRef, workConversation.collapsed, mobileScrollbar)
 
   const { away, deepHistory, returnToLive } = useConversationDistance({
     scrollRef, scrollContentRef, floatingFooterRef, pinnedToBottomRef, returnFrameRef, scopeKey: sendScope,

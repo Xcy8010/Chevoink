@@ -12,6 +12,7 @@ import '@/features/account/welcome-transition.css'
 import AppShell from '@/components/layout/AppShell'
 import DesktopWindowFrame from '@/components/layout/DesktopWindowFrame'
 import { isMobileClientPlatform, isWindowsDesktopApp } from '@/lib/desktop-app'
+import { isNativeApp } from '@/lib/native-app'
 import { isWebClient, isWelcomeRelatedPath, isWelcomePublicPath } from '@/lib/web-client'
 import { DesktopCaptionHost } from '@/lib/desktop-caption'
 import { Skeleton, SkeletonText } from '@/components/ui/Skeleton'
@@ -82,7 +83,7 @@ export function AppRoutes() {
   const [entryKey] = useState(() => {
     const load = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
     const enteringSite = !path && !location.search && !location.hash && navigationType === 'POP'
-    return (webClient || isWindowsDesktopApp()) && enteringSite && load?.type !== 'reload' && load?.type !== 'back_forward' ? location.key : null
+    return (webClient || isWindowsDesktopApp() || isNativeApp()) && enteringSite && load?.type !== 'reload' && load?.type !== 'back_forward' ? location.key : null
   })
   const webEntry = entryKey !== null && entryKey === location.key
   const needsVerifiedPhone = useShellStore(state => state.authStatus === 'authenticated'
@@ -117,11 +118,16 @@ export function AppRoutes() {
 
   if (phoneLaunch !== null && phoneLaunch === location.key && !path) {
     if (checkingSession) return null
-    if (guest) return <Navigate to="/studio" state={{ studioStart: true }} replace />
+    if (guest) return <><span hidden data-route-loading /><Navigate to="/studio" state={{ studioStart: true }} replace /></>
   }
   if (webEntry) {
     if (checkingSession) return null
-    if (viewer && !isMobileClientPlatform()) return <Navigate to="/studio" replace />
+    if (viewer) return <>
+      {/* The native/mobile startup splash must survive the empty redirect
+          commit and hand over only once Studio's existing loading marker settles. */}
+      {(isNativeApp() || isMobileClientPlatform()) && <span hidden data-route-loading />}
+      <Navigate to="/studio" replace />
+    </>
     if (guest && webClient && !signedOut) return <Navigate to="/welcome" replace />
   }
 

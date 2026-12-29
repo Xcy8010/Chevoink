@@ -67,7 +67,10 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
     function present() {
       if (disposed || node.open) return
       const otherDialog = (!invoker || updateDialog) && Array.from(document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]'))
-        .some(other => other !== node && (other.matches('dialog[open]') || other.getClientRects().length > 0))
+        // A native push drawer stays mounted offscreen while closed; its
+        // inert/aria-hidden wrapper means it no longer owns modal focus.
+        .some(other => other !== node && (other.matches('dialog[open]') ||
+          !other.closest('[inert], [hidden], [aria-hidden="true"]') && other.getClientRects().length > 0))
       const startupPending = !invoker && (beforeShow.current || isWindowsDesktopApp())
         && document.querySelector('#app-loading, .boot-splash, [data-native-layout-pending]')
       const active = document.activeElement

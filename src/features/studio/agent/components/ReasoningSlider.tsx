@@ -28,12 +28,13 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
   const last = Math.max(0, efforts.length - 1)
   const position = last ? index / last : 0.5
   const [dragPosition, setDragPosition] = useState<number | null>(null)
+  const livePosition = useRef<number | null>(null)
   const [thumbHovered, setThumbHovered] = useState(false)
   const drag = useRef<{ id: number; start: number; length: number; offset: number; onThumb: boolean } | null>(null)
   const trackRef = useRef<HTMLDivElement>(null)
   const thumbRef = useRef<HTMLSpanElement>(null)
   const reducedMotion = useSyncExternalStore(subscribeMotionPreference, reducedMotionSnapshot, () => false)
-  const visiblePosition = dragPosition ?? position
+  const visiblePosition = dragPosition === null ? position : livePosition.current ?? dragPosition
   const visibleIndex = Math.round(visiblePosition * last)
   const visibleValue = efforts[visibleIndex] ?? value
   useEffect(()=>{onPreview?.(visibleValue)},[visibleValue,onPreview])
@@ -50,7 +51,7 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
     return () => window.clearTimeout(timer)
   }, [isMaximum, reducedMotion])
   const expandThumb = last > 0 && (thumbHovered || dragPosition !== null) && !reducedMotion
-  useSliderSpring(trackRef, '--reasoning-position', visiblePosition, onPreview?pocketSpring:positionSpring, reducedMotion || Boolean(drag.current?.onThumb), positionBounds)
+  const snapPosition = useSliderSpring(trackRef, '--reasoning-position', visiblePosition, onPreview?pocketSpring:positionSpring, reducedMotion || Boolean(drag.current?.onThumb), positionBounds)
   useSliderSpring(trackRef, '--reasoning-thumb-scale', expandThumb ? 32 / 28 : 1, expandThumb ? growSpring : shrinkSpring, reducedMotion)
 
   function positionAt(event: PointerEvent<HTMLInputElement>) {
@@ -60,6 +61,16 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
     return active.onThumb || onPreview ? next : Math.round(next * last) / last
   }
 
+  function showDrag(next: number | null) {
+    if (next === null) return
+    if (!onPreview) { setDragPosition(next); return }
+    // The phone dial follows the finger continuously. Only a different
+    // selected level needs to render labels/ticks/particles; the precise
+    // continuous position goes straight to the existing spring surface.
+    livePosition.current = next
+    snapPosition(next)
+    setDragPosition(previous => previous === null || Math.round(previous * last) !== Math.round(next * last) ? next : previous)
+  }
   function startDrag(event: PointerEvent<HTMLInputElement>) {
     if (event.button !== 0 || drag.current || last === 0) return
     const node = event.currentTarget
@@ -74,13 +85,14 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
     event.preventDefault()
     node.focus({ preventScroll: true })
     node.setPointerCapture(event.pointerId)
-    setDragPosition(positionAt(event))
+    showDrag(positionAt(event))
   }
 
   function endDrag(event: PointerEvent<HTMLInputElement>, commit: boolean) {
     const nextPosition = positionAt(event)
     if (nextPosition === null) return
     drag.current = null
+    livePosition.current = null
     setDragPosition(null)
     if (commit) {
       const next = efforts[Math.round(nextPosition * last)]
@@ -114,7 +126,7 @@ export function ReasoningSlider({ efforts, value, modelLabel, defaultValue, onCh
         onPointerMove={event => {
           const next = positionAt(event)
           if (next !== null) {
-            setDragPosition(next)
+            showDrag(next)
           } else if (event.pointerType === 'mouse' && thumbRef.current) {
             const thumb = thumbRef.current.getBoundingClientRect()
             setThumbHovered(event.clientX >= thumb.left - 3 && event.clientX <= thumb.right + 3)

@@ -184,8 +184,6 @@ textarea::placeholder{color:var(--input)}
 }
 .sheet .composer.withAttachments{padding:11px 7px 7px;border-radius:22px;gap:12px}
 .sheet .withAttachments .composeLine{display:grid;grid-template-columns:auto 1fr auto auto;gap:16px 4px}
-.ink-originals{display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding-inline:4px}
-.ink-originals input{width:16px;height:16px;accent-color:var(--accent)}
 .withAttachments textarea{grid-area:1/1/2/-1;justify-self:stretch;margin-inline:4px;max-height:clamp(44px,20dvh,156px)}
 .withAttachments #attach{grid-area:2/1}
 .withAttachments #ink-mic{grid-area:2/3}

@@ -504,7 +504,7 @@
  }
  .ink-navigation-trigger::before,.ink-navigation-trigger::after{content:'';position:absolute;left:32%;width:37%;height:2px;background:currentColor;border-radius:2px;top:41%}
  .ink-navigation-trigger::after{top:57%;width:26%}
- .ink-navigation-trigger:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+ .ink-navigation-trigger:focus-visible{outline:2px solid transparent;outline-offset:2px;background:var(--ink-spot)}
  .studio-workspace:has(>.ink-tabs[inert])>.ink-navigation-trigger{display:none}
  [data-mobile-page].studio-mobile-motion>.studio-mobile-push-navigation{z-index:92}
  html[data-studio-reduced-motion=true] .ink-navigation-trigger{transition:none}
@@ -1325,8 +1325,8 @@
     width:44px;height:44px;top:-8px;right:-10px
   }
   .studio-workspace button[data-touch-offer]{
-    min-height:30px;font-size:14px;line-height:1.4;min-width:48px;padding:0 6px;
-    color:var(--ink-primary);font-weight:500;border:none;background:transparent;position:relative
+    min-height:0;min-width:0;padding:0 6px;font-size:10px;line-height:16px;
+    color:var(--ink-secondary);font-weight:400;border:1px solid var(--border-strong);border-radius:4px;background:transparent;position:relative
   }
   .studio-workspace button[data-touch-offer]::before{content:"";position:absolute;inset:-7px 0}
   html body [data-ink-quick-edit]{

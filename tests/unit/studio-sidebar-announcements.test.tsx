@@ -97,3 +97,48 @@ it('opens public announcement history without including personal notifications',
   expect(await screen.findByText('历史公告')).toBeTruthy()
   expect(screen.queryByText('个人额度通知')).toBeNull()
 })
+
+it('opens the startup notice even with Android’s closed offscreen push drawer still mounted', async () => {
+  const view = render(<Fixture />)
+  const wrapper = document.createElement('div')
+  wrapper.className = 'studio-mobile-push-navigation'
+  wrapper.setAttribute('inert','')
+  wrapper.setAttribute('aria-hidden','true')
+  wrapper.dataset.state = 'closed'
+  const drawer = wrapper.appendChild(document.createElement('div'))
+  drawer.className = 'studio-mobile-drawer'
+  drawer.setAttribute('role','dialog')
+  drawer.setAttribute('aria-modal','true')
+  // Translated offscreen is not display:none: Chromium still returns a rect.
+  vi.spyOn(drawer,'getClientRects').mockReturnValue({ length:1 } as DOMRectList)
+  document.body.append(wrapper)
+  try {
+    await waitFor(() => expect(document.querySelector('.studio-announcement[open]')).toBeTruthy())
+    expect(drawer.getClientRects).not.toHaveBeenCalled()
+  } finally {
+    wrapper.remove()
+    view.unmount()
+  }
+})
+
+it('still waits for the actual open custom drawer until it stops owning modal focus', async () => {
+  const wrapper = document.createElement('div')
+  wrapper.dataset.state = 'open'
+  const drawer = wrapper.appendChild(document.createElement('div'))
+  drawer.setAttribute('role','dialog')
+  drawer.setAttribute('aria-modal','true')
+  const visible = vi.spyOn(drawer,'getClientRects').mockReturnValue({ length:1 } as DOMRectList)
+  document.body.append(wrapper)
+  const view=render(<Fixture />)
+  try {
+    await waitFor(() => expect(visible).toHaveBeenCalled())
+    expect(document.querySelector('.studio-announcement[open]')).toBeNull()
+    wrapper.setAttribute('inert','')
+    wrapper.setAttribute('aria-hidden','true')
+    wrapper.dataset.state='closed'
+    await waitFor(() => expect(document.querySelector('.studio-announcement[open]')).toBeTruthy())
+  } finally {
+    wrapper.remove()
+    view.unmount()
+  }
+})

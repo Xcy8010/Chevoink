@@ -171,6 +171,7 @@ function useDrawerGesture(phone:boolean,drawer:boolean,menu:(open:boolean)=>void
   const release=(cancel=false)=>{
     if(!g)return
     const now=g;g=undefined
+    window.removeEventListener('touchmove',move,true)
     if(frame){cancelAnimationFrame(frame);frame=0}
     if(!now.live)return
     const speed=performance.now()-now.lastT>100?0:now.v
@@ -196,14 +197,24 @@ function useDrawerGesture(phone:boolean,drawer:boolean,menu:(open:boolean)=>void
   }
   function begin(e:TouchEvent){
    if(g)release(true)
-   if(e.touches.length!==1||state.current.blocked||document.querySelector('.studio-mobile-motion,dialog[open],.pocket-backdrop,.ink-prefbar,[data-picking],.studio-mobile-navigation[data-state=closed]'))return
-   const t=e.touches[0],x=t.clientX,opened=state.current.drawer
+   const opened=state.current.drawer
+   // Native owns its primary/push surface. 更多 is a sibling overlay; its
+   // drawer, and the drawer opened over 小墨, are portals outside native's
+   // pointer handlers. Keep the closed 小墨 thread's own gestures untouched.
+   const toolsSurface=e.target instanceof Element&&e.target.closest('.ink-tools')
+   if(e.touches.length!==1||state.current.blocked||
+     (!opened&&!toolsSurface&&document.querySelector('.studio-mobile-motion'))||
+     document.querySelector('dialog[open],.pocket-backdrop,.ink-prefbar,[data-picking],.studio-mobile-navigation[data-state=closed]'))return
+   const t=e.touches[0],x=t.clientX
    if(!opened&&x>21)return
    if(opened&&!panel())return
    if(e.target instanceof Element&&e.target.closest('textarea,input,[contenteditable=true],[role=slider],.ink-deck,.ink-glide,.react-flow,.studio-mobile-drawer-search'))return
    const start=Number(opened)
    const ts=performance.now()
    g={id:t.identifier,x,y:t.clientY,t:ts,lastX:x,lastT:ts,v:0,start,live:false,fraction:start,width:Math.min(408,innerWidth*.779)}
+   // Ordinary vertical scrolling must stay on the compositor. A blocking
+   // touchmove listener is needed only while this edge gesture can own it.
+   window.addEventListener('touchmove',move,{passive:false,capture:true})
   }
   function move(e:TouchEvent){
     if(!g)return
@@ -213,7 +224,7 @@ function useDrawerGesture(phone:boolean,drawer:boolean,menu:(open:boolean)=>void
     const dx=t.clientX-g.x,dy=t.clientY-g.y
     if(!g.live){
       if(Math.abs(dx)<7&&Math.abs(dy)<7)return
-      if(Math.abs(dx)<Math.abs(dy)*1.4||dx*(1-2*g.start)<0||!e.cancelable){g=undefined;return}
+      if(Math.abs(dx)<Math.abs(dy)*1.4||dx*(1-2*g.start)<0||!e.cancelable){release(true);return}
       g.live=true
       const node=panel()
       if(node){node.getAnimations().forEach(a=>a.cancel());node.parentElement?.querySelector('.studio-mobile-backdrop')?.getAnimations().forEach(a=>a.cancel())}
@@ -227,7 +238,6 @@ function useDrawerGesture(phone:boolean,drawer:boolean,menu:(open:boolean)=>void
   }
   const end=()=>release(),abort=()=>release(true)
   window.addEventListener('touchstart',begin,{passive:true,capture:true})
-  window.addEventListener('touchmove',move,{passive:false,capture:true})
   window.addEventListener('touchend',end,true)
   window.addEventListener('touchcancel',abort,true)
   window.addEventListener('pagehide',abort)

@@ -2,18 +2,11 @@
   --studio-mobile-drawer-width: min(360px, 82%);
   --studio-mobile-duration: 275ms;
   --studio-mobile-ease: cubic-bezier(.22, .76, .21, 1);
-  --studio-mobile-drawer-progress: 0;
-  --studio-mobile-tabs-progress: 0;
+  /* Motion endpoints are assigned directly to the moving surfaces below.
+     Toggling inherited progress on this root restyled the whole transcript. */
   position: relative;
   overflow: hidden;
 }
-
-.studio-mobile-motion[data-drawer-open='true'] { --studio-mobile-drawer-progress: 1; }
-.studio-mobile-motion[data-primary-view='editor'] { --studio-mobile-tabs-progress: 1; }
-.studio-mobile-motion[data-swipe-destination='drawer-open'] { --studio-mobile-drawer-progress: 1; }
-.studio-mobile-motion[data-swipe-destination='drawer-closed'] { --studio-mobile-drawer-progress: 0; }
-.studio-mobile-motion[data-swipe-destination='editor'] { --studio-mobile-tabs-progress: 1; }
-.studio-mobile-motion[data-swipe-destination='assistant'] { --studio-mobile-tabs-progress: 0; }
 
 .studio-mobile-motion[data-primary-view],
 .studio-mobile-motion[data-primary-view] :where(.overflow-y-auto, [data-studio-mobile-navigation-scroll]) {
@@ -30,7 +23,11 @@
 .studio-mobile-motion > .studio-mobile-motion-main {
   position: relative;
   background: var(--app-bg);
-  transform: translate3d(calc(var(--studio-mobile-drawer-width) * var(--studio-mobile-drawer-progress)), calc(-10px * var(--studio-mobile-drawer-progress)), 0);
+  transform: translate3d(0, 0, 0);
+}
+
+.studio-mobile-motion:is([data-drawer-open='true'], [data-swipe-destination='drawer-open']):not([data-swipe-destination='drawer-closed']) > .studio-mobile-motion-main {
+  transform: translate3d(var(--studio-mobile-drawer-width), -10px, 0);
 }
 
 .studio-mobile-motion:not([data-swipe-dragging='drawer']):not([data-drawer-open='true']):not([data-swipe-destination='drawer-open']) > .studio-mobile-motion-main {
@@ -47,7 +44,11 @@
 .studio-mobile-push-navigation > .studio-mobile-drawer {
   width: var(--studio-mobile-drawer-width);
   box-shadow: none;
-  transform: translate3d(calc((var(--studio-mobile-drawer-progress) - 1) * 100%), 0, 0);
+  transform: translate3d(-100%, 0, 0);
+}
+
+.studio-mobile-motion:is([data-drawer-open='true'], [data-swipe-destination='drawer-open']):not([data-swipe-destination='drawer-closed']) .studio-mobile-push-navigation > .studio-mobile-drawer {
+  transform: translate3d(0, 0, 0);
 }
 
 .studio-mobile-push-navigation[data-state='open'] > :is(.studio-mobile-push-dismiss, .studio-mobile-drawer) {
@@ -76,11 +77,19 @@
 }
 
 .studio-mobile-tab-page[data-page='assistant'] {
-  transform: translate3d(calc(-100% * var(--studio-mobile-tabs-progress)), 0, 0);
+  transform: translate3d(0, 0, 0);
 }
 
 .studio-mobile-tab-page[data-page='editor'] {
-  transform: translate3d(calc((1 - var(--studio-mobile-tabs-progress)) * 100%), 0, 0);
+  transform: translate3d(100%, 0, 0);
+}
+
+.studio-mobile-motion:is([data-primary-view='editor'], [data-swipe-destination='editor']):not([data-swipe-destination='assistant']) .studio-mobile-tab-page[data-page='assistant'] {
+  transform: translate3d(-100%, 0, 0);
+}
+
+.studio-mobile-motion:is([data-primary-view='editor'], [data-swipe-destination='editor']):not([data-swipe-destination='assistant']) .studio-mobile-tab-page[data-page='editor'] {
+  transform: translate3d(0, 0, 0);
 }
 
 .studio-mobile-motion .studio-mobile-tabs {
@@ -104,7 +113,11 @@
   pointer-events: none;
   border-radius: 2px;
   background: var(--studio-mobile-accent);
-  transform: translate3d(calc(84px * var(--studio-mobile-tabs-progress)), 0, 0);
+  transform: translate3d(0, 0, 0);
+}
+
+.studio-mobile-motion:is([data-primary-view='editor'], [data-swipe-destination='editor']):not([data-swipe-destination='assistant']) .studio-mobile-tab-indicator {
+  transform: translate3d(84px, 0, 0);
 }
 
 .studio-mobile-motion[data-swipe-dragging='drawer'] :is(.studio-mobile-motion-main, .studio-mobile-push-navigation > .studio-mobile-drawer),
@@ -135,6 +148,9 @@
 @media (prefers-reduced-motion: reduce) {
   .studio-mobile-motion { --studio-mobile-duration: 0ms; }
   .studio-mobile-motion > .studio-mobile-motion-main {
-    transform: translateX(calc(var(--studio-mobile-drawer-width) * var(--studio-mobile-drawer-progress)));
+    transform: translateX(0);
+  }
+  .studio-mobile-motion:is([data-drawer-open='true'], [data-swipe-destination='drawer-open']):not([data-swipe-destination='drawer-closed']) > .studio-mobile-motion-main {
+    transform: translateX(var(--studio-mobile-drawer-width));
   }
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { PropsWithChildren } from 'react'
+import { useLayoutEffect, type PropsWithChildren } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -105,7 +105,8 @@ it.each(['reload','back_forward'])('keeps the home page on %s', type => {
   expect(screen.getByText('墨域首页')).toBeTruthy()
 })
 
-it('waits for the session check before opening Studio', () => {
+it.each(['Windows NT', 'iPhone Mobile', 'Android Mobile ChevoinkApp/1.0.20'])('waits for the %s session check before opening Studio', platform => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 ' + platform)
   useShellStore.setState({ authStatus: 'checking' })
   openPage('/')
   expect(screen.queryByText('立即体验')).toBeNull()
@@ -115,13 +116,25 @@ it('waits for the session check before opening Studio', () => {
 
 it.each([
   ['Windows NT ChevoinkDesktop/1.0.12', '创作区'],
-  ['iPhone Mobile', '墨域首页'],
-  ['Android Mobile ChevoinkApp/1.0.14', '墨域首页'],
+  ['iPhone Mobile', '创作区'],
+  ['Android Mobile', '创作区'],
+  ['Android Mobile ChevoinkApp/1.0.14', '创作区'],
 ])('opens the expected signed-in landing page for %s', (platform, page) => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 ' + platform)
   useShellStore.getState().setAuthenticated({ user: { id: 'author' } as User })
   openPage('/')
   expect(screen.getByText(page)).toBeTruthy()
+})
+
+it.each(['iPhone Mobile', 'Android Mobile ChevoinkApp/1.0.20'])('keeps an authenticated %s reload or browser back on the real home route', platform => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 ' + platform)
+  useShellStore.getState().setAuthenticated({ user: { id: 'author' } as User })
+  for (const type of ['reload', 'back_forward']) {
+    vi.stubGlobal('performance', Object.assign(Object.create(performance), { getEntriesByType: () => [{ type }] }))
+    const view = openPage('/')
+    expect(screen.getByText('墨域首页')).toBeTruthy()
+    view.unmount()
+  }
 })
 
 it('remembers an explicit sign-out through guest checks and clears it on sign-in', async () => {
@@ -136,4 +149,28 @@ it('remembers an explicit sign-out through guest checks and clears it on sign-in
   useShellStore.getState().setGuest()
   openPage('/')
   expect(screen.getByText('立即体验')).toBeTruthy()
+})
+
+it.each(['Android Mobile ChevoinkApp/1.0.20','iPhone Mobile'])('keeps a loading marker on the %s authenticated redirect commit until Studio mounts', platform => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 ' + platform)
+  useShellStore.setState({ authStatus: 'checking' })
+  const commits: boolean[] = []
+  function CommitProbe() {
+    const status = useShellStore(state => state.authStatus)
+    const location = useLocation()
+    useLayoutEffect(() => {
+      if (status === 'authenticated' && location.pathname === '/') {
+        commits.push(Boolean(document.querySelector('span[hidden][data-route-loading]')))
+      }
+    }, [status, location.pathname])
+    return null
+  }
+  const client = new QueryClient()
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/']}>
+    <AppRoutes /><CommitProbe />
+  </MemoryRouter></QueryClientProvider>)
+  act(() => useShellStore.getState().syncSessionUser({ user: { id: 'author' } as User, unreadMessageCount: 0, unreadNotificationCount: 0 }))
+  expect(commits).toEqual([true])
+  expect(screen.getByText('创作区')).toBeTruthy()
+  expect(document.querySelector('span[hidden][data-route-loading]')).toBeNull()
 })

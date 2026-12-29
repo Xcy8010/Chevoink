@@ -62,13 +62,26 @@ it('centers the two matching capsules and only allows one expanded list at a tim
   const row = container.querySelector('[data-agent-activity-capsules]')!
   expect(row.className).toContain('justify-center')
   expect(row.children).toHaveLength(2)
-  expect(row.getAttribute('data-mobile-fused')).toBe('true')
-  expect(row.className).toContain('mobile:flex-nowrap')
+  expect(row.hasAttribute('data-mobile-fused')).toBe(false)
+  expect(row.className).toContain('flex-wrap')
+  expect(row.querySelectorAll('.agent-activity-capsule')).toHaveLength(2)
+  expect([...row.querySelectorAll('.agent-activity-capsule')].every(item => item.classList.contains('mobile:rounded-full'))).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: '待办进度' }))
   expect(screen.getByRole('dialog', { name: '任务待办列表' })).toBeTruthy()
   fireEvent.pointerEnter(screen.getByText('2 个工作区变更').closest('button')!.parentElement!.parentElement!)
   expect(screen.queryByRole('dialog', { name: '任务待办列表' })).toBeNull()
   expect(screen.getAllByRole('dialog')).toHaveLength(1)
+})
+it('uses the same independent compact capsule when only the changes or only the todos exist', () => {
+  const view = render(<AgentActivityBar {...props} activities={[]} />)
+  const row = view.container.querySelector('[data-agent-activity-capsules]')!
+  expect(row.querySelectorAll('.agent-activity-capsule')).toHaveLength(1)
+  expect(row.querySelector('[data-activity-kind="todos"]')).toBeTruthy()
+  expect(row.querySelector('[data-activity-kind="changes"]')).toBeNull()
+  view.rerender(<AgentActivityBar {...props} todos={[]} />)
+  expect(row.querySelectorAll('.agent-activity-capsule')).toHaveLength(1)
+  expect(row.querySelector('[data-activity-kind="todos"]')).toBeNull()
+  expect(row.querySelector('[data-activity-kind="changes"]')).toBeTruthy()
 })
 it('groups repeated edits by document and reports additions AND removals, not net delta', () => {
   const changes = workspaceBodyChanges([chapter('1', '旧', '中间'), chapter('2', '中间', '新正文'), plan])

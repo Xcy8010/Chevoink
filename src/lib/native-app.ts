@@ -276,13 +276,13 @@ export function readNativeSystemSurface(element: HTMLElement): NativeSystemSurfa
   return backgroundColor ? { backgroundColor, dark: isDarkColor(backgroundColor) } : null
 }
 
-function currentSystemSurface(): NativeSystemSurfaceAppearance | null {
+function currentSystemSurface(includeBottom = true): NativeSystemSurfaceAppearance | null {
   let top: NativeSystemSurfaceAppearance | null = null
   let bottom: NativeSystemSurfaceAppearance | null = null
   for (const { edge, resolve } of Array.from(systemSurfaces.values()).reverse()) {
     if (edge === 'top') top ??= resolve()
-    else bottom ??= resolve()
-    if (top && bottom) break
+    else if (includeBottom) bottom ??= resolve()
+    if (top && (!includeBottom || bottom)) break
   }
   top ??= typeof document === 'undefined' ? null : readNativeSystemSurface(document.documentElement)
   return top && bottom ? { ...top, navigationColor: bottom.backgroundColor, navigationDark: bottom.dark, studio: bottom.studio } : top
@@ -393,7 +393,10 @@ export function isDarkColor(color: string): boolean {
 
 /** Resolve the current mounted surface, then the root theme; shared by native and mobile browser chrome. */
 export function restoreNativeSystemBarsToTheme(options?: { forceNative?: boolean }): void {
-  const surface = currentSystemSurface()
+  // The browser meta color only needs the upper surface. Sampling the lower
+  // edge (a WebView layout/hit-test) here and again in the native queue doubles
+  // the work on every animated keyboard, drawer and sheet transition.
+  const surface = currentSystemSurface(false)
   if (!surface) return
   syncBrowserThemeColor(surface)
   // Resolve again when this queued write runs: layout/theme can change while native exit waits.

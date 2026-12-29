@@ -25,3 +25,39 @@ it('provides the explicit restore action, latest message and an ellipsis contain
   fireEvent.click(button)
   expect(expand).toHaveBeenCalledOnce()
 })
+
+it('moves the phone thumb continuously within an effort without reannouncing that level or committing early', () => {
+  const commit = vi.fn(), preview = vi.fn()
+  render(<ReasoningSlider efforts={['none', 'low', 'medium', 'high', 'max']} value="none" modelLabel="test" onChange={commit} onPreview={preview} touch />)
+  const slider = screen.getByRole('slider')
+  const track = slider.parentElement!
+  const thumb = track.querySelector('.reasoning-thumb')!
+  vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 100, width: 200 }))
+  vi.spyOn(thumb, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 113, width: 28 }))
+  Object.defineProperty(slider, 'setPointerCapture', { value: vi.fn() })
+  const touch = (type: string, clientX: number) => {
+    const event = new MouseEvent(type, { bubbles: true, button: 0, clientX })
+    Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: 'touch' } })
+    fireEvent(slider, event)
+  }
+  touch('pointerdown', 127)
+  const count = preview.mock.calls.length
+  touch('pointermove', 132)
+  expect(Number(track.style.getPropertyValue('--reasoning-position'))).toBeCloseTo(5 / 146, 3)
+  touch('pointermove', 140)
+  expect(Number(track.style.getPropertyValue('--reasoning-position'))).toBeCloseTo(13 / 146, 3)
+  expect(preview).toHaveBeenCalledTimes(count)
+  expect(commit).not.toHaveBeenCalled()
+  touch('pointermove', 165)
+  expect(preview).toHaveBeenLastCalledWith('low')
+  touch('pointerup', 165)
+  expect(commit).toHaveBeenCalledExactlyOnceWith('low')
+  // Original mobile track-origin drags are also immediate (onPreview marks
+  // the gesture onThumb); cancellation returns to the selected level.
+  touch('pointerdown', 200)
+  expect(Number(track.style.getPropertyValue('--reasoning-position'))).toBeCloseTo(73 / 146, 3)
+  touch('pointermove', 215)
+  expect(Number(track.style.getPropertyValue('--reasoning-position'))).toBeCloseTo(88 / 146, 3)
+  touch('pointercancel', 215)
+  expect(commit).toHaveBeenCalledTimes(1)
+})

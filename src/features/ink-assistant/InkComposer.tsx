@@ -7,7 +7,7 @@ import { ArrowUp, Plus } from 'lucide-react'
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ToastContext } from '@/components/ui/toast-context'
 import type { InkSource } from '../../../shared/contracts/ink-assistant'
-import { privateAttachment } from '../../../shared/ink-work-intent'
+import { addressedText, privateAttachment, requestsWritingAttachments } from '../../../shared/ink-work-intent'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { isNativeApp } from '@/lib/native-app'
 import { useInk } from './ink-context'
@@ -45,6 +45,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
   const doc={draft:value,references}
   const active=rich?richField:input
   const attached = !!(photoData || documentFile || files?.length)
+  const task = !!files && requestsWritingAttachments(addressedText(value.trim(), name))
   const { notice, setNotice } = thread
   const toast = useContext(ToastContext)
   const composing = useRef(false)
@@ -274,7 +275,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
   })
   const addMenu=useContextComposer({
     scope:JSON.stringify([ink.owner,ink.identity?.epoch,!!edit,ink.novelId]),doc,getField:()=>active.current,
-    binding:JSON.stringify([context(),files?.map(f=>[f.name,f.size,f.lastModified]),picker,writing.shareOriginals]),
+    binding:JSON.stringify([context(),files?.map(f=>[f.name,f.size,f.lastModified]),picker,task]),
     locked:!!(restoring||dictating||edit||reading),warn,
     write:next=>draft.change(next.draft,thread.coverQuestionId,next.references.length?next.references:undefined)
   })
@@ -299,7 +300,6 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
   function add(batch: File[]) {
     if (batch.length && !draft.read().reading) void attach([...(draft.read().writing.files ?? []), ...batch])
   }
-  const task = !!files && !!writing.shareOriginals
   const guarded = task || !!photoData?.revise || !!picker && !photoData && !documentFile && !target()
   const inline = !task && (documentFile || photoData && !photoData.revise && !photoData.reference)
   const disabled = dictating || !thread.view || reading || !value.trim() && (!inline || rich || !!target()) || !navigator.onLine ||
@@ -339,7 +339,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
         })
         return
       }
-      if (!image && !documentFile) return warn('聊天可直接发一张图片或 4000 字内的文本。要把附件交给写作会话，请勾选附带原件。')
+      if (!image && !documentFile) return warn('这些附件可交给写作会话处理，请告诉我需要做什么。')
     }
     if (thread.send({ ...message, document: documentFile, image, replyTo, coverQuestionId })) {
       accepted()
@@ -368,8 +368,6 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
         if (!files || files.length === 1) draft.remove()
         else void attach(files.filter((_, i) => i !== index))
       }}/>}
-      {files && <label className="ink-originals"><input type="checkbox" checked={task} disabled={reading || dictating}
-        onChange={event => draft.shareOriginals(event.currentTarget.checked)}/>附带原件交给写作会话</label>}
       <div className="composeLine" data-multiline={multiline && !dictating || undefined} data-empty={!attached && !value.trim() && !dictating || undefined}>
         <button id="attach" type="button" className="ib" aria-label="添加图片或文件" title={addMenu.menu?'关闭添加菜单':'添加内容'} disabled={reading || !!edit || dictating} data-context-trigger="" aria-expanded={!!addMenu.menu} onMouseDown={e=>e.preventDefault()} onClick={()=>addMenu.menu?addMenu.close():addMenu.open()}><Plus/></button>
         {rich&&<div className="ink-rich" ref={richField} role="textbox" aria-label="发送消息" aria-multiline="true"

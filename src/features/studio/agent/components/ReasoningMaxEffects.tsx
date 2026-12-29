@@ -52,13 +52,19 @@ export function ReasoningMaxFill({ reveal, reducedMotion }: { reveal: boolean; r
       gl.uniform1f(time, reducedMotion ? 0 : (now - start) / 1000)
       gl.drawArrays(gl.TRIANGLES, 0, 6)
     }
-    const resize = () => {
-      const bounds = canvas.getBoundingClientRect()
-      const width = Math.max(Math.round(bounds.width), 1)
-      const height = Math.max(Math.round(bounds.height), 1)
+    // The glow is composited with the same CSS transforms as the rest of the
+    // picker. Size its backing store from layout, not the transient transformed
+    // rectangle, and never reset an unchanged WebGL surface.
+    let paintedWidth = 0, paintedHeight = 0, paintedRatio = 0
+    const resize = (layoutWidth: number, layoutHeight: number) => {
+      const width = Math.max(Math.round(layoutWidth), 1)
+      const height = Math.max(Math.round(layoutHeight), 1)
       const pixelRatio = Math.min(window.devicePixelRatio, 2)
-      canvas.width = Math.round(width * pixelRatio)
-      canvas.height = Math.round(height * pixelRatio)
+      if (paintedWidth === width && paintedHeight === height && paintedRatio === pixelRatio) return
+      paintedWidth = width; paintedHeight = height; paintedRatio = pixelRatio
+      const pixelWidth = Math.round(width * pixelRatio), pixelHeight = Math.round(height * pixelRatio)
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight
       gl.viewport(0, 0, canvas.width, canvas.height)
       gl.uniform2f(resolution, width, height)
       draw(performance.now())
@@ -69,20 +75,20 @@ export function ReasoningMaxFill({ reveal, reducedMotion }: { reveal: boolean; r
       draw(now)
       frame = window.requestAnimationFrame(animate)
     }
-    const observer = new ResizeObserver(() => {
-      const size = canvas.getBoundingClientRect()
+    const observer = new ResizeObserver(([entry]) => {
+      const size = entry.contentRect
       if (!size.width || !size.height) {
         drawable = false
         cancelAnimationFrame(frame)
         return
       }
-      resize()
+      resize(size.width, size.height)
       if (!reducedMotion && !drawable) {
         drawable = true
         frame = window.requestAnimationFrame(animate)
       }
     })
-    resize()
+    resize(canvas.clientWidth, canvas.clientHeight)
     observer.observe(canvas)
     return () => {
       window.cancelAnimationFrame(frame)

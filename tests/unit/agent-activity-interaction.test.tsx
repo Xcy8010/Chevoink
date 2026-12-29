@@ -3,8 +3,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, expect, it, vi } from 'vitest'
 import { AgentActivityBar } from '../../src/features/studio/agent/components/AgentActivityBar'
 import { useAgentStore } from '../../src/features/studio/agent/agentStore'
+import * as handheld from '../../src/lib/handheld'
 
-afterEach(() => { cleanup(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 const props = { activities: Array.from({ length: 20 }, (_, index) => ({ callId: `t${index}`, toolName: 'chapter_write', label: `章节${index}`, chapterId: `c${index}`, before: '', after: '正文', status: 'done' as const })),
   activitiesVersion: 0, todos: [], todosVersion: 0, runActive: false, pendingReviewCount: 2, reviewBusy: false }
 function pointer(node: Element, type: string, pointerType: string) {
@@ -50,4 +51,24 @@ it('navigates to the selected chapter rather than the latest chapter', () => {
   const popup = openTouch()
   fireEvent.click(within(popup).getByTitle('章节3').closest('button')!)
   expect(useAgentStore.getState().toolNavigationRequest).toMatchObject({ toolName: 'chapter_write', args: { chapterId: 'c3' } })
+})
+
+it('uses click-to-toggle on handheld layouts even with a mouse, leaving desktop hover and click navigation intact', () => {
+  const mode = vi.spyOn(handheld, 'isHandheldUI').mockReturnValue(true)
+  const view = render(<AgentActivityBar {...props} />)
+  const anchor = view.container.querySelector('[data-activity-kind="changes"]')!
+  const button = anchor.querySelector('button')!
+  fireEvent.pointerEnter(anchor)
+  expect(screen.queryByRole('dialog', { name: '工作区正文变更' })).toBeNull()
+  pointer(button, 'pointerdown', 'mouse'); fireEvent.click(button)
+  expect(screen.getByRole('dialog', { name: '工作区正文变更' })).toBeTruthy()
+  fireEvent.pointerLeave(anchor)
+  expect(screen.getByRole('dialog', { name: '工作区正文变更' })).toBeTruthy()
+  pointer(button, 'pointerdown', 'mouse'); fireEvent.click(button)
+  expect(screen.queryByRole('dialog', { name: '工作区正文变更' })).toBeNull()
+  mode.mockReturnValue(false)
+  fireEvent.pointerEnter(anchor)
+  expect(screen.getByRole('dialog', { name: '工作区正文变更' })).toBeTruthy()
+  pointer(button, 'pointerdown', 'mouse'); fireEvent.click(button)
+  expect(useAgentStore.getState().toolNavigationRequest).toMatchObject({ toolName: 'chapter_write', args: { chapterId: 'c19' } })
 })

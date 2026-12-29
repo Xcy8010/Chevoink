@@ -7,7 +7,7 @@ import { useInkDraftScope } from '@/features/ink-assistant/thread/use-ink-draft'
 import type { InkThread } from '@/features/ink-assistant/use-ink-thread'
 
 function mount() {
-  const send = vi.fn(() => true)
+  const send = vi.fn((_action: unknown) => true)
   const thread = { view: { epoch: 1 }, send, setNotice: vi.fn() } as unknown as InkThread
   function Host({ layout }: { layout: string }) {
     const draft = useInkDraftScope('me', 1)
@@ -40,13 +40,10 @@ it('sends an inline attachment without inventing instructions, never forwarding 
   expect(ui.send).not.toHaveBeenCalled()
   fireEvent.paste(field(), { clipboardData: { files: [picture()] } })
   await screen.findByRole('img', {name:'待发送图片'})
-  const share = screen.getByRole('checkbox')
-  fireEvent.click(share)
-  submit()
-  expect(ui.send).not.toHaveBeenCalled()
-  fireEvent.click(share)
+  expect(screen.queryByRole('checkbox')).toBeNull()
   submit()
   expect(ui.send).toHaveBeenCalledWith(expect.objectContaining({ text:'', image:expect.objectContaining({ revise:false }) }))
+  expect(ui.send.mock.calls[0]?.[0]).not.toHaveProperty('attachments')
   const file = Object.assign(new File(['正文'], '笔记.md'), { text: async () => '正文' })
   fireEvent.paste(field(), { clipboardData: { files: [file] } })
   await screen.findByRole('button', {name:'移除文档'})

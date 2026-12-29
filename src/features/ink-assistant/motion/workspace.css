@@ -1,4 +1,6 @@
 :host{all:initial;position:fixed!important;inset:0!important;display:block!important;z-index:65!important;isolation:isolate;pointer-events:none!important;font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif!important;color:#efefef!important}
+/* Stay above the desktop composer and its sticky toolbar, below dialogs. */
+@media(min-width:768px){:host(#ink-companion){z-index:110!important}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 button,select,input{font:inherit;color:inherit}

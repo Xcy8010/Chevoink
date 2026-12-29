@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react'
 
 // Springs used by the authorized Codex Desktop power slider, with mass 1.
 export const positionSpring = { stiffness: 300, damping: 27, restDelta: 0.0001, restSpeed: 0.001 }
@@ -8,13 +8,21 @@ export const shrinkSpring = { stiffness: 220, damping: 26, restDelta: 0.005, res
 export function useSliderSpring(node: RefObject<HTMLDivElement | null>, property: string, target: number,
   spring: typeof positionSpring, immediate: boolean, bounds?: readonly [number, number]) {
   const motion = useRef({ value: target, speed: 0 })
+  const frame = useRef<number>()
+  const write = useCallback((value: number, speed: number) => {
+    motion.current = { value, speed }
+    node.current?.style.setProperty(property, String(bounds ? Math.max(bounds[0], Math.min(bounds[1], value)) : value))
+  }, [node, property, bounds])
+  const stop = useCallback(() => {
+    if (frame.current !== undefined) cancelAnimationFrame(frame.current)
+    frame.current = undefined
+  }, [])
+  const snap = useCallback((value: number) => {
+    stop()
+    write(value, 0)
+  }, [stop, write])
   useLayoutEffect(() => {
-    const element = node.current
-    if (!element) return
-    function write(value: number, speed: number) {
-      motion.current = { value, speed }
-      element!.style.setProperty(property, String(bounds ? Math.max(bounds[0], Math.min(bounds[1], value)) : value))
-    }
+    if (!node.current) return
     const { value: from, speed: startSpeed } = motion.current
     if (immediate || (from === target && startSpeed === 0)) {
       write(target, 0)
@@ -25,7 +33,6 @@ export function useSliderSpring(node: RefObject<HTMLDivElement | null>, property
     const displacement = from - target
     const oscillation = (startSpeed + decay * displacement) / frequency
     const start = performance.now()
-    let frame = 0
     function update(now: number) {
       const elapsed = (now - start) / 1000
       const sine = Math.sin(frequency * elapsed)
@@ -35,13 +42,15 @@ export function useSliderSpring(node: RefObject<HTMLDivElement | null>, property
       const offset = envelope * wave
       const speed = envelope * (frequency * (oscillation * cosine - displacement * sine) - decay * wave)
       if (Math.abs(offset) <= spring.restDelta && Math.abs(speed) <= spring.restSpeed) {
+        frame.current = undefined
         write(target, 0)
         return
       }
       write(target + offset, speed)
-      frame = requestAnimationFrame(update)
+      frame.current = requestAnimationFrame(update)
     }
-    frame = requestAnimationFrame(update)
-    return () => cancelAnimationFrame(frame)
-  }, [node, property, target, spring, immediate, bounds])
+    frame.current = requestAnimationFrame(update)
+    return stop
+  }, [node, target, spring, immediate, stop, write])
+  return snap
 }

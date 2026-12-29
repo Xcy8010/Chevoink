@@ -7,7 +7,6 @@ export type Draft = {
   value: string
   references?:import('../../studio/agent/agentStore').ComposerReference[]
   picker?: string
-  shareOriginals?: boolean
   photo?: Photo
   files?: File[]
   editFiles?: File[]
@@ -75,10 +74,6 @@ function createScope(owner: string | null, epoch?: number, device?: string | nul
         if (token === attempt) update({ ...state, reading: false, issue: '这个文件打开不了，换一张图片或一段文字试试。' })
         return false
       }
-    },
-    shareOriginals(enabled: boolean) {
-      if (state.reading || state.edit || !state.writing.files?.length) return
-      update({ ...state, writing: { ...state.writing, shareOriginals: enabled } })
     },
     async upload(send: (cache: OriginalCache, current: () => boolean) => Promise<string | undefined>) {
       if (state.edit || state.reading || !state.writing.files?.length) return

@@ -49,7 +49,7 @@ function TodoRow({ item, runActive, compact = false }: { item: DisplayTodo; runA
     </span>
   </li>
 }
-const capsule = 'agent-activity-capsule flex min-h-9 min-w-0 items-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] text-sm font-medium leading-5 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] mobile:min-h-11 mobile:w-full mobile:rounded-none mobile:border-0 mobile:bg-transparent motion-reduce:transition-none'
+const capsule = 'agent-activity-capsule flex min-h-9 min-w-0 items-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] text-sm font-medium leading-5 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] mobile:min-h-10 mobile:rounded-full mobile:text-[13px] mobile:font-normal motion-reduce:transition-none'
 function Counts({ added, removed }: { added: number; removed: number }) {
   return <span className="flex shrink-0 gap-1.5 tabular-nums" aria-label={`新增 ${added} 字，减少 ${removed} 字`}><span className="text-emerald-600">+{added}</span><span className="text-rose-500">-{removed}</span></span>
 }
@@ -167,32 +167,32 @@ function AgentActivityCapsules({ activities, todos, runActive, pendingReviewCoun
   const activeTodos = todos.filter(item => item.status !== 'cancelled')
   const current = activeTodos.find(item => item.status === 'in_progress') ?? activeTodos.find(item => item.status === 'pending')
   const currentLabel = current?.content ?? '全部完成'
-  const paired = todos.length > 0 && (changes.length > 0 || pendingReviewCount > 0)
+  // Each summary retains its own surface; narrow viewports wrap rather than clipping counts.
   if (!changes.length && !todos.length && !pendingReviewCount && !expanded) return null
   return <div className="flex min-w-0 flex-col gap-2">
-    <div data-agent-activity-capsules data-mobile-fused={paired} className="flex min-w-0 flex-wrap items-center justify-center gap-2 mobile:w-fit mobile:max-w-full mobile:flex-nowrap mobile:self-center mobile:gap-0 mobile:overflow-hidden mobile:rounded-2xl mobile:border mobile:border-[var(--border-subtle)] mobile:bg-[var(--surface-muted)]">
-      {todos.length > 0 ? <div ref={todoAnchor} className="min-w-0 max-w-full">
+    <div data-agent-activity-capsules className="flex min-w-0 flex-wrap items-center justify-center gap-2 mobile:max-w-full mobile:gap-1.5">
+      {todos.length > 0 ? <div ref={todoAnchor} data-activity-kind="todos" className="min-w-0 max-w-full">
         <button type="button" aria-label="待办进度" aria-haspopup="dialog" aria-expanded={expanded === 'todos'} onClick={() => { cancelClose(); setExpanded(value => value === 'todos' ? null : 'todos') }} className={cn(capsule, 'max-w-full gap-2 px-3 text-left mobile:gap-1.5 mobile:px-2.5')}>
-          {current?.status === 'in_progress' && runActive ? <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-secondary)] motion-reduce:animate-none" aria-label="执行中" /> : <ListTodo className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)] mobile:hidden" />}
+          {current?.status === 'in_progress' && runActive ? <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-secondary)] motion-reduce:animate-none" aria-label="执行中" /> : <><ListTodo className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)] mobile:hidden" />{!current ? <CircleCheck className="hidden h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)] mobile:block" aria-hidden="true" /> : null}</>}
           <span className="shrink-0 tabular-nums text-[var(--text-secondary)]">{completed}/{active}</span>
-          <span className="min-w-0 max-w-48 truncate font-medium" title={currentLabel}>{currentLabel}</span>
+          <span className="min-w-0 max-w-48 truncate font-medium mobile:hidden" title={currentLabel}>{currentLabel}</span><span className="hidden shrink-0 mobile:inline" title={currentLabel}>{current ? '待办' : '已完成'}</span>
           <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 transition-transform duration-200', expanded === 'todos' && 'rotate-180')} />
         </button>
         <ActivityPopover anchor={todoAnchor} open={expanded === 'todos'} label="任务待办列表" behindQuestion={behindQuestion} onClose={() => setExpanded(value => value === 'todos' ? null : value)}>
           <ul className="p-2">{activeTodos.map((item, index) => <TodoRow key={todoKey(item, index)} item={item} runActive={runActive} />)}</ul>
         </ActivityPopover>
       </div> : null}
-      {changes.length > 0 || pendingReviewCount > 0 || expanded === 'changes' ? <div ref={changeAnchor} className={cn('min-w-0 max-w-full', paired && 'mobile:shrink-0 mobile:border-l mobile:border-[var(--border-subtle)]')} onPointerEnter={event => { if (!event.pointerType || event.pointerType === 'mouse') { touchSummary.current = false; cancelClose(); setExpanded('changes') } }} onPointerLeave={event => { if (!event.pointerType || event.pointerType === 'mouse') closeSoon() }}>
+      {changes.length > 0 || pendingReviewCount > 0 || expanded === 'changes' ? <div ref={changeAnchor} data-activity-kind="changes" className="min-w-0 max-w-full" onPointerEnter={event => { if (!isHandheldUI() && (!event.pointerType || event.pointerType === 'mouse')) { touchSummary.current = false; cancelClose(); setExpanded('changes') } }} onPointerLeave={event => { if (!isHandheldUI() && (!event.pointerType || event.pointerType === 'mouse')) closeSoon() }}>
         <div className={capsule}>
-          <button type="button" title={isHandheldUI()?'查看正文变更（单位：字）':'悬停查看正文变更，点击打开最近一次变更（单位：字）'} aria-haspopup="dialog" aria-expanded={expanded === 'changes'} onPointerDown={event => { touchSummary.current = event.pointerType === 'touch' }} onKeyDown={event => {
+          <button type="button" title={isHandheldUI()?'查看正文变更（单位：字）':'悬停查看正文变更，点击打开最近一次变更（单位：字）'} aria-haspopup="dialog" aria-expanded={expanded === 'changes'} onPointerDown={event => { touchSummary.current = isHandheldUI() || event.pointerType === 'touch' }} onKeyDown={event => {
             if (event.key === 'ArrowDown') { event.preventDefault(); cancelClose(); setExpanded('changes') }
           }} onClick={() => {
-            if (touchSummary.current) { cancelClose(); setExpanded(value => value === 'changes' ? null : 'changes'); return }
+            if (isHandheldUI() || touchSummary.current) { touchSummary.current = true; cancelClose(); setExpanded(value => value === 'changes' ? null : 'changes'); return }
             const change = changes[changes.length - 1]
             if (!change) { cancelClose(); setExpanded('changes'); return }
             setExpanded(null)
             useAgentStore.getState().requestToolNavigation(change.activity.toolName, { chapterId: change.activity.chapterId }, change.activity.display)
-          }} className="flex min-h-9 min-w-0 items-center gap-2 px-3 py-1.5 mobile:min-h-11 mobile:w-full mobile:gap-1.5 mobile:px-2.5"><span className="truncate mobile:hidden">{changes.length} 个工作区变更</span><span className="hidden truncate mobile:inline">{changes.length} 项变更</span><Counts {...total} />{pendingReviewCount > 0 ? <span title={`${pendingReviewCount} 项待审`} className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"><span className="sr-only">{pendingReviewCount} 项待审</span></span> : null}</button>
+          }} className="flex min-h-9 min-w-0 items-center gap-2 px-3 py-1.5 mobile:min-h-10 mobile:flex-wrap mobile:gap-1.5 mobile:px-2.5"><span className="truncate mobile:hidden">{changes.length} 个工作区变更</span><span className="hidden shrink-0 mobile:inline">{changes.length} 项变更</span><Counts {...total} />{pendingReviewCount > 0 ? <span title={`${pendingReviewCount} 项待审`} className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"><span className="sr-only">{pendingReviewCount} 项待审</span></span> : null}</button>
         </div>
         <ActivityPopover anchor={changeAnchor} open={expanded === 'changes'} label="工作区正文变更" behindQuestion={behindQuestion} onClose={() => setExpanded(value => value === 'changes' ? null : value)} onEnter={cancelClose} onLeave={closeSoon}>
           {!changes.length ? <p className="px-4 py-3 text-xs text-[var(--text-secondary)]">暂无正文变更</p> : null}

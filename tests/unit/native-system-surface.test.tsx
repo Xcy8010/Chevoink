@@ -81,6 +81,20 @@ describe('current system-bar surface ownership', () => {
     view.rerender(<><Surface /><Surface edge="bottom" background="#161a21" hidden /></>)
     await waitFor(() => expect(appearance).toHaveBeenLastCalledWith({ color: '#ffffff', dark: false }))
   })
+  it('samples the Android lower edge once in the native queue, not synchronously for browser theme meta', async () => {
+    const appearance = vi.fn(async () => {})
+    Object.assign((window as unknown as { Capacitor: { Plugins: { ImmersiveMode: object } } }).Capacitor.Plugins.ImmersiveMode, { setSystemBarAppearance: appearance })
+    const bottom = vi.fn(() => ({ backgroundColor: '#212121', dark: true, studio: true as const }))
+    const leave = registerNativeSystemSurface(bottom, 'bottom')
+    try {
+      await waitFor(() => expect(appearance).toHaveBeenCalled())
+      bottom.mockClear()
+      restoreNativeSystemBarsToTheme()
+      expect(bottom).not.toHaveBeenCalled()
+      await act(async () => {})
+      expect(bottom).toHaveBeenCalledOnce()
+    } finally { leave() }
+  })
   it('reapplies identical colors when the studio takes and releases the bottom edge', async () => {
     const appearance = vi.fn(async () => {})
     Object.assign((window as unknown as { Capacitor: { Plugins: { ImmersiveMode: object } } }).Capacitor.Plugins.ImmersiveMode, { setSystemBarAppearance: appearance })
