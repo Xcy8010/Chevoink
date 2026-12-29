@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { prepareFixtureModelReceipt } from '../support/native-tool-test-state.js'
 import { Prisma } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { describe,expect,it,vi } from 'vitest'
@@ -463,26 +465,37 @@ describe.runIf(available)('receipt context reduction', () => {
   it.each(['replay', 'unknown', 'corrupt', 'missing-event', 'wrong-cursor', 'tool', 'new-run', 'wrong-call', 'wrong-args', 'incomplete', 'autosave', 'revoke'] as const)('%s', async scenario => {
     await fixture(async f => {
       let token = await claim(f)
+      const live = scenario === 'autosave' || scenario === 'revoke'
+      const tools = live ? [chapterWriteTool] : []
       const configuration = { version: 1, mode: 'build', agentType: 'orchestrator', creativeFreedom: 'balanced', qualityMode: 'premium',
-        model: { tier: 'speed', provider: 'fixture', modelName: 'original-model', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) }, tools: [], toolAuthority: [], protectedChapterIds: [], pinnedSkillVersions: [] }
+        model: { tier: 'speed', provider: 'fixture', modelName: 'original-model', customModelId: null, reasoningEffort: 'high', routeRevision: 'a'.repeat(64) }, tools: tools.map(tool => ({
+          type: 'function', function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.parameters, { io: 'input' }) } })),
+        toolAuthority: tools.map(tool => ({ name: tool.name, permission: 'allow', alwaysConfirm: false, dangerous: false })), protectedChapterIds: [], pinnedSkillVersions: [] }
       const snapshot = { version: 1, turn: 0, nextOperationSequence: 0, checkpointIndex: 0, phase: 'idle', pendingOperationId: null,
         messages: [{ role: 'user', content: '修改本章' }], successfulToolSignatures: [] }
-      let frame = (await initializeExecutionState(token, { configuration, snapshot })).frame
-      const op = await prepareOperation(token, { key: 'exec:0', kind: 'provider', action: 'chat', input: {} })
-      frame = await saveExecutionState(token, { expectedRevision: frame.revision, expectedHash: frame.snapshotHash,
-        snapshot: { ...frame.state, phase: 'awaiting_operation', pendingOperationId: op.id, turn: 1, nextOperationSequence: 1 } })
-      const cursor = { expectedRevision: frame.revision, expectedHash: frame.snapshotHash, operationId: op.id }
-      const attempt = await prepareProviderAttempt(token, { operationId: op.id, attemptKey: '1', provider: 'fixture', model: 'fixture', request: {} })
-      await markProviderDispatched(token, attempt.id)
       const args = { chapterId: f.chapterId, content: '新正文' }
-      const live = scenario === 'autosave' || scenario === 'revoke'
       const toolCase = live || ['tool', 'new-run', 'wrong-call', 'wrong-args', 'incomplete'].includes(scenario)
       const result = { content: '现在写入', reasoning: '已核对原任务', finishReason: toolCase ? 'tool_calls' : 'stop',
         toolCalls: toolCase ? [{ id: 'call-1', name: 'chapter_write', arguments: JSON.stringify(args), ...(scenario === 'incomplete' ? { incomplete: true } : {}) }] : [],
         usage: { promptTokens: 10, completionTokens: 0, totalTokens: 10, promptCacheHitTokens: 0, promptCacheMissTokens: 10 } }
-      await recordProviderResult({ userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash,
-        outcome: scenario === 'unknown' ? 'unknown' : 'succeeded', result })
-      if (scenario === 'corrupt') await prisma.agentProviderAttempt.update({ where: { id: attempt.id }, data: { result: { content: '篡改' } } })
+      const initial = (await initializeExecutionState(token, { configuration, snapshot })).frame
+      // The live-input step verifies both the original model tool view and
+      // the normalized write receipt. Leave low-level corruption cases intact.
+      const prepare = async () => {
+        if (live) return prepareFixtureModelReceipt(token, { role: 'assistant', content: result.content,
+          reasoning: result.reasoning, toolCalls: result.toolCalls })
+        const op = await prepareOperation(token, { key: 'exec:0', kind: 'provider', action: 'chat', input: {} })
+        const pending = await saveExecutionState(token, { expectedRevision: initial.revision, expectedHash: initial.snapshotHash,
+          snapshot: { ...initial.state, phase: 'awaiting_operation', pendingOperationId: op.id, turn: 1, nextOperationSequence: 1 } })
+        const attempt = await prepareProviderAttempt(token, { operationId: op.id, attemptKey: '1', provider: 'fixture', model: 'fixture', request: {} })
+        await markProviderDispatched(token, attempt.id)
+        await recordProviderResult({ userId: f.userId, attemptId: attempt.id, requestHash: attempt.requestHash,
+          outcome: scenario === 'unknown' ? 'unknown' : 'succeeded', result })
+        if (scenario === 'corrupt') await prisma.agentProviderAttempt.update({ where: { id: attempt.id }, data: { result: { content: '篡改' } } })
+        return { operation: op, pending }
+      }
+      const { operation: op, pending } = await prepare()
+      const cursor = { expectedRevision: pending.revision, expectedHash: pending.snapshotHash, operationId: op.id }
       if (scenario === 'missing-event') await prisma.agentExecutionOutbox.deleteMany({ where: { operationId: op.id, type: 'provider.result.recorded' } })
       if (['unknown', 'corrupt', 'missing-event', 'wrong-cursor'].includes(scenario)) {
         await expect(reduceExecutionReceipt(token, scenario === 'wrong-cursor' ? { ...cursor, operationId: randomUUID() } : cursor)).rejects.toMatchObject({ code:
@@ -497,20 +510,23 @@ describe.runIf(available)('receipt context reduction', () => {
       expect(a.state.messages[1]).toMatchObject({ role: 'assistant', content: result.content, reasoning: result.reasoning })
       expect(a.state.phase).toBe('idle') // stop is not task-completion proof
       if (!toolCase) return
-      const write = await prepareOperation(token, { key: 'exec:1', kind: 'tool', action: 'chapter_write', input: {
-        callId: scenario === 'wrong-call' ? 'old-call' : 'call-1', novelId: f.novelId, chapterId: f.chapterId, expectedRevision: 1,
-        args: scenario === 'wrong-args' ? { ...args, content: '不同正文' } : args } })
-      frame = await saveExecutionState(token, { expectedRevision: a.revision, expectedHash: a.snapshotHash,
-        snapshot: { ...a.state, phase: 'awaiting_operation', pendingOperationId: write.id, nextOperationSequence: 2 } })
-      let output = '正文已落库'
-      if (scenario === 'tool' || scenario === 'new-run' || live) {
+      const executeWrite = async () => {
         vi.spyOn(storyMemory, 'processMemoryExtractionJob').mockResolvedValue(undefined)
         const ctx: ToolContext = { ...f, callId: 'call-1', mode: 'build', creativeFreedom: 'balanced', qualityMode: 'premium', emit: () => {}, signal: new AbortController().signal,
           toolAuthority: new Map([['chapter_write', { permission: 'allow', alwaysConfirm: false, dangerous: false }]]), protectedChapterIds: new Set(),
-          durableContent: { lease: token, operationKey: 'exec:1', chapterId: f.chapterId, expectedRevision: 1 } }
-        output = (await chapterWriteTool.execute(ctx, args)).output
-      } else await commitOperationEffect(token, write.id, write.inputHash, async () => ({ toolResult: { output } }))
+          durableContent: { lease: token, operationKey: 'exec:1', chapterId: f.chapterId, expectedRevision: 1,
+            ...(live && { cursor: { expectedRevision: a.revision, expectedHash: a.snapshotHash } }) } }
+        return chapterWriteTool.execute(ctx, args)
+      }
       if (live) {
+        const committed = await executeWrite()
+        expect(committed.outcome).not.toBe('failed')
+        const pendingWrite = await loadExecutionState(f.userId, f.runId)
+        expect(pendingWrite.frame.state.phase).toBe('awaiting_operation')
+        const operation = await prisma.agentOperation.findUniqueOrThrow({ where: { id: pendingWrite.frame.state.pendingOperationId! } })
+        expect(operation.inputSnapshot).toMatchObject({ input: { callId: 'call-1', normalization: {
+          sourceRevision: a.revision, sourceSnapshotHash: a.snapshotHash, rawArguments: JSON.stringify(args),
+        } } })
         const { userId, sessionId, novelId, chapterId, runId } = f
         // The live reference picker requires a verified Studio account.
         await prisma.user.update({ where: { id: userId }, data: { phoneVerifiedAt: new Date() } })
@@ -550,6 +566,14 @@ describe.runIf(available)('receipt context reduction', () => {
         expect((await prisma.chapter.findUniqueOrThrow({ where: { id: chapterId } })).revision).toBe(scenario === 'autosave' ? 3 : 2)
         return
       }
+      const write = await prepareOperation(token, { key: 'exec:1', kind: 'tool', action: 'chapter_write', input: {
+        callId: scenario === 'wrong-call' ? 'old-call' : 'call-1', novelId: f.novelId, chapterId: f.chapterId, expectedRevision: 1,
+        args: scenario === 'wrong-args' ? { ...args, content: '不同正文' } : args } })
+      const frame = await saveExecutionState(token, { expectedRevision: a.revision, expectedHash: a.snapshotHash,
+        snapshot: { ...a.state, phase: 'awaiting_operation', pendingOperationId: write.id, nextOperationSequence: 2 } })
+      let output = '正文已落库'
+      if (scenario === 'tool' || scenario === 'new-run') output = (await executeWrite()).output
+      else await commitOperationEffect(token, write.id, write.inputHash, async () => ({ toolResult: { output } }))
       if (scenario === 'new-run') {
         const resumedRun = await prisma.agentRun.create({ data: { id: randomUUID(), userId: f.userId, novelId: f.novelId, sessionId: f.sessionId,
           status: 'queued', mode: 'act', action: 'workspaceAgent', agentType: 'writingOrchestrator', taskSpec: JSON.parse(JSON.stringify(f.spec)) } })

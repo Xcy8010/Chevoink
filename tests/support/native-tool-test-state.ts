@@ -13,7 +13,7 @@ import type { RunLeaseToken } from '../../api/lib/agent/runtime-lease.js'
 /** Ordinary-tool fixtures supply a synthetic model result through the real DB
  * journal. It is a zero-token, zero-price test adapter, with no HTTP. Source,
  * initialization and deliberately missing-source negative tests use originals. */
-async function appendModelResult(lease: RunLeaseToken, assistant: NonNullable<ReturnType<typeof assistantTail>>) {
+export async function prepareFixtureModelReceipt(lease: RunLeaseToken, assistant: NonNullable<ReturnType<typeof assistantTail>>) {
   const current = await loadExecutionState(lease.userId, lease.runId), { frame, configuration } = current
   const model = configuration.model
   if (!model.modelName) throw new Error('Synthetic tool fixture requires a frozen model name')
@@ -31,6 +31,10 @@ async function appendModelResult(lease: RunLeaseToken, assistant: NonNullable<Re
     finishReason: 'tool_calls', toolCalls: assistant.toolCalls ?? [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0,
       promptCacheHitTokens: 0, promptCacheMissTokens: 0 } } })
   await settleProviderOperation({ ...identity, lease })
+  return prepared
+}
+async function appendModelResult(lease: RunLeaseToken, assistant: NonNullable<ReturnType<typeof assistantTail>>) {
+  const prepared = await prepareFixtureModelReceipt(lease, assistant)
   await reduceExecutionReceipt(lease, { expectedRevision: prepared.pending.revision, expectedHash: prepared.pending.snapshotHash, operationId: prepared.operation.id })
   return loadExecutionState(lease.userId, lease.runId)
 }
@@ -66,5 +70,6 @@ export async function createToolFixtureCreditAccount(input: { data: Prisma.Credi
  * including zero-charge tools, remain visible to the original assertions. */
 export async function toolFixtureLedgerWhere(userId: string, where: Prisma.CreditLedgerEntryWhereInput = {}): Promise<Prisma.CreditLedgerEntryWhereInput> {
   const sources = await prisma.agentOperation.findMany({ where: { action: 'fixture_model_turn', taskRoot: { userId } }, select: { id: true } })
-  return { AND: [where, { OR: [{ referenceId: null }, { referenceId: { notIn: sources.map(source => source.id) } }, { deltaMilli: { not: 0 } }] }] }
+  return { AND: [{ userId }, where, { OR: [{ referenceId: null }, { referenceId: { notIn: sources.map(source => source.id) } },
+    { deltaMilli: { not: 0 } }, { dailyDeltaMilli: { not: 0 } }, { packDeltaMilli: { not: 0 } }, { bonusDeltaMilli: { not: 0 } }] }] }
 }

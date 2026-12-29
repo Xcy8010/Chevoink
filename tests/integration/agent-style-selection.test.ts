@@ -100,6 +100,13 @@ describe.runIf(available)('durable author style selection with zero-price synthe
       expect(jobs.filter(job => job.enabled).map(job => job.id)).toEqual([use ? saved.id : old.job.id])
       expect(await prisma.agentOperation.count({ where: { taskRootId: lease.taskRootId, action: 'style_apply' } })).toBe(use ? 1 : 0)
       expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId) })).toBe(0)
+      const sources = await prisma.agentOperation.findMany({ where: { taskRootId: lease.taskRootId,
+        kind: 'provider', action: 'fixture_model_turn' }, select: { id: true } })
+      expect(sources).toHaveLength(scenario === 'supplement' ? 2 : 1)
+      const ledger = await prisma.creditLedgerEntry.findMany({ where: { userId: f.userId },
+        select: { referenceId: true, deltaMilli: true, dailyDeltaMilli: true, packDeltaMilli: true, bonusDeltaMilli: true } })
+      expect(ledger.map(row => row.referenceId).sort()).toEqual(sources.map(source => source.id).sort())
+      for (const row of ledger) expect(row).toMatchObject({ deltaMilli: 0, dailyDeltaMilli: 0, packDeltaMilli: 0, bonusDeltaMilli: 0 })
       expect(await prisma.agentOperation.count({ where: { taskRootId: lease.taskRootId, kind: 'provider', action: { not: 'fixture_model_turn' } } })).toBe(0)
     })
   })
