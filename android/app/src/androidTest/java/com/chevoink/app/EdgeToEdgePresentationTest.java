@@ -236,6 +236,83 @@ public class EdgeToEdgePresentationTest {
         }
     }
 
+    @Test public void tabletStatusOnlyHidesTheTopBarAndNeverTakesTheReaderLease() {
+        try (ActivityScenario<EdgeToEdgeTestActivity> scenario = ActivityScenario.launch(EdgeToEdgeTestActivity.class)) {
+            await(scenario, "fixture loaded", EdgeToEdgePresentationTest::hasLoaded);
+            scenario.onActivity(a -> {
+                android.content.res.Configuration c = a.getResources().getConfiguration();
+                org.junit.Assume.assumeTrue("Run on a wide landscape tablet",
+                        ImmersiveModePlugin.tabletLandscapeEligible(c.orientation, c.smallestScreenWidthDp, c.screenWidthDp));
+                plugin(a).enableEdgeToEdge(new ResultCall());
+            });
+            await(scenario, "both bars visible", EdgeToEdgePresentationTest::barsVisible);
+            scenario.onActivity(a -> plugin(a).setTabletStudioStatus(new ResultCall(new JSObject().put("enabled", true))));
+            await(scenario, "tablet top hidden and navigation retained",
+                    a -> !visible(a, WindowInsetsCompat.Type.statusBars()) && visible(a, WindowInsetsCompat.Type.navigationBars()));
+            scenario.onActivity(a -> {
+                ResultCall state = new ResultCall(new JSObject().put("enabled", true));
+                plugin(a).setTabletStudioStatus(state);
+                assertTrue(state.result.optBoolean("active"));
+                assertTrue(state.result.optBoolean("statusBarHidden"));
+                assertTrue(state.result.has("batteryLevel"));
+                assertTrue(state.result.has("charging"));
+                assertTrue(state.result.has("transport"));
+                plugin(a).enter(new ResultCall());
+            });
+            await(scenario, "reader owns both bars", EdgeToEdgePresentationTest::barsHidden);
+            scenario.onActivity(a -> plugin(a).setTabletStudioStatus(new ResultCall(new JSObject().put("enabled", false))));
+            await(scenario, "tablet disable does not interrupt reader", EdgeToEdgePresentationTest::barsHidden);
+            scenario.onActivity(a -> plugin(a).exit(new ResultCall()));
+            await(scenario, "both bars restored", EdgeToEdgePresentationTest::barsVisible);
+        }
+    }
+
+    @Test public void tabletCenterImeKeepsWebViewSizeAndDisablesBackToNativeResize() {
+        try (ActivityScenario<EdgeToEdgeTestActivity> scenario = ActivityScenario.launch(EdgeToEdgeTestActivity.class)) {
+            await(scenario, "fixture loaded", EdgeToEdgePresentationTest::hasLoaded);
+            scenario.onActivity(a -> {
+                android.content.res.Configuration c = a.getResources().getConfiguration();
+                org.junit.Assume.assumeTrue("Run on an Android 11+ wide landscape tablet",
+                        Build.VERSION.SDK_INT >= 30 && ImmersiveModePlugin.tabletLandscapeEligible(c.orientation, c.smallestScreenWidthDp, c.screenWidthDp));
+                plugin(a).enableEdgeToEdge(new ResultCall());
+            });
+            await(scenario, "edge-to-edge ready", a -> read(a).optBoolean("edgeToEdge") && read(a).optInt("bottom") > 0 && topInWindow(webView(a)) == 0);
+            int[] size = new int[2];
+            float[] center = new float[2];
+            scenario.onActivity(a -> {
+                WebView view = webView(a);
+                size[0] = view.getWidth(); size[1] = view.getHeight();
+                ResultCall state = new ResultCall(new JSObject().put("enabled", true));
+                plugin(a).setStudioCenterImeOverlay(state);
+                assertTrue(state.result.optBoolean("studioCenterImeOverlay"));
+                int[] position = new int[2];
+                view.getLocationOnScreen(position);
+                center[0] = position[0] + view.getWidth() / 2f;
+                center[1] = position[1] + view.getHeight() / 2f;
+            });
+            long now = SystemClock.uptimeMillis();
+            MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, center[0], center[1], 0);
+            MotionEvent up = MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, center[0], center[1], 0);
+            try {
+                InstrumentationRegistry.getInstrumentation().sendPointerSync(down);
+                InstrumentationRegistry.getInstrumentation().sendPointerSync(up);
+            } finally {
+                down.recycle();
+                up.recycle();
+            }
+            await(scenario, "center gets measured keyboard overlap without WebView shrink", a -> visible(a, IME)
+                    && read(a).optInt("imeBottom") > 0 && read(a).optBoolean("studioCenterImeOverlay")
+                    && webView(a).getWidth() == size[0] && webView(a).getHeight() == size[1]
+                    && a.findViewById(R.id.edgeToEdgeLayout).getPaddingBottom() == 0);
+            scenario.onActivity(a -> plugin(a).setStudioCenterImeOverlay(new ResultCall(new JSObject().put("enabled", false))));
+            await(scenario, "other input restores normal viewport resize", a -> visible(a, IME)
+                    && !read(a).optBoolean("studioCenterImeOverlay") && webView(a).getHeight() < size[1]
+                    && a.findViewById(R.id.edgeToEdgeLayout).getPaddingBottom() == rootInsets(a).getInsets(IME).bottom);
+            scenario.onActivity(a -> WindowCompat.getInsetsController(a.getWindow(), webView(a)).hide(IME));
+            await(scenario, "normal viewport restored", a -> !visible(a, IME) && webView(a).getHeight() == size[1]);
+        }
+    }
+
     private static void await(ActivityScenario<EdgeToEdgeTestActivity> scenario, String state, Predicate<EdgeToEdgeTestActivity> ready) {
         AtomicBoolean matched = new AtomicBoolean();
         long deadline = SystemClock.uptimeMillis() + 10_000;
@@ -244,7 +321,14 @@ public class EdgeToEdgePresentationTest {
             if (matched.get()) return;
             SystemClock.sleep(50);
         } while (SystemClock.uptimeMillis() < deadline);
-        fail("Timed out waiting for " + state);
+        String[] actual = new String[1];
+        scenario.onActivity(a -> {
+            WebView view = webView(a);
+            actual[0] = "web=" + view.getWidth() + "x" + view.getHeight()
+                    + " padding=" + a.findViewById(R.id.edgeToEdgeLayout).getPaddingBottom()
+                    + " imeVisible=" + visible(a, IME) + " bridge=" + read(a);
+        });
+        fail("Timed out waiting for " + state + ": " + actual[0]);
     }
 
     private static boolean hasLoaded(EdgeToEdgeTestActivity a) {

@@ -1,6 +1,14 @@
 package com.chevoink.app;
 
 import android.content.res.Configuration;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.BatteryManager;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -20,6 +28,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.JSObject;
+import org.json.JSONObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -38,6 +47,25 @@ public class ImmersiveModePlugin extends Plugin {
     private String lastInsets;
     private Window appearanceWindow;
     private BarAppearance desiredAppearance;
+    private boolean tabletStatusRequested;
+    private boolean tabletStatusActive;
+    private boolean tabletStatusOwned;
+    private boolean centerImeRequested;
+    private boolean centerImeOverlay;
+    private boolean presentationPaused;
+    private Integer tabletBatteryLevel;
+    private Boolean tabletCharging;
+    private String tabletTransport = "unknown";
+    private String lastTabletStatus;
+    private ConnectivityManager tabletConnectivity;
+    private ConnectivityManager.NetworkCallback tabletNetworkCallback;
+    private boolean tabletBatteryRegistered;
+    private final BroadcastReceiver tabletBatteryReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            readTabletBattery(intent);
+            publishTabletStatus(null);
+        }
+    };
     private final ViewTreeObserver.OnGlobalLayoutListener layoutListener = this::publishInsets;
 
     /** Appearance only: never changes bar visibility, decor fitting, cutouts or IME policy. */
@@ -132,6 +160,9 @@ public class ImmersiveModePlugin extends Plugin {
     }
 
     void resetDocumentPresentation() {
+        tabletStatusRequested = false;
+        centerImeRequested = false;
+        refreshTabletPresentation(getActivity().getWindow());
         if (fittedState == null && normalState == null) return;
         Window window = getActivity().getWindow();
         WindowState restore = fittedState != null ? fittedState : normalState;
@@ -162,6 +193,7 @@ public class ImmersiveModePlugin extends Plugin {
     private void applyEdgeToEdge(Window window) {
         layoutAtWindowEdges(window);
         edgeLayout().setPresentation(true, normalState != null);
+        refreshTabletPresentation(window);
         reapplyAppearance(window);
     }
 
@@ -192,6 +224,7 @@ public class ImmersiveModePlugin extends Plugin {
             observedDecor = window.getDecorView();
             // Capacitor SystemBars and Keyboard keep their own apply-insets listeners.
             observedDecor.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+            edgeLayout().setInsetsObserver(this::onLayoutInsets);
             ViewCompat.requestApplyInsets(observedDecor);
         });
     }
@@ -203,6 +236,7 @@ public class ImmersiveModePlugin extends Plugin {
                 Window window = getActivity().getWindow();
                 // Repeated enter must not overwrite the normal state with the hidden state.
                 if (normalState == null) normalState = new WindowState(window, webViewParent(), fittedState == null);
+                refreshTabletPresentation(window);
                 applyImmersive(window);
                 // Preserve old Web clients that only consume enter's top/bottom once.
                 call.resolve(readInsets(true));
@@ -247,6 +281,174 @@ public class ImmersiveModePlugin extends Plugin {
         getActivity().runOnUiThread(() -> call.resolve(readInsets()));
     }
 
+    /** Only the current wide landscape tablet studio may own these independent features. */
+    static boolean tabletLandscapeEligible(int orientation, int smallestWidth, int width) {
+        return orientation == Configuration.ORIENTATION_LANDSCAPE && smallestWidth >= 600 && width >= 1024;
+    }
+
+    private boolean tabletDocumentEligible() {
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed() || presentationPaused
+                || fittedState == null || normalState != null) return false;
+        Configuration config = activity.getResources().getConfiguration();
+        return tabletLandscapeEligible(config.orientation, config.smallestScreenWidthDp, config.screenWidthDp);
+    }
+
+    /** Status-only presentation, separate from the reader's full immersive lease. */
+    @PluginMethod public void setTabletStudioStatus(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            tabletStatusRequested = Boolean.TRUE.equals(call.getBoolean("enabled"));
+            refreshTabletPresentation(getActivity().getWindow());
+            call.resolve(readTabletStatus(null));
+        });
+    }
+
+    /** A real IME overlap, not an estimated keyboard height. Android 11+ has native progress insets. */
+    @PluginMethod public void setStudioCenterImeOverlay(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            centerImeRequested = Boolean.TRUE.equals(call.getBoolean("enabled"));
+            refreshTabletPresentation(getActivity().getWindow());
+            call.resolve(readInsets());
+        });
+    }
+
+    private void refreshTabletPresentation(Window window) {
+        boolean eligible = tabletDocumentEligible();
+        boolean nextOverlay = eligible && centerImeRequested && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        if (nextOverlay != centerImeOverlay) {
+            centerImeOverlay = nextOverlay;
+            edgeLayout().setCenterImeOverlay(nextOverlay);
+        }
+
+        WindowInsetsCompat current = ViewCompat.getRootWindowInsets(window.getDecorView());
+        boolean nextStatus = eligible && tabletStatusRequested && current != null;
+        if (nextStatus == tabletStatusActive) return;
+        tabletStatusActive = nextStatus;
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
+        if (nextStatus) {
+            // Only restore visibility that this feature actually changed.
+            tabletStatusOwned = current.isVisible(WindowInsetsCompat.Type.statusBars());
+            try {
+                startTabletStatusObservation();
+                if (tabletStatusOwned) controller.hide(WindowInsetsCompat.Type.statusBars());
+            } catch (RuntimeException error) {
+                Log.e("ImmersiveMode", "Tablet status observation unavailable", error);
+                tabletStatusRequested = false;
+                tabletStatusActive = false;
+                tabletStatusOwned = false;
+                stopTabletStatusObservation();
+            }
+        } else {
+            // Reader entry owns all bars and restores its own WindowState on exit.
+            if (tabletStatusOwned && normalState == null) controller.show(WindowInsetsCompat.Type.statusBars());
+            tabletStatusOwned = false;
+            stopTabletStatusObservation();
+        }
+        publishTabletStatus(current);
+    }
+
+    private void readTabletBattery(Intent intent) {
+        if (intent == null) return;
+        int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+        tabletBatteryLevel = level >= 0 && scale > 0 && level <= scale
+                ? Math.round(100f * level / scale) : null;
+        int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+        int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+        tabletCharging = status == BatteryManager.BATTERY_STATUS_UNKNOWN ? null
+                : status == BatteryManager.BATTERY_STATUS_CHARGING
+                  || (status == BatteryManager.BATTERY_STATUS_FULL && plugged > 0);
+    }
+
+    private void startTabletStatusObservation() {
+        Context context = getContext();
+        IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+        Intent initial = Build.VERSION.SDK_INT >= 33
+                ? context.registerReceiver(tabletBatteryReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                : context.registerReceiver(tabletBatteryReceiver, filter);
+        tabletBatteryRegistered = true;
+        readTabletBattery(initial);
+        tabletConnectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (tabletConnectivity != null) {
+            ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+                private void changed() {
+                    Activity activity = getActivity();
+                    if (activity != null) activity.runOnUiThread(() -> {
+                        if (!tabletStatusActive) return;
+                        tabletTransport = readTabletTransport();
+                        publishTabletStatus(null);
+                    });
+                }
+                @Override public void onAvailable(Network network) { changed(); }
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) { changed(); }
+                @Override public void onLost(Network network) { changed(); }
+            };
+            tabletConnectivity.registerDefaultNetworkCallback(callback);
+            tabletNetworkCallback = callback;
+            tabletTransport = readTabletTransport();
+        }
+    }
+
+    private void stopTabletStatusObservation() {
+        if (tabletBatteryRegistered) {
+            getContext().unregisterReceiver(tabletBatteryReceiver);
+            tabletBatteryRegistered = false;
+        }
+        if (tabletConnectivity != null && tabletNetworkCallback != null) {
+            tabletConnectivity.unregisterNetworkCallback(tabletNetworkCallback);
+        }
+        tabletConnectivity = null;
+        tabletNetworkCallback = null;
+        tabletBatteryLevel = null;
+        tabletCharging = null;
+        tabletTransport = "unknown";
+    }
+
+    private String readTabletTransport() {
+        if (tabletConnectivity == null) return "unknown";
+        Network active = tabletConnectivity.getActiveNetwork();
+        if (active == null) return "offline";
+        NetworkCapabilities caps = tabletConnectivity.getNetworkCapabilities(active);
+        if (caps == null) return "unknown";
+        boolean wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+        boolean cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+        boolean ethernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        if ((wifi ? 1 : 0) + (cellular ? 1 : 0) + (ethernet ? 1 : 0) > 1) return "unknown";
+        return wifi ? "wifi" : cellular ? "cellular" : ethernet ? "ethernet" : "other";
+    }
+
+    private JSObject readTabletStatus(WindowInsetsCompat sample) {
+        WindowInsetsCompat current = sample != null ? sample : ViewCompat.getRootWindowInsets(getActivity().getWindow().getDecorView());
+        JSObject status = new JSObject();
+        status.put("active", tabletStatusActive);
+        status.put("statusBarHidden", tabletStatusActive && current != null
+                && !current.isVisible(WindowInsetsCompat.Type.statusBars()));
+        status.put("batteryLevel", tabletBatteryLevel != null ? tabletBatteryLevel : JSONObject.NULL);
+        status.put("charging", tabletCharging != null ? tabletCharging : JSONObject.NULL);
+        status.put("transport", tabletStatusActive ? tabletTransport : "unknown");
+        return status;
+    }
+
+    private void publishTabletStatus(WindowInsetsCompat sample) {
+        if (getActivity() == null || getActivity().isDestroyed()) return;
+        JSObject result = readTabletStatus(sample);
+        String serialized = result.toString();
+        if (!serialized.equals(lastTabletStatus)) {
+            lastTabletStatus = serialized;
+            notifyListeners("tabletStudioStatusChanged", result);
+        }
+    }
+
+    private void onLayoutInsets(WindowInsetsCompat insets) {
+        // Normal phone, reader and other pages continue to use the original
+        // global-layout observer; only the tablet features need this channel.
+        if (!tabletStatusRequested && !tabletStatusActive && !centerImeRequested && !centerImeOverlay) return;
+        if (getActivity() == null || getActivity().isDestroyed()) return;
+        refreshTabletPresentation(getActivity().getWindow());
+        publishTabletStatus(insets);
+        publishInsets(insets);
+    }
+
     private void applyImmersive(Window window) {
         if (fittedState != null) edgeLayout().setPresentation(true, true);
         layoutAtWindowEdges(window);
@@ -275,9 +477,13 @@ public class ImmersiveModePlugin extends Plugin {
     }
 
     private JSObject readInsets(boolean stableMeasurement, boolean useTargetGeometry) {
+        return readInsets(stableMeasurement, useTargetGeometry, null);
+    }
+
+    private JSObject readInsets(boolean stableMeasurement, boolean useTargetGeometry, WindowInsetsCompat sample) {
         View decor = getActivity().getWindow().getDecorView();
         View webView = getBridge().getWebView();
-        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(decor);
+        WindowInsetsCompat insets = sample != null ? sample : ViewCompat.getRootWindowInsets(decor);
         boolean immersive = normalState != null;
         Insets safe = Insets.NONE;
         if (insets != null) {
@@ -298,7 +504,7 @@ public class ImmersiveModePlugin extends Plugin {
             topSpace = 0;
             leftSpace = immersive ? 0 : safe.left;
             rightSpace = immersive ? 0 : safe.right;
-            bottomSpace = insets == null ? 0 : insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+            bottomSpace = insets == null || centerImeOverlay ? 0 : insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
         }
         JSObject result = new JSObject();
         result.put("top", ImmersiveInsets.remaining(safe.top, topSpace, density, stableMeasurement));
@@ -308,10 +514,21 @@ public class ImmersiveModePlugin extends Plugin {
         result.put("immersive", immersive);
         result.put("edgeToEdge", fittedState != null);
         result.put("measurement", stableMeasurement ? "stable" : "remaining");
+        int ime = insets == null ? 0 : insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+        result.put("studioCenterImeOverlay", centerImeOverlay);
+        result.put("imeBottom", centerImeOverlay ? ImmersiveInsets.remaining(ime, bottomSpace, density) : 0);
+        result.put("imeVisible", insets != null && insets.isVisible(WindowInsetsCompat.Type.ime()));
         return result;
     }
 
     private void publishInsets() {
+        // The global layout observer sees the final inset before animation
+        // progress. In tablet-overlay mode the layout callback owns those frames.
+        if (centerImeOverlay && edgeLayout().isCenterImeAnimating()) return;
+        publishInsets(null);
+    }
+
+    private void publishInsets(WindowInsetsCompat sample) {
         Activity activity = getActivity();
         if (activity == null || activity.isFinishing() || activity.isDestroyed() || getBridge() == null) return;
         Window window = activity.getWindow();
@@ -322,7 +539,7 @@ public class ImmersiveModePlugin extends Plugin {
         // A global-layout callback is observation, not an explicit bridge call:
         // detached/reparented/unfinished trees must not throw or publish stale geometry.
         if (!geometryReady(decor, webView, parent)) return;
-        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(decor);
+        WindowInsetsCompat insets = sample != null ? sample : ViewCompat.getRootWindowInsets(decor);
         if (insets == null) return;
         // The core SystemBars fallback may retain raw bar padding from the
         // edge-to-edge reading layout after the window starts fitting again.
@@ -334,7 +551,7 @@ public class ImmersiveModePlugin extends Plugin {
             // rectangle as settled; the next global layout publishes it.
             if (reconcileFittedPadding(decor, webView, parent, insets)) return;
         }
-        JSObject result = readInsets();
+        JSObject result = readInsets(false, false, insets);
         String serialized = result.toString();
         if (!serialized.equals(lastInsets)) {
             lastInsets = serialized;
@@ -381,7 +598,14 @@ public class ImmersiveModePlugin extends Plugin {
 
     @Override
     protected void handleOnResume() {
+        presentationPaused = false;
         refreshWindowPresentation();
+    }
+
+    @Override
+    protected void handleOnPause() {
+        presentationPaused = true;
+        refreshTabletPresentation(getActivity().getWindow());
     }
 
     @Override
@@ -393,6 +617,7 @@ public class ImmersiveModePlugin extends Plugin {
         Window window = getActivity().getWindow();
         if (normalState != null) applyImmersive(window);
         else ViewCompat.requestApplyInsets(window.getDecorView());
+        refreshTabletPresentation(window);
         scheduleAppearanceRefresh();
     }
 
@@ -402,6 +627,7 @@ public class ImmersiveModePlugin extends Plugin {
             observedDecor.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
         }
         observedDecor = null;
+        edgeLayout().setInsetsObserver(null);
         desiredAppearance = null;
         appearanceWindow = null;
         resetDocumentPresentation();
