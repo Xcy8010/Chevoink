@@ -30,8 +30,8 @@ powershell -File scripts/prepare-android-source.ps1 -InstallDependencies
 powershell -File scripts/build-android-release.ps1
 ```
 
-当前版本的构建文件：`android/app/build/outputs/apk/release/chevoink-v1.0.19.apk`（code 22）；验证后复制为
-`artifacts/android/chevoink-v1.0.19-<sha256前12位>.apk`。这些脚本不会上传或发布。
+当前版本的构建文件：`android/app/build/outputs/apk/release/chevoink-v1.0.20.apk`（code 23）；验证后复制为
+`artifacts/android/chevoink-v1.0.20-<sha256前12位>.apk`。这些脚本不会上传或发布。
 旧 `app-release.apk` 是签名基线，不能覆盖。完整前置条件见 `release/ANDROID-HANDOFF.md`。
 
 1.0.8 修复阅读全屏切换的系统栏恢复，并按 WebView 实际剩余安全区处理挖孔、横竖屏及系统栏变化；
@@ -67,6 +67,8 @@ CSS fallback，不改其 listener；保留自定义、IME 与相对方向 paddin
 1.0.18 将退后台时的 Cookie 写入移出界面线程。WebView 渲染进程退出后会尝试自动恢复，短时间内再次退出时提供手动重试。断网重试只在前台执行，主页面可见后收起离线提示。
 
 1.0.19 改善首页显示时的系统栏布局衔接，减少创作区切回前台时的重复窗口更新和安全区测量。
+
+1.0.20 修复 Android 8.0 创作区浅色背景在底部导航栏下方变灰的问题。支持分块导出 ZIP 并按保存回执打开文件，改善离线语音包冷启动校验、分批补齐和安装状态同步。
 
 ## 签名配置（不入库）
 

@@ -63,7 +63,7 @@ public class ImmersiveModePlugin extends Plugin {
             }
             try {
                 BarAppearance next = new BarAppearance(Color.parseColor(color), dark,
-                        Color.parseColor(navigationColor), navigationDark);
+                        Color.parseColor(navigationColor), navigationDark, Boolean.TRUE.equals(call.getBoolean("studio")));
                 next.apply(window, webViewParent(), fittedState != null);
                 appearanceWindow = window;
                 desiredAppearance = next;
@@ -93,7 +93,7 @@ public class ImmersiveModePlugin extends Plugin {
             desiredAppearance.apply(window, webViewParent(), fittedState != null);
         } else if (fittedState != null) {
             int splashColor = getActivity().getColor(R.color.splashBackground);
-            new BarAppearance(splashColor, false, splashColor, false).apply(window, webViewParent(), true);
+            new BarAppearance(splashColor, false, splashColor, false, false).apply(window, webViewParent(), true);
         }
     }
 
@@ -413,16 +413,21 @@ public class ImmersiveModePlugin extends Plugin {
         final boolean dark;
         final int navigationColor;
         final boolean navigationDark;
+        final boolean studio;
 
-        BarAppearance(int color, boolean dark, int navigationColor, boolean navigationDark) {
+        BarAppearance(int color, boolean dark, int navigationColor, boolean navigationDark, boolean studio) {
             this.color = color;
             this.dark = dark;
             this.navigationColor = navigationColor;
             this.navigationDark = navigationDark;
+            this.studio = studio;
         }
 
         void apply(Window window, View webViewParent, boolean edgeToEdge) {
-            SystemBarAppearanceTransaction.apply(color, dark, new BarTarget(window, edgeToEdge, navigationColor, navigationDark),
+            int background = edgeToEdge
+                    ? SystemBarAppearancePolicy.edgeNavigationColor(Build.VERSION.SDK_INT, navigationDark, studio)
+                    : navigationColor;
+            SystemBarAppearanceTransaction.apply(color, dark, new BarTarget(window, edgeToEdge, background, navigationDark),
                     new CanvasTarget(window.getDecorView()), new CanvasTarget(webViewParent));
         }
     }
@@ -480,9 +485,8 @@ public class ImmersiveModePlugin extends Plugin {
             if ((window.getAttributes().flags & mask) != flags) window.setFlags(flags, mask);
             window.setStatusBarColor(edgeToEdge ? Color.TRANSPARENT : color);
             // API 24–25 cannot use dark navigation buttons on a light surface.
-            int edgeNavigationColor = Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1 && !navigationDark ? 0x99000000 : Color.TRANSPARENT;
-            int fittedNavigationColor = Build.VERSION.SDK_INT < Build.VERSION_CODES.O && !navigationDark ? Color.BLACK : navigationColor;
-            window.setNavigationBarColor(edgeToEdge ? edgeNavigationColor : fittedNavigationColor);
+            boolean needsBlack = !edgeToEdge && Build.VERSION.SDK_INT < Build.VERSION_CODES.O && !navigationDark;
+            window.setNavigationBarColor(needsBlack ? Color.BLACK : navigationColor);
             if (edgeToEdge && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) window.setNavigationBarDividerColor(Color.TRANSPARENT);
             if (edgeToEdge && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 // The WebView owns the entire background below visible system controls.
@@ -633,6 +637,11 @@ final class ImmersiveInsets {
 /** Android 16 disables opt-out by TARGET SDK, not just the device API level. */
 final class SystemBarAppearancePolicy {
     private SystemBarAppearancePolicy() {}
+    static int edgeNavigationColor(int deviceSdk, boolean navigationDark, boolean studio) {
+        // API 26 supports dark icons at runtime. Only the studio opts in on this SDK.
+        int darkIconStart = studio ? Build.VERSION_CODES.O : Build.VERSION_CODES.O_MR1;
+        return deviceSdk < darkIconStart && !navigationDark ? 0x99000000 : Color.TRANSPARENT;
+    }
     static boolean canColor(int deviceSdk, int targetSdk, boolean optOut) {
         return deviceSdk < 35 || targetSdk < 35 || (optOut && (deviceSdk < 36 || targetSdk < 36));
     }

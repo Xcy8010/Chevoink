@@ -33,6 +33,32 @@ public class EdgeToEdgePresentationTest {
     private static final int BARS = WindowInsetsCompat.Type.systemBars();
     private static final int IME = WindowInsetsCompat.Type.ime();
 
+    @Test public void studioNavigationTracksItsOwnSurfaceAndRestoresLegacyAppearanceOnExit() {
+        try (ActivityScenario<EdgeToEdgeTestActivity> scenario = ActivityScenario.launch(EdgeToEdgeTestActivity.class)) {
+            await(scenario, "fixture loaded", EdgeToEdgePresentationTest::hasLoaded);
+            scenario.onActivity(a -> {
+                JSObject light = new JSObject().put("color", "#20242B").put("dark", true)
+                        .put("navigationColor", "#FCFAF6").put("navigationDark", false);
+                boolean darkButtons = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O;
+                plugin(a).setSystemBarAppearance(new ResultCall(light.put("studio", true)));
+                assertEquals(darkButtons ? 0xfffcfaf6 : Color.BLACK, a.getWindow().getNavigationBarColor());
+                plugin(a).enableEdgeToEdge(new ResultCall());
+                assertEquals(darkButtons ? Color.TRANSPARENT : 0x99000000, a.getWindow().getNavigationBarColor());
+                assertEquals(darkButtons, WindowCompat.getInsetsController(a.getWindow(), a.getWindow().getDecorView())
+                        .isAppearanceLightNavigationBars());
+                plugin(a).setSystemBarAppearance(new ResultCall(new JSObject().put("color", "#20242B")
+                        .put("dark", true).put("studio", true)));
+                assertEquals(Color.TRANSPARENT, a.getWindow().getNavigationBarColor());
+                assertFalse(WindowCompat.getInsetsController(a.getWindow(), a.getWindow().getDecorView())
+                        .isAppearanceLightNavigationBars());
+                light.remove("studio");
+                plugin(a).setSystemBarAppearance(new ResultCall(light));
+                assertEquals(Build.VERSION.SDK_INT < 27 ? 0x99000000 : Color.TRANSPARENT,
+                        a.getWindow().getNavigationBarColor());
+            });
+        }
+    }
+
     @Test public void newDocumentStartsFittedAndReaderExitRestoresCurrentMode() {
         try (ActivityScenario<EdgeToEdgeTestActivity> scenario = ActivityScenario.launch(EdgeToEdgeTestActivity.class)) {
             await(scenario, "fitted startup", a -> hasLoaded(a) && topInWindow(webView(a)) > 0);

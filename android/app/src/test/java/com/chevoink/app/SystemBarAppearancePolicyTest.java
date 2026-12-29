@@ -4,6 +4,17 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SystemBarAppearancePolicyTest {
+    @Test public void onlyStudioDropsTheLightSurfaceScrimOnAndroid80() {
+        for (boolean studio : new boolean[]{false, true}) {
+            for (int sdk : new int[]{24, 25, 26, 27, 28, 29, 35, 36}) {
+                String label = "sdk=" + sdk + ", studio=" + studio;
+                int light = sdk <= 25 || (sdk == 26 && !studio) ? 0x99000000 : 0;
+                assertEquals(label, light, SystemBarAppearancePolicy.edgeNavigationColor(sdk, false, studio));
+                assertEquals(label, 0, SystemBarAppearancePolicy.edgeNavigationColor(sdk, true, studio));
+            }
+        }
+    }
+
     @Test public void preAndroid15KeepsLegacyColorSupport() {
         assertTrue(SystemBarAppearancePolicy.canColor(24, 35, false));
         assertTrue(SystemBarAppearancePolicy.canColor(34, 36, false));
