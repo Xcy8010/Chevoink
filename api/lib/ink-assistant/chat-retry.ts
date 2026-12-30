@@ -12,7 +12,7 @@ import { legacyGuideFacts } from './guide.js'
 import { contextFor, readableSource } from './history.js'
 import { replayableSearch, bindLibrary, continueLookup, lookupTools } from './lookup-tools.js'
 import { relevantNotes } from './memory-notebook.js'
-import { conversationContext, fit, fitCompactChat, type Draft, type ToolCall } from './model.js'
+import { conversationContext, fit, fitCompactChat, messageQuoteTargets, type Draft, type ToolCall } from './model.js'
 import { disclosureScope, localText, type Reading } from './reading.js'
 import type { Journal, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
@@ -37,6 +37,7 @@ export type ChatRetry = Pick<ChatAction, 'document' | 'surface' | 'situation' | 
   steps?: { calls: ToolCall[]; proof: string }[]
   question?: string
   history: { id: string; pending?: true }[]
+  quoteTargets?: string[]
   notes: string[]
   event?: Parameters<typeof conversationContext>[7]
   quote?: InkSource
@@ -91,7 +92,7 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
     if (localText(turn.message ?? text) || localText(text)) return
     if ((limit !== 'normal' || disclosureScope(text) !== 'normal') &&
         (!input.native || text !== turn.message || !entry.noArchive || input.history.length || input.notes.length ||
-          input.quote || turn.replyTo || input.discussion || input.active?.length || entry.contextRefs?.length ||
+          input.quote || input.quoteTargets?.length || turn.replyTo || input.discussion || input.active?.length || entry.contextRefs?.length ||
           input.recall || input.page || input.chapter || input.event || input.device || input.situation ||
           limit === 'titles' && (input.document || turn.image))) return
   }
@@ -178,10 +179,12 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
       chapter.readTools?.some(tool => !entry.readTools?.includes(tool))) return
     chapterText = chapter.text
   }
+  const quoteTargets = input.quoteTargets && messageQuoteTargets(turn.id, history.filter(row => input.quoteTargets!.includes(row.turn.id)))
+  if (quoteTargets && (quoteTargets.length !== input.quoteTargets!.length || quoteTargets.some(target => !input.quoteTargets!.includes(target.id)))) return
   const messages = conversationContext(account.profile, text, notes, history, chapterText, quoted?.quote,
     input.document, input.event, facts, input.surface,
     disclosureScope(text) === 'normal' && !entry.accountContext ? account.customInstructions ?? '' : undefined,
-    disclosureScope(text) === 'normal' && !entry.accountContext ? customInstructionsStamp(account) : undefined)
+    disclosureScope(text) === 'normal' && !entry.accountContext ? customInstructionsStamp(account) : undefined, quoteTargets)
   const tools = !text ? undefined : input.native ? nativeTools(entry.contextRefs?.filter(r => r.kind === 'tool').map(r => r.id), input.privateOnly) : input.lookup ? lookupTools(addressedText(text, account.profile.name)) : undefined
   let draft = fit(messages, tariff, available, image, tools) ?? (text && input.native && !input.privateOnly ? fitCompactChat(messages, tariff, available, image) : null)
   if (!draft) return
@@ -190,7 +193,7 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
     if (!input.privateOnly && text && !input.document && !entry.accountContext) {
       entry.studioFocus = source.studioFocus = { novelId: scope, ...(scope && scope === input.originalBook && { sessionId: input.sessionId }) }
     }
-    draft.runtime = { active: input.active, discussion: binding, ...(input.privateOnly && { privateOnly: true }), action: { kind: 'chat', contextRefs: entry.contextRefs, text, novelId: scope, sessionId: input.sessionId, situation: input.situation,
+    draft.runtime = { active: input.active, discussion: binding, quoteTargets: quoteTargets?.map(target => target.id), ...(input.privateOnly && { privateOnly: true }), action: { kind: 'chat', contextRefs: entry.contextRefs, text, novelId: scope, sessionId: input.sessionId, situation: input.situation,
       surface: input.surface, zone: input.zone, document: input.document, replyTo: input.quote }, version: account.version }
   }
   if (input.steps?.length) {

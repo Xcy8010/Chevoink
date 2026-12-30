@@ -47,7 +47,7 @@ const warm=()=>{
   if(!front)front=fetch(new URL('./emoji/first.json',import.meta.url)).then(r=>r.ok?r.json():{}).then(data=>{bank=data}).catch(()=>{front=null})
   return front
 }
-const toKey=char=>Array.from(char).filter(s=>s!=='\ufe0f').map(s=>s.codePointAt(0).toString(16)).join('-')
+const toKey=char=>Array.from(char).filter(s=>s!=='\ufe0f').map(s=>s.codePointAt(0).toString(16).padStart(4,'0')).join('-')
 let catalog,loading
 async function loadCatalog(){
  if(!loading)loading=fetch(new URL('./emoji/index.json',import.meta.url)).then(r=>{
@@ -72,17 +72,47 @@ export function emoji(face,key=toKey(face),defer=false){
  span.append(img)
  return span
 }
+// Composer tiles use the exact existing local artwork. Observe visible
+// tiles together instead of decoding an entire paginated gallery on open.
+export const hasEmojiTile=key=>!!key&&pages[key]!==undefined
+let pickerObserver
+const pickerImages=new Set()
+export function mountPickerEmoji(host,face){
+ const key=toKey(face),span=emoji(face,key,true),img=span.lastElementChild
+ span.classList.add('picker-art')
+ img.addEventListener('load',()=>{span.dataset.ready='true'},{once:true})
+ host.append(span)
+ if(typeof IntersectionObserver==='function'){
+   pickerObserver??=new IntersectionObserver(items=>{
+     for(const item of items)if(item.isIntersecting&&pickerImages.has(item.target)){
+       const tile=item.target
+       pickerObserver?.unobserve(tile);pickerImages.delete(tile)
+       void showTile(tile,tile.dataset.source)
+     }
+   },{rootMargin:'90px'})
+   pickerImages.add(img);pickerObserver.observe(img)
+ }else void showTile(img,key)
+ return ()=>{
+   pickerObserver?.unobserve(img);pickerImages.delete(img);span.remove()
+   if(!pickerImages.size){pickerObserver?.disconnect();pickerObserver=undefined}
+ }
+}
 // Render known message emoji with the same local catalogue used by reactions.
 // Preserve text for copying, accessibility and native fallback. Only run on
 // newly mounted message content; do not alter code, links or quoted excerpts.
 const emojiLike=/\p{Emoji_Presentation}|\uFE0F|\u20E3/u
 let messageGraphemes
-export function renderInlineEmoji(root){
+export function renderInlineEmoji(root,labeled=false){
  if(!emojiLike.test(root.textContent||'')||typeof Intl.Segmenter!=='function')return
  messageGraphemes??=new Intl.Segmenter(undefined,{granularity:'grapheme'})
  const doc=root.ownerDocument,walker=doc.createTreeWalker(root,4),nodes=[]
  for(let node=walker.nextNode();node;node=walker.nextNode()){
-   if(emojiLike.test(node.data)&&!node.parentElement?.closest('code,pre,kbd,samp,a,blockquote,.ink-verbatim,.rx-emoji'))nodes.push(node)
+   const parent=node.parentElement
+   if(!emojiLike.test(node.data)||parent?.closest('code,pre,kbd,samp,a,blockquote,.context-label,.rx-emoji'))continue
+   // Labeled messages preserve their literal text and context chips. Only the
+   // direct message text may use the same catalogue; never rewrite a chip.
+   if(parent?.closest('.ink-verbatim')&&!(labeled&&parent===root))continue
+   nodes.push(node)
  }
  for(const node of nodes){
    const text=node.data,fragment=doc.createDocumentFragment()

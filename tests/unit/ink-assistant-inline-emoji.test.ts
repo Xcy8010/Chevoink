@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { messageActions } from '@/features/ink-assistant/thread/chat-actions.js'
-import { renderInlineEmoji } from '@/features/ink-assistant/thread/emoji-panel.js'
+import { hasEmojiTile, mountPickerEmoji, renderInlineEmoji } from '@/features/ink-assistant/thread/emoji-panel.js'
 import { transcript } from '@/features/ink-assistant/thread/transcript'
+import heartEyesPack from '@/features/ink-assistant/thread/emoji/pack-26.json'
 
 const at = '2026-12-30T01:00:00.000Z'
 
@@ -10,7 +11,7 @@ function conversation() {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('matchMedia', () => ({ matches: false }))
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({
-    '2705': 'AA==', '274c': 'AA==', '23f3': 'AA==', '1f60a': 'AA==',
+    '2705': 'AA==', '274c': 'AA==', '23f3': 'AA==', '1f60a': 'AA==', '1f60d': heartEyesPack['1f60d'],
   }) })))
   const thread = document.createElement('div')
   thread.innerHTML = '<header></header><div class="history"><div class="paper"></div></div><footer><textarea></textarea></footer>'
@@ -41,7 +42,7 @@ describe('inline XiaoMo emoji use the existing local catalogue', () => {
       expect(content.querySelector('a')?.textContent).toBe('链接✅')
       expect(content.querySelector('blockquote')?.textContent).toContain('引用❌')
       expect(content.querySelector('code .rx-emoji,a .rx-emoji,blockquote .rx-emoji')).toBeNull()
-      expect(ui.list.find('one', 'user')?.querySelector('.rx-emoji')).toBeNull()
+      expect(ui.list.find('one', 'user')?.querySelector('.rx-emoji.inline')?.textContent).toBe('😊')
       expect(faces[0].classList.contains('native-emoji')).toBe(true)
       await vi.waitFor(() => expect(faces[0].querySelector('img')?.getAttribute('src')).toMatch(/^data:image\/webp;base64,/))
       faces[0].querySelector('img')!.dispatchEvent(new Event('load'))
@@ -55,6 +56,75 @@ describe('inline XiaoMo emoji use the existing local catalogue', () => {
       expect(ui.list.find('one', 'ink')?.querySelector('.ink-verbatim')?.textContent).toBe('逐字内容 ✅')
       expect(ui.list.find('one', 'ink')?.querySelector('.rx-emoji')).toBeNull()
     } finally { ui.dispose() }
+  })
+
+  it('uses the exact catalogue artwork for the same emoji sent by the author and companion, including labeled text and retries', async () => {
+    const ui = conversation()
+    const face = '😍'
+    const unknown = '👍🏻'
+    const row = { id: 'match', at, message: '我喜欢' + face + unknown, reply: { text: '我也喜欢' + face + unknown } }
+    try {
+      ui.list.render([row])
+      const author = ui.list.find('match', 'user')!.querySelector('.rx-emoji.inline')!
+      const companion = ui.list.find('match', 'ink')!.querySelector('.rx-emoji.inline')!
+      const source = 'data:image/webp;base64,' + heartEyesPack['1f60d']
+      await vi.waitFor(() => {
+        expect(author.querySelector('img')?.getAttribute('src')).toBe(source)
+        expect(companion.querySelector('img')?.getAttribute('src')).toBe(source)
+      })
+      for (const node of [author, companion]) {
+        expect(node.textContent).toBe(face)
+        expect(node.getAttribute('aria-hidden')).toBeNull()
+        node.querySelector('img')!.dispatchEvent(new Event('load'))
+        expect(node.classList.contains('native-emoji')).toBe(false)
+      }
+      expect(ui.list.find('match', 'user')?.querySelector('.content')?.textContent).toBe(row.message)
+      expect(ui.list.find('match', 'ink')?.querySelector('.content')?.textContent).toBe(row.reply.text)
+      ui.list.render([row])
+      expect(ui.list.find('match', 'user')?.querySelector('.rx-emoji.inline')).toBe(author)
+      author.querySelector('img')!.dispatchEvent(new Event('error'))
+      expect(author.classList.contains('native-emoji')).toBe(true)
+      expect(author.textContent).toBe(face)
+      const labeled = { ...row, id: 'labeled', contextLabels: [{ kind: 'novel' as const, name: '书名' + face, offset: 0 }] }
+      ui.list.render([labeled])
+      const content = ui.list.find('labeled', 'user')!.querySelector('.content')!
+      expect(content.querySelector('.context-label')?.textContent).toBe('书名' + face)
+      expect(content.querySelector('.context-label .rx-emoji')).toBeNull()
+      expect(content.querySelector('.rx-emoji.inline')?.textContent).toBe(face)
+      expect(content.textContent).toBe('书名' + face + row.message)
+    } finally { ui.dispose() }
+  })
+
+  it('lazily loads the same picker art, rejects entries without a local tile, and normalizes keycap codes', async () => {
+    const ui = conversation()
+    const observed: Element[] = []
+    let onVisible: IntersectionObserverCallback
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) { onVisible = callback }
+      observe(node: Element) { observed.push(node) }
+      unobserve() {}
+      disconnect() {}
+    })
+    const host = document.createElement('span')
+    document.body.append(host)
+    try {
+      expect(hasEmojiTile('1f60d')).toBe(true)
+      expect(hasEmojiTile('1faeb')).toBe(false)
+      expect(hasEmojiTile('')).toBe(false)
+      const dispose = mountPickerEmoji(host, '😍')
+      const img = host.querySelector('img')!
+      expect(img.dataset.source).toBe('1f60d')
+      expect(img.getAttribute('src')).toBeNull()
+      expect(observed).toEqual([img])
+      onVisible!([{ target: img, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
+      await vi.waitFor(() => expect(img.getAttribute('src')).toBe('data:image/webp;base64,' + heartEyesPack['1f60d']))
+      img.dispatchEvent(new Event('load'))
+      expect(host.querySelector('.picker-art')?.getAttribute('data-ready')).toBe('true')
+      dispose()
+      const disposeKeycap = mountPickerEmoji(host, '1️⃣')
+      expect(host.querySelector('img')?.dataset.source).toBe('0031-20e3')
+      disposeKeycap()
+    } finally { host.remove(); ui.dispose() }
   })
 
   it('leaves ordinary text and browsers without grapheme segmentation unchanged', () => {

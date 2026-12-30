@@ -141,6 +141,18 @@ export function noteContext(notes: Note[], text: string) {
   return result
 }
 
+// Legacy scheduled notifications were not marked as dialogue context. Only
+// include a committed, visible mailbox delivery, not a draft or internal log.
+export function deliveredReminder(row: RecordEntry) {
+  return row.phase === 'done' && row.notification === 'agreed' && !!row.replySequence &&
+    !row.turn.message && !!row.turn.reply.text.trim()
+}
+
+export function reminderOutcome(row: RecordEntry) {
+  return row.phase === 'done' && !!row.replySequence && row.turn.reply.component?.kind === 'reminder' &&
+    (row.outcome === 'done' ? '这项历史提醒已触发并发送' : row.outcome === 'cancelled' ? '这项历史提醒已取消' : undefined)
+}
+
 // The unabridged originals remain available for paging and deliberate recall.
 // Fit recent pairs independently of manuscript excerpts and the live question.
 export function recentPairs(rows: RecordEntry[]) {
@@ -148,11 +160,22 @@ export function recentPairs(rows: RecordEntry[]) {
   let remaining = 1850
   for (let i = rows.length - 1; i >= Math.max(0, rows.length - 6) && remaining >= 110; i--) {
     if (rows[i].accountContext || rows[i].communityPrivate || rows[i].noArchive) continue
-    const { turn } = rows[i]
+    const row = rows[i]
+    const { turn } = row
     const limit = Math.min(pairs.length === 0 ? 430 : 210, Math.floor(remaining / 2))
     const stamp = turn.message && Number.isFinite(Date.parse(turn.at)) ? '[' + new Date(turn.at).toISOString() + '] ' : ''
     const message = stamp + compact(turn.message ?? '', limit - stamp.length)
-    const answer = compact(turn.reply.text, limit)
+    // Independent messages are real past assistant deliveries, not current author
+    // requests. Prefer the committed publication time; legacy rows have turn.at.
+    const deliveredAt = turn.replyAt ?? turn.at
+    const independent = !turn.message && !!row.replySequence && (deliveredReminder(row) || row.followUp)
+    const published = independent && Number.isFinite(Date.parse(deliveredAt)) ? new Date(deliveredAt).toISOString() : undefined
+    const notice = deliveredReminder(row) ? '定时提醒已发送' : independent ? '此前已发送的助理消息' : undefined
+    const prefix = notice ? '[' + [published, notice].filter(Boolean).join('，') + '] ' : ''
+    const outcome = reminderOutcome(row)
+    const suffix = outcome ? '\n[' + outcome + '。]' : ''
+    const answerText = turn.reply.text || (turn.reply.reaction ? '[对用户消息的表情回应] ' + turn.reply.reaction : '')
+    const answer = prefix + compact(answerText, Math.max(3, limit - prefix.length - suffix.length)) + suffix
     const emoji = turn.reactions?.ink?.emoji
     const question = compact(turn.reactions?.ink?.question ?? '', 100)
     remaining -= message.length + answer.length + question.length

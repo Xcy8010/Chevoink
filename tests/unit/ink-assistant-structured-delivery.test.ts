@@ -48,6 +48,68 @@ describe('structured assistant conversation delivery', () => {
     expect(f.store.read().charges).toHaveLength(3)
   })
 
+  it('can selectively quote real preceding user messages while other independently delivered bubbles remain unquoted', async () => {
+    const f = fixture()
+    await f.adopt()
+    const first = chat('刚在看灯塔的故事')
+    const second = chat('今天也终于下雨了')
+    const entered = latch<void>()
+    const finish = latch<ReturnType<typeof receipt>>()
+    f.post.mockImplementationOnce(async () => { entered.resolve(); return finish.promise })
+    const pending = f.service.execute('a', first)
+    await entered.promise
+    try {
+      f.post.mockResolvedValueOnce({ ...receipt(''), calls: [
+        nativeCall('assistant_message_send', { text: '灯塔的故事听起来不错。', replyToTurnId: first.id }),
+        nativeCall('assistant_message_send', { text: '下雨的声音挺适合写作。' }),
+        nativeCall('assistant_message_send', { text: '记得带伞。', replyToTurnId: second.id }),
+      ] })
+      f.post.mockResolvedValueOnce(receipt(''))
+      await f.boot().execute('a', second)
+      const draft = f.model.prepare.mock.calls[1][0].messages
+      const facts = JSON.parse(draft[1].content.split('\n')[1])
+      expect(facts.可引用用户消息).toEqual([
+        expect.objectContaining({ id: first.id, 状态: '仍在处理', 原话: '刚在看灯塔的故事' }),
+        { id: second.id, 当前: true },
+      ])
+      expect(draft.at(-1)).toEqual({ role: 'user', content: '今天也终于下雨了' })
+      const sent = (await f.boot().view('a')).turns.filter(t => t.modelMessageOf === second.id)
+      expect(sent.map(t => t.reply.text)).toEqual(['灯塔的故事听起来不错。', '下雨的声音挺适合写作。', '记得带伞。'])
+      expect(sent.map(t => t.replyTo)).toEqual([{ turnId: first.id, side: 'user' }, undefined, { turnId: second.id, side: 'user' }])
+      expect(sent.every(t => !t.resultOf)).toBe(true)
+      const ids = sent.map(t => t.id)
+      expect(new Set(ids).size).toBe(3)
+      const inbox = (await f.view()).inbox.received
+      await f.boot().execute('a', second)
+      expect((await f.view()).inbox.received).toBe(inbox)
+      expect((await f.view()).turns.filter(t => ids.includes(t.id))).toHaveLength(3)
+    } finally {
+      finish.resolve(receipt('那就从灯光写起。'))
+      await pending
+    }
+    expect(f.store.read().charges).toHaveLength(3)
+  })
+
+  it('does not resolve invented, cross-owner, or unoffered work references', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.adopt('b')
+    const otherOwner = chat('另外的账号')
+    await f.service.execute('b', otherOwner)
+    const otherWork = command({ kind: 'chat', text: '另一本书', novelId: 'book' })
+    await f.service.execute('a', otherWork)
+    const current = chat('你好')
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [otherOwner.id, otherWork.id, randomUUID()].map(replyToTurnId =>
+      nativeCall('assistant_message_send', { text: '不应发送的引用', replyToTurnId })) })
+    f.post.mockResolvedValueOnce(receipt('你好。'))
+    await f.service.execute('a', current)
+    const tools = f.model.prepare.mock.calls.at(-1)![0].messages.filter(m => m.role === 'tool')
+    expect(tools).toHaveLength(3)
+    expect(tools.every(m => JSON.parse(m.content).status === 'failed')).toBe(true)
+    expect((await f.view()).turns.some(t => t.reply.text === '不应发送的引用')).toBe(false)
+    expect((await f.view('b')).turns.every(t => t.id !== current.id)).toBe(true)
+  })
+
   it('keeps already delivered messages on transport uncertainty and never re-sends on duplicate command', async () => {
     const f = fixture()
     await f.adopt()

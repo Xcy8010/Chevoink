@@ -17,21 +17,26 @@ import type { OpenAIToolDefinition } from '../ai-service.js'
 import { containsCredential } from './disclosure.js'
 import { bindRemoval, directCommunicationPreference, identityTools } from './identity-tools.js'
 import { needsDocumentReview, read, search } from './lookup-tools.js'
-import { fit, fitCompactChat, type Draft, type Message, type ToolCall } from './model.js'
+import { fit, fitCompactChat, inkLookLabel, type Draft, type Message, type ToolCall } from './model.js'
 import { personalTools } from './personal-tools.js'
 import { studioDiscovery, studioLookup } from './studio-tools.js'
 import { inkTool, permitsProjection, type ChatInput, type InkTool, type ToolContext, type ToolResult } from './tool-contract.js'
 import type { RecordEntry } from './store.js'
 import { bindSync, memoryRead, stepError, toolSubject } from './run-trace.js'
 import { assistantMessage } from './message-tool.js'
+import { sourceFor } from './dialogue.js'
+import { privateReceipt } from './history.js'
+import { recallable } from './archive.js'
 import { communicationContext } from './memory-context.js'
 import { customInstructionsStamp, hasCustomRule } from './custom-instructions.js'
 import { visibleNotes } from './memory.js'
 import { sendConversationalMessage } from './inbox.js'
 import { dialogueCopy, publicModelAnswer } from './conversation-copy.js'
+import { safeModelEmojiText } from './emoji-copy.js'
 import { inkPresentation } from '../../../shared/ink-markup.js'
 
 export type ToolRuntime = {
+  quoteTargets?: string[]
   active?: string[]
   discussion?: DiscussionBinding
   discussionWithdrawn?: true
@@ -468,8 +473,18 @@ async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permi
     if (!ctx.receiptRequest || !runtime || runtime.privateOnly || !entry.chatBubbles || entry.hidden ||
         entry.phase !== 'pending' || entry.epoch !== tx.account.epoch || entry.version !== tx.account.version ||
         disclosureScope(runtime.action.text) !== 'normal') return invalid('receipt_required')
-    const input = assistantMessage.normalize(raw) as { text: string; quickReplies?: string[] } | undefined
+    const input = assistantMessage.normalize(raw) as { text: string; replyToTurnId?: string; quickReplies?: string[] } | undefined
     if (!input || containsCredential(input.text) || input.quickReplies?.some(containsCredential)) return invalid('invalid_arguments')
+    let quoted: RecordEntry | undefined
+    if (input.replyToTurnId) {
+      const id = input.replyToTurnId
+      if (!runtime.quoteTargets?.includes(id)) return invalid('quote_not_available')
+      const source = await sourceFor(tx, studio, owner, { turnId: id, side: 'user' })
+      if (!source?.row.turn.message || source.row.scope !== entry.scope || privateReceipt(source.row) || source.row.noArchive ||
+          source.row.accountContext || source.row.communityPrivate ||
+          (id !== entry.turn.id && !recallable(tx.account, source.row, entry.scope))) return invalid('quote_not_available')
+      quoted = source.row
+    }
     const candidate = inkPresentation(dialogueCopy(input.text)).text
     if (!candidate.trim()) return invalid('invalid_arguments')
     const projection = runtime.projection?.owner === owner && runtime.projection.turn === entry.turn.id &&
@@ -491,7 +506,8 @@ async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permi
         verifiedResponse(entry, label, tx.account.profile ?? undefined, verifiedAddress, now, projection?.books, facts) !== label)) {
       return invalid('unverified_message')
     }
-    const id = await sendConversationalMessage(tx, entry, ctx.receiptRequest, call.id, { text, ...(choices && { quickReplies: choices }) }, now)
+    const visibleChoices = choices && [...new Set(choices.map(safeModelEmojiText))].filter(label => label.length <= 80)
+    const id = await sendConversationalMessage(tx, entry, ctx.receiptRequest, call.id, { text: safeModelEmojiText(text), ...(visibleChoices?.length && { quickReplies: visibleChoices }) }, now, quoted)
     return { data: { delivered: true, messageId: id } }
   }
   if (name === 'ink_find') {
@@ -994,7 +1010,8 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
       facts.自定义说明 = tx.account.customInstructions || undefined
       facts.说明版本 = customInstructionsStamp(tx.account)
     }
-    // Appearance is UI-only; explicit appearance tools read its current value.
+    // Keep only the trusted current visual fact, never the legacy persona field.
+    if (facts.助理形象 !== undefined) facts.助理形象 = inkLookLabel(profile.look)
     delete facts.形象
     // A successful independent setting may advance the account revision.
     // Retire the hint, not the committed operation or its acknowledgement.
@@ -1016,6 +1033,10 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
       delete facts.长期设定
       delete facts.作者称呼
       delete facts.还在处理的消息
+      if (runtime.quoteTargets) {
+        runtime.quoteTargets = runtime.quoteTargets.filter(id => id === entry.turn.id)
+        facts.可引用用户消息 = facts.可引用用户消息?.filter((target: { id: string }) => runtime.quoteTargets!.includes(target.id))
+      }
       delete facts.quote
       delete facts.reference
       delete facts.本轮已保存

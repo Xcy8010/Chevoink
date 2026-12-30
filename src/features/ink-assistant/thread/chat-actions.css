@@ -17,7 +17,9 @@
 .rx-emoji{display:inline-flex;align-items:center;justify-content:center;position:relative;width:1em;height:1em;vertical-align:-.15em;color:transparent;line-height:1;pointer-events:none;user-select:none}
 .rx-emoji img{position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:contain}
 .rx-emoji.native-emoji{color:var(--text)}
-.rx-emoji.inline{font-size:1.16em;margin-inline:1px;user-select:text}
+.rx-emoji.inline{font-size:1.16em;margin-inline:1px;vertical-align:-.03em;user-select:text}
+.rx-emoji.picker-art{color:transparent}
+.rx-emoji.picker-art:not([data-ready])::after{content:"⋯";position:absolute;inset:0;display:grid;place-items:center;color:var(--sub);font-size:.75em}
 .rx-panel{position:absolute;z-index:18;background:var(--rx-surface);border:1px solid var(--stroke);border-radius:48px;box-shadow:0 4px 14px #0000000d;pointer-events:auto;isolation:isolate;max-width:calc(100% - 16px);color:var(--rx-muted);user-select:none;animation:rx-appear .18s var(--rx-fast) both}
 .rx-quick{display:flex;align-items:center;justify-content:space-evenly;gap:0;padding:5px 6px}
 .rx-quick button{width:36px;height:36px;font-size:21px;transition:transform .16s var(--rx-fast),background .14s}

@@ -72,6 +72,33 @@ describe('plain chat, references and emoji', () => {
     expect(f.model.prepare.mock.calls.map(([draft]) => draft.messages.at(-1)?.content)).toEqual(['谢谢啦！', '收到，记得给我发消息'])
     expect(f.studio.send).not.toHaveBeenCalled()
   })
+  it('supports a model-chosen reaction on the original bubble or real prose without routing on the user message', async () => {
+    const f = fixture()
+    await f.adopt()
+    const before = f.store.read().charges.length
+    const inputs = ['😍', '终于完成啦！', '❤️', '好的，下一章有什么建议？']
+    const outputs = ['🥰', '🎉', '今晚心情不错呀。', '可以从人物的选择和当前伏笔入手。']
+    const calls = inputs.map(text => command({ kind: 'chat', text, zone: 'Asia/Shanghai' }))
+    for (const [index, call] of calls.entries()) {
+      f.post.mockResolvedValueOnce(receipt(outputs[index]))
+      const result = await f.service.execute('a', call)
+      if (index < 2) expect(result).toEqual({ text: '', reaction: outputs[index] })
+      else expect(result).toMatchObject({ text: outputs[index] })
+      const history = await f.view()
+      expect(history.turns.filter(turn => turn.id === call.id)).toHaveLength(1)
+      expect(history.turns.find(turn => turn.id === call.id)?.reply).toEqual(result)
+      // A model-selected reaction is on the original message, not an extra
+      // assistant message. Repeating the same command cannot bill it again.
+      expect(history.turns.some(turn => turn.resultOf === call.id)).toBe(false)
+      expect(await f.service.execute('a', call)).toEqual(result)
+    }
+    expect(f.model.prepare.mock.calls.map(([draft]) => draft.messages.at(-1)?.content)).toEqual(inputs)
+    expect(f.model.prepare.mock.calls[0][0].messages[0].content).toContain('仅回一个图库 Emoji 即贴原气泡')
+    expect(f.model.prepare.mock.calls[0][0].messages[0].content).toContain('实质需求照常答办')
+    expect(f.post).toHaveBeenCalledTimes(inputs.length)
+    expect(f.store.read().charges).toHaveLength(before + inputs.length)
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
   it('renders a model-selected reaction, but never treats a reaction as agreement', async () => {
     const f = fixture()
     await f.adopt()

@@ -24,7 +24,15 @@ import type { InkThread } from './use-ink-thread'
 import { useInkDraft } from './thread/use-ink-draft'
 import { editImage, fileAccept, interrupted, localFiles, photo, uploadOriginals } from './thread/ink-originals'
 
-const loadEmojis=async()=> (await import('./thread/emoji/index.json')).default.flat()
+import { hasEmojiTile, mountPickerEmoji } from './thread/emoji-panel.js'
+
+const loadEmojis=async()=> (await import('./thread/emoji/index.json')).default.flat().filter(row=>hasEmojiTile(row[3]))
+function PickerEmoji({face}:{face:string}) {
+  const host=useRef<HTMLSpanElement>(null)
+  useLayoutEffect(()=>mountPickerEmoji(host.current!,face),[face])
+  return <span ref={host} aria-hidden="true"/>
+}
+const pickerEmoji=(face:string)=><PickerEmoji face={face}/>
 
 export type Revision = { text: string; file: File; reference?: File }
 
@@ -370,7 +378,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
         : <button onClick={issue ? draft.dismiss : () => setNotice('')}>{issue || notice}</button>}
     </div>
     <form className={attached ? 'composer withAttachments' : 'composer'} onSubmit={event => { event.preventDefault(); submit() }}>
-      <ContextPalette key={addMenu.scope} ink emojis={loadEmojis} control={addMenu} composing={ime} novelId={ink.novelId}
+      <ContextPalette key={addMenu.scope} ink emojis={loadEmojis} renderEmoji={pickerEmoji} control={addMenu} composing={ime} novelId={ink.novelId}
         image={()=>{if(choose.current){choose.current.accept='image/*';choose.current.click()}}}
         file={()=>{if(choose.current){choose.current.accept=fileAccept;choose.current.click()}}}/>
       {attached && <InkAttachments draft={edit ?? writing} remove={index => {

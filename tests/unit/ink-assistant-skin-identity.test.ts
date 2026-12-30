@@ -32,15 +32,20 @@ it('changes only the existing partner skin, preserving name, history, memory, co
   }
 })
 
-it('does not expose the selected skin to ordinary conversation or change the partner prompt', () => {
+it('provides only a current visual fact without changing the partner identity, system prompt or conversation', () => {
   const input = '帮我讨论下一章'
   const ink = conversationContext({ name: 'Nova', look: 'ink' }, input, [], [])
   const fish = conversationContext({ name: 'Nova', look: 'fish' }, input, [], [])
-  expect(ink).toEqual(fish)
-  expect(JSON.parse(ink[1].content.slice('参考资料\n'.length))).not.toHaveProperty('形象')
+  expect(ink[0]).toEqual(fish[0])
+  expect(ink.slice(2)).toEqual(fish.slice(2))
+  const inkFacts = JSON.parse(ink[1].content.slice('参考资料\n'.length))
+  const fishFacts = JSON.parse(fish[1].content.slice('参考资料\n'.length))
+  expect(inkFacts).toMatchObject({ 助理昵称: 'Nova', 助理形象: '墨滴' })
+  expect(fishFacts).toEqual({ ...inkFacts, 助理形象: '小鱼' })
+  expect(inkFacts).not.toHaveProperty('形象')
 })
 
-it.each(['ink','fish'] as const)('keeps ordinary tool context free of skin, allowing explicit appearance reads (%s)', async look => {
+it.each(['ink','fish'] as const)('keeps truthful visual facts across ordinary and explicit appearance reads (%s)', async look => {
   const f = fixture()
   await f.adopt()
   await f.act({ kind: 'profile', name: 'Nova', look, version: 1 })
@@ -48,10 +53,14 @@ it.each(['ink','fish'] as const)('keeps ordinary tool context free of skin, allo
   await f.say('查一下作品数量')
   for (const [draft] of f.model.prepare.mock.calls) {
     const facts = draft.messages[1]?.content
-    if (facts?.startsWith('参考资料\n')) expect(JSON.parse(facts.slice('参考资料\n'.length))).not.toHaveProperty('形象')
+    if (facts?.startsWith('参考资料\n')) {
+      const data = JSON.parse(facts.slice('参考资料\n'.length))
+      expect(data).toMatchObject({ 助理昵称: 'Nova', 助理形象: look === 'fish' ? '小鱼' : '墨滴' })
+      expect(data).not.toHaveProperty('形象')
+    }
   }
-  queueTools(f, [[nativeCall('assistant_profile_get')]], '我的外观设置已经查询。')
+  queueTools(f, [[nativeCall('ink_tools', { names: ['assistant_profile_get'] })], [nativeCall('assistant_profile_get')]], '我的外观设置已经查询。')
   await f.say('你现在是什么形象？')
-  const result = f.model.prepare.mock.calls.at(-1)?.[0].messages.find(m => m.role === 'tool')
-  expect(result && JSON.parse(result.content).data).toMatchObject({ name: 'Nova', look })
+  const results = f.model.prepare.mock.calls.at(-1)?.[0].messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content))
+  expect(results).toContainEqual(expect.objectContaining({ status: 'ok', data: expect.objectContaining({ name: 'Nova', look, lookLabel: look === 'fish' ? '小鱼' : '墨滴' }) }))
 })

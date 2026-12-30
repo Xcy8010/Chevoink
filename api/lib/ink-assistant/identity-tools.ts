@@ -18,7 +18,7 @@ import { noteFor, settings } from './memory.js'
 import { communicationCapacityMessage, communicationChangeFits, isCommunicationPreference } from './memory-context.js'
 import { includeNoteSources, previousPersonalNote, recordOrigin, relevantNotes } from './memory-notebook.js'
 import { disclosureScope, metadataOnly, withoutWorkspace } from './reading.js'
-import { minimumChat } from './model.js'
+import { inkLookLabel, minimumChat } from './model.js'
 import { privateUsage } from './private-usage.js'
 import { platformFacts, topics } from './product-context.js'
 import { failed, supplied, previous } from './personal-common.js'
@@ -67,7 +67,8 @@ async function selectedAgreement(ctx: ToolContext, selection: { agreementId: str
   return selection.index === undefined || agreements[selection.index - 1]?.id === actual.id && await ordinalAllowed(ctx)
 }
 const unavailable = () => failed('找不到唯一的授权对象，请重新查询')
-const profile = (ctx: ToolContext) => ({ ...ctx.tx.account.profile, defaultName: '小墨', alias: '小墨' })
+const profile = (ctx: ToolContext) => ({ ...ctx.tx.account.profile, defaultName: '小墨', alias: '小墨',
+  lookLabel: ctx.tx.account.profile && inkLookLabel(ctx.tx.account.profile.look) })
 
 async function resolveBook({ studio, owner, entry }: ToolContext, title: string) {
   if (!await studio.accountAllowed(owner, ['account_novels'])) return
@@ -236,7 +237,7 @@ export function directCommunicationPreference(ctx: ToolContext, args: object) {
 }
 
 export const identityTools: InkTool[] = [
-  inkTool('assistant_profile_get', '伙伴', '查询你自己的名字、默认名、形象。', empty, 'read', ctx => ({ data: profile(ctx) })),
+  inkTool('assistant_profile_get', '伙伴', '查询自己的真实当前名字、默认名和外观；用空对象参数 {}，lookLabel 是当前外观中文名，不是新的身份。', empty, 'read', ctx => ({ data: profile(ctx) })),
   inkTool('assistant_profile_update', '伙伴', '本人明确要求时直接改助理显示名，默认名小墨。包含清楚选定刚才本人候选名，无须再确认；source 传当前本人完整原话。所指不清自然询问，只讨论时不调用。以实际结果回复。', z.strictObject({
     name, source: decisionSource,
   }), 'write', async (ctx, patch) => {

@@ -7,7 +7,7 @@ import { decideDevice, reservedHere, type DeviceDispatch, type DeviceOrigin } fr
 import type { DeviceDecision } from '../../../shared/ink-device-plan.js'
 import { writingAttachmentKey, writingAttachmentMeta } from './writing-attachments.js'
 import { setAssistantMemory } from './identity-tools.js'
-import { communicationCapacityMessage, communicationChangeFits } from './memory-context.js'
+import { communicationCapacityMessage, communicationChangeFits, deliveredReminder, reminderOutcome } from './memory-context.js'
 import { customInstructionsStamp, customInstructionsUndo, setCustomInstructions } from './custom-instructions.js'
 import { continueLookup, replayableSearch } from './lookup-tools.js'
 import { createHash, randomUUID } from 'node:crypto'
@@ -23,6 +23,7 @@ import { cancelImageEdit, deferImageEdit } from '../../../shared/ink-image-reque
 import { privateChoice } from './private-actions.js'
 import { confidentialRequest, containsCredential } from './disclosure.js'
 import { dialogueCopy, publicModelAnswer } from './conversation-copy.js'
+import { hasInkEmojiAsset, safeModelEmojiText } from './emoji-copy.js'
 import { executionDraft } from './execution-clock.js'
 import { reactToTurn, sourceFor, type Quote } from './dialogue.js'
 import { currentFeedback, finishFeedback, planFeedback } from './feedback.js'
@@ -32,7 +33,7 @@ import { readDigest, rebuildChat, rememberLookup, type ChatRetry } from './chat-
 import { inkCommand, inkHistoryCheck, inkReaction, inkRetry, inkSeen, type InkHistoryDelta, type InkTurn, type InkAction, type InkCommand, type InkReply, type InkResult, type InkView, type InkTarget } from '../../../shared/contracts/ink-assistant.js'
 import { cost, deferUnknown, hasActiveRequest, limitReply, metering, release, reservations, reserve, settle, type Policy } from './allowance.js'
 import { claimReceipt, onResponse, recoverOriginal, reservationFor } from './recovery.js'
-import { ProviderRefusal, conversationContext, dialogueCapacity, emptyReason, fit, fitCompactChat, minimumChat, type Draft, type InkModel, type ModelReceipt } from './model.js'
+import { ProviderRefusal, conversationContext, dialogueCapacity, emptyReason, fit, fitCompactChat, messageQuoteTargets, minimumChat, type Draft, type InkModel, type ModelReceipt } from './model.js'
 import { visibleReceipt, type Projection } from './visible-receipt.js'
 import { finalFacts } from './reply-facts.js'
 import { advanceMemory, contextRevision, recallable } from './archive.js'
@@ -967,7 +968,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         active.find(row => row.turn.id === account.activeDevice?.request && reservedHere(row, origin.session, moment))
       const late = new Map(candidates.filter(row => row.turn.resultOf).map(row => [row.turn.id, row]))
       const history = await contextFor(studio, owner, candidates.filter(row =>
-        row.phase === 'done' ? row.context && !row.bookCandidates && row.privateQuestion?.kind !== 'time' && row.privateQuestion?.kind !== 'subject'
+        row.phase === 'done' ? (row.context || deliveredReminder(row) || reminderOutcome(row)) && !row.bookCandidates && row.privateQuestion?.kind !== 'time' && row.privateQuestion?.kind !== 'subject'
           : concurrentChat(account, row)).map(row => {
           const tail = row.answeredBy ? late.get(row.answeredBy) : undefined
           const ink = tail?.turn.reactions?.ink
@@ -993,10 +994,11 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         reminder, discussion?.hint, active, origin?.session),
         ...(deviceTarget && { 本机待领取设置: '可用 device_settings_cancel 申请撤回，依实际结果为准。' }),
         ...(references && { 本轮只读引用: references.data }) }
+      const quoteTargets = action.text && !denied && !limited && !entry.noArchive ? messageQuoteTargets(entry.turn.id, history) : undefined
       const messages = conversationContext(account.profile!, action.text, activeNotes, history,
         undefined, quote, action.document, event, facts, action.surface,
         disclosure === 'normal' && !entry.accountContext && !limited ? account.customInstructions ?? '' : undefined,
-        disclosure === 'normal' && !entry.accountContext && !limited ? customInstructionsStamp(account) : undefined)
+        disclosure === 'normal' && !entry.accountContext && !limited ? customInstructionsStamp(account) : undefined, quoteTargets)
       const tools = action.text ? nativeTools(action.contextRefs?.filter(r => r.kind === 'tool').map(r => r.id), !!denied) : undefined
       entry.memoryRevision = contextRevision(account)
       if ((entry.turn.message || action.document || attached) && !action.attachments) {
@@ -1005,6 +1007,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           discussion: discussion?.binding.id, discussionProof: discussion?.binding.proof,
           ...(active.length && { active: active.map(row => row.turn.id) }),
           history: history.map(row => ({ id: row.turn.id, ...(row.phase === 'pending' && { pending: true as const }) })),
+          ...(quoteTargets && { quoteTargets: quoteTargets.map(target => target.id) }),
           notes: activeNotes.map(note => note.id), quote: quoteSource, lookup: true, native: true,
           ...(denied && { privateOnly: true }), factsAt: moment, originalBook: disclosure === 'none' ? undefined : action.novelId, factsDigest: readDigest(facts),
           zone: action.zone, situation: limited ? undefined : action.situation, sessionId: disclosure === 'none' ? undefined : action.sessionId,
@@ -1019,7 +1022,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         entry.studioFocus = { novelId: scope, ...(scope && scope === action.novelId && { sessionId: action.sessionId }) }
       }
       draft.clock = { requestedAt: moment, zone: action.zone, surface: action.surface }
-      draft.runtime = { action, active: entry.chatRetry?.active, discussion: discussion?.binding,
+      draft.runtime = { action, active: entry.chatRetry?.active, discussion: discussion?.binding, quoteTargets: quoteTargets?.map(target => target.id),
         ...(origin && { deviceBound: true as const }),
         ...(deviceTarget && { deviceTarget: deviceTarget.turn.id }),
         pendingQuestion: reminder ? account.reminderQuestionId : undefined,
@@ -1224,14 +1227,14 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           entry.version === account.version && !await studio.access(owner)
           ? visibleReceipt(entry, facts.profile ? account.profile?.name : undefined, currentAddress, verified) : ''
       const prose = generated
-      const answer = publicModelAnswer(entry.turn.message ?? '', prose, account.profile?.name, previous)
+      const answer = safeModelEmojiText(publicModelAnswer(entry.turn.message ?? '', prose, account.profile?.name, previous))
       const text = entry.studioOffer && answer ? proposalText(entry.studioOffer, answer) : answer
       entry.context = Boolean(text || valid && entry.sentMessages) && !entry.accountContext
       entry.phase = 'done'
       delete entry.studioFocus
       if (!text || entry.studioOffer && entry.studioOffer.deadline <= now()) delete entry.studioOffer
       delete entry.offeredHelp
-      const reaction = !entry.tools && !!text && inkReaction.shape.emoji.safeParse(text).success
+      const reaction = !entry.tools && !!text && hasInkEmojiAsset(text) && inkReaction.shape.emoji.safeParse(text).success
       const deliveredOnly = entry.sentMessages && (empty || proof.completedEmpty) && !proof.refundedQuota && !hold.disputed
       entry.turn.reply = valid ? presentTools(entry, reaction ? { text: '', reaction: text } : text ? { text } : deliveredOnly ? { text: '' } : unanswered) : unanswered
       if (entry.studioOffer) {
@@ -2023,6 +2026,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           const turn = { id, at: new Date(moment).toISOString(), reply: { text: a.text === defaultReminderSubject ? defaultReminderSubject + '。' : '到约好的时间了。' + a.text } }
           const next = nextReminder(a, moment)
           await publish(tx, { turn, version: account.version, epoch: account.epoch, phase: 'done', notification: 'agreed',
+            context: true, memoryRevision: contextRevision(account),
             trace: startTrace('notice', moment),
             ...(next && { recurringId: a.id }), scope: a.novelId, fingerprint: hash(a.id) }, now())
           if (next) retained.push({ ...a, due: next, latestDelivery: id })

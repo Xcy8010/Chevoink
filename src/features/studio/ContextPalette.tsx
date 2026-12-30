@@ -1,4 +1,4 @@
-import {useLayoutEffect,useState,useEffect,useRef} from 'react'
+import {useLayoutEffect,useState,useEffect,useRef,type ReactNode} from 'react'
 import {BookOpen,Paperclip,Globe2,Image,Smile,PenLine,BookMarked,Wrench,Bot,Target,ChevronLeft,Library,Settings2,FileText,Layers,NotebookPen,Sparkles,Check,Search,X,type LucideIcon} from 'lucide-react'
 import {studioInert,useStudioPresence} from './components/use-studio-presence'
 import {fetchContextOptions} from './agent/agentApi'
@@ -8,7 +8,7 @@ import type {ContextComposer} from './use-context-composer'
 type Row = {label:string; icon:LucideIcon; hint?:string; disabled?:boolean; action:()=>void; group?:string; color?:string;alias?:string}
 type Props = {
   control:ContextComposer; novelId?:string; composing:boolean; ink?:boolean; busy?:boolean
-  emojis?:()=>Promise<string[][]>;file:()=>void; image:()=>void; goal?:()=>void
+  emojis?:()=>Promise<string[][]>;renderEmoji?:(face:string)=>ReactNode;file:()=>void; image:()=>void; goal?:()=>void
   blockWeb?:boolean; blockSubagent?:boolean; imageFull?:boolean; fileFull?:boolean
 }
 
@@ -219,7 +219,7 @@ function PaletteBody(props:Props & {closing:boolean}){
     {confirm&&<strong>{confirm.question}</strong>}
     {emoji&&<div className="emoji-choices">{entries.map((r,i)=>
       <button key={i} type="button" title={r.hint} aria-label={r.hint??r.label} data-highlight={selected===r||undefined}
-        onClick={()=>{if(!pending)r.action()}}>{r.label}</button>)}</div>}
+        onClick={()=>{if(!pending)r.action()}}>{r.hint&&props.renderEmoji?props.renderEmoji(r.label):r.label}</button>)}</div>}
     {!emoji&&entries.map((r,i)=>{
       const group=r.group??'添加'
       return <div key={i+'-'+r.label}>

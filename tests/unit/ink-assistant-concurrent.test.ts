@@ -107,7 +107,7 @@ describe('independent messages in one assistant conversation', () => {
     expect(f.store.read().charges).toHaveLength(2)
     await f.say('对，他不敢拆')
     const context = f.model.prepare.mock.calls.at(-1)![0].messages.map(m => m.content)
-    expect(context).toEqual(expect.arrayContaining(parts))
+    expect(context).toEqual(expect.arrayContaining(parts.map(text => expect.stringContaining(text))))
   })
 
   it.each([

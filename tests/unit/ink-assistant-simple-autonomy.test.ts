@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { command, fixture, iso, origin } from './ink-assistant.fixture.js'
+import { command, fixture, iso, origin, receipt } from './ink-assistant.fixture.js'
 import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { relativeReminderDue } from '../../api/lib/ink-assistant/schedule-clock.js'
 
@@ -21,6 +21,51 @@ describe('ordinary autonomous one-off reminders', () => {
     expect(arrivals).toHaveLength(1)
     expect((await f.view()).turns.find(t => t.id === arrivals[0].turnId)?.reply.text).toBe('时间到啦。')
   })
+  it('keeps previous assistant reactions and real reminder arrivals without reviving an agreement', async () => {
+    const f = fixture()
+    await f.adopt()
+    const first = command({ kind: 'chat', text: '五分钟后叫我', zone: 'Asia/Shanghai' })
+    queueTools(f, [[discover('reminder_create')], [nativeCall('reminder_create', { afterSeconds: 300 })]], '五分钟后喊你。')
+    await f.service.execute('a', first)
+    f.state.now += 420_000
+    const [arrival] = await f.service.due()
+    await f.store.locked('a', async tx => {
+      const row = (await tx.entry(arrival.turnId))!
+      delete row.context
+      await tx.save(row)
+    })
+    f.state.now += 85 * 60_000
+    f.post.mockResolvedValueOnce(receipt('😘'))
+    await f.say('😍')
+    const messages = f.model.prepare.mock.calls.at(-1)![0].messages
+    expect(messages.at(-1)).toEqual({ role: 'user', content: '😍' })
+    expect(messages).toContainEqual({ role: 'assistant', content: '[' + iso(420_000) + '，定时提醒已发送] 时间到啦。' })
+    expect(f.store.read().account.agreements).toEqual([])
+    await f.say('你好')
+    expect(f.model.prepare.mock.calls.at(-1)![0].messages).toContainEqual({ role: 'assistant', content: '[对用户消息的表情回应] 😘' })
+  })
+
+  it.each(['no delivery', 'no archive', 'other scope', 'memory disabled'] as const)('does not recall reminder rows outside legitimate history: %s', async mode => {
+    const f = fixture()
+    await f.adopt()
+    queueTools(f, [[discover('reminder_create')], [nativeCall('reminder_create', { afterSeconds: 300 })]], '好的。')
+    await f.say('五分钟后叫我')
+    f.state.now += 420_000
+    const [arrival] = await f.service.due()
+    await f.store.locked('a', async tx => {
+      const row = (await tx.entry(arrival.turnId))!
+      delete row.context
+      if (mode === 'no delivery') delete row.replySequence
+      if (mode === 'no archive') row.noArchive = true
+      if (mode === 'other scope') row.scope = 'other-book'
+      if (mode === 'memory disabled') tx.account.assistantMemoryDisabled = true
+      await tx.save(row)
+    })
+    await f.say('你好')
+    expect(f.model.prepare.mock.calls.at(-1)![0].messages.some(m => m.role === 'assistant' && m.content.includes('定时提醒已发送'))).toBe(false)
+    expect(f.store.read().account.agreements).toEqual([])
+  })
+
   it('uses the trusted original instant and real civil zone across a clock change', () => {
     expect(relativeReminderDue('2026-03-08T01:59:00-05:00', 300, 'America/New_York')).toEqual({
       due: '2026-03-08T07:04:00.000Z', zone: 'America/New_York',

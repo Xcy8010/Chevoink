@@ -56,7 +56,7 @@
 
 :host([data-studio-pocket]) .sheet.wide .thread .history .bubble .content{font-size:inherit;line-height:inherit}
 
-:host([data-studio-pocket]) .sheet.wide .thread footer{padding:0 var(--gap-x,22px);margin:0;background:transparent}
+:host([data-studio-pocket]) .sheet.wide .thread footer{padding:0 var(--gap-x,22px);margin:0 auto;background:transparent}
 
 /* The thread stays the same height while the independent inspector passes
      over the tab bar. This also keeps the original reading offset intact. */
@@ -246,10 +246,10 @@
 :host([data-studio-pocket]) .sheet.wide .thread .composeLine .ink-compose-hint[hidden]{
    display:block!important;pointer-events:none;position:absolute;left:50%;top:calc(50% - 2px);
    transform:translate(-50%,-50%);white-space:nowrap;font-size:17px;line-height:26px;color:var(--ink-secondary,#b1b1b1);
-   transition:transform var(--bar-duration) var(--ease),opacity .135s
+   transition:left var(--bar-duration) var(--ease),transform var(--bar-duration) var(--ease),opacity .135s
  }
 
-:host([data-studio-pocket]) .sheet.wide .thread .composeLine textarea:is(:focus,:not(:placeholder-shown))+.ink-compose-hint[hidden]{/* The thread is the stable inline-size container. Keep the centre fixed while footer padding animates. */transform:translate(calc(max(10px,var(--gap-x,22px) - 7px) + 60px - 50cqw),-50%)}
+:host([data-studio-pocket]) .sheet.wide .thread .composeLine textarea:is(:focus,:not(:placeholder-shown))+.ink-compose-hint[hidden]{/* 44px attachment, 2px line gap, 6px input inset, then a 6px caret gap. */left:58px;transform:translate(0,-50%)}
 
 :host([data-studio-pocket]) .sheet.wide .thread .composeLine textarea:not(:placeholder-shown)+.ink-compose-hint[hidden]{opacity:0;transition-duration:0s}
 

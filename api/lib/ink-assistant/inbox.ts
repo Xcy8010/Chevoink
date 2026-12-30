@@ -77,7 +77,7 @@ async function movePreview(tx: ControlJournal, origin: RecordEntry, next: Record
 // its request is outside this page. Effects and reconciliation stay solely
 // on the originating record. A private preview is moved, never duplicated.
 export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: InkReply, at: number,
-  side: InkSource['side'] | null, sequence: number, notification?: 'attention', id: string = randomUUID(), modelMessage = false) {
+  side: InkSource['side'] | null, sequence: number, notification?: 'attention', id: string = randomUUID(), modelMessage = false, quoted?: RecordEntry) {
   const next: RecordEntry = {
     phase: 'done', followUp: true, scope: origin.scope, epoch: origin.epoch, version: origin.version,
     ...(modelMessage && { chatBubbles: true, modelMessageOf: origin.turn.id }),
@@ -85,7 +85,7 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
     replySequence: sequence, ...(notification && { notification }), fingerprint: 'reply:' + id,
     turn: {
       id, at: new Date(at).toISOString(), replyAt: new Date(at).toISOString(), reply,
-      ...(side && { replyTo: { turnId: origin.turn.id, side } }),
+      ...(side ? { replyTo: { turnId: origin.turn.id, side } } : quoted && { replyTo: { turnId: quoted.turn.id, side: 'user' as const } }),
       ...(side && side !== 'ink' && { resultOf: origin.turn.id }),
     },
   }
@@ -93,7 +93,7 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
   if (reply.component?.kind === 'action' && origin.actionOffer) next.actionOffer = origin.actionOffer
   if (reply.component?.kind === 'studio' && origin.studioOffer) next.studioOffer = origin.studioOffer
   if (origin.verifiedReward && reply === origin.turn.reply) next.verifiedReward = true
-  inheritAccess(next, [origin])
+  inheritAccess(next, quoted ? [origin, quoted] : [origin])
   if (next.turn.resultOf && reply === origin.turn.reply) await movePreview(tx, origin, next, at)
   await tx.save(next)
   latestDelivery(tx.account, sequence, id, 'ink', next.turn.at)
@@ -103,13 +103,13 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
 
 /** One charged provider receipt and tool-call ID identify one owner-local delivery. */
 export async function sendConversationalMessage(tx: ControlJournal, origin: RecordEntry,
-  request: string, call: string, reply: InkReply, at: number) {
+  request: string, call: string, reply: InkReply, at: number, quoted?: RecordEntry) {
   const bytes = createHash('sha256').update(JSON.stringify([origin.turn.id, request, call])).digest()
   bytes[6] = (bytes[6] & 15) | 80
   bytes[8] = (bytes[8] & 63) | 128
   const hex = bytes.subarray(0, 16).toString('hex')
   const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
-  if (!await tx.entry(id)) await followUp(tx, origin, reply, at, null, delivered(tx.account), undefined, id, true)
+  if (!await tx.entry(id)) await followUp(tx, origin, reply, at, null, delivered(tx.account), undefined, id, true, quoted)
   origin.sentMessages = true
   return id
 }

@@ -412,7 +412,7 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
             node.append(text)
           } else if (body) {
             const content = labels?.length ? labeledMessage(document, body, labels) : inkMessage(document, body)
-            if (who === 'ink' && !labels?.length) renderInlineEmoji(content)
+            renderInlineEmoji(content, Boolean(labels?.length))
             node.append(content)
           }
           if (final) result(node, reply, events, cleanups)
