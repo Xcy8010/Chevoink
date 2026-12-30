@@ -30,8 +30,8 @@ powershell -File scripts/prepare-android-source.ps1 -InstallDependencies
 powershell -File scripts/build-android-release.ps1
 ```
 
-当前版本的构建文件：`android/app/build/outputs/apk/release/chevoink-v1.1.0.apk`（code 27）；验证后复制为
-`artifacts/android/chevoink-v1.1.0-<sha256前12位>.apk`。这些脚本不会上传或发布。
+当前版本的构建文件：`android/app/build/outputs/apk/release/chevoink-v1.1.1.apk`（code 28）；验证后复制为
+`artifacts/android/chevoink-v1.1.1-<sha256前12位>.apk`。这些脚本不会上传或发布。
 旧 `app-release.apk` 是签名基线，不能覆盖。完整前置条件见 `release/ANDROID-HANDOFF.md`。
 
 1.0.8 修复阅读全屏切换的系统栏恢复，并按 WebView 实际剩余安全区处理挖孔、横竖屏及系统栏变化；
@@ -75,6 +75,8 @@ CSS fallback，不改其 listener；保留自定义、IME 与相对方向 paddin
 1.0.23 同步本轮创作区和小墨交互修复；此次发布要求旧安卓版本更新后继续使用。
 
 1.1.0 改善横竖屏切换时的首帧衔接，减少平板侧栏闪动。配合新版网页，固定顶栏下的发现和社区内容不再被遮挡，横屏发现页沿用桌面布局和动画。
+
+1.1.1 配合新版网页，修复竖屏「更多」页长按拖动排序时手势中断的问题，改善首次向左或向右滑动切换小墨页面时的流畅度。
 
 ## 签名配置（不入库）
 
