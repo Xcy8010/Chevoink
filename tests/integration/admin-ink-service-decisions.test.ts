@@ -150,7 +150,9 @@ describe.runIf(available)('小墨确认卡到后台的真实事务证据', () =>
       const read = (id: string) => readInkRun(db, owner, id, now)
       const countCharges = () => db.$queryRaw`SELECT count(*)::int AS n FROM ink_assistant_charges WHERE owner=${owner}`
       await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
-      const nickname = 'Nova' + owner.slice(-8)
+      // Random hexadecimal UUID tails can contain six consecutive digits, correctly
+      // rejected by the public-profile privacy guard. Map digits injectively to letters.
+      const nickname = 'Nova' + owner.slice(-12).replace(/\d/g, digit => String.fromCharCode(103 + Number(digit)))
       const original = await db.user.findUniqueOrThrow({ where: { id: owner }, select: { nickname: true } })
       queueTools(f, [[nativeCall('account_profile_update', { nickname })]], '请确认。')
       const chat = command({ kind: 'chat', text: '把我的墨域账号公开昵称改成' + nickname + '。' })
@@ -208,6 +210,27 @@ describe.runIf(available)('小墨确认卡到后台的真实事务证据', () =>
       await db.$executeRaw`UPDATE ink_assistant_turns SET data=jsonb_set(data,'{fingerprint}','"other"')
         WHERE owner=${owner} AND id=${denied.id}::uuid`
       expect((await read(chat.id)).decisions.map(item => item.runId)).toEqual([accept.id])
+    })), 45000)
+
+  it('does not create a public-profile confirmation for a nickname with a private-looking numeric sequence', () =>
+    withWriter(owner => temporaryJournal(owner, async db => {
+      const f = fixture()
+      const store = postgresInkStore(db)
+      const studio = studioBridge(db)
+      const account = vi.fn(studio.account)
+      const service = createInkService({ ...f, store, studio: { ...studio, account, plan: f.studio.plan }, now: () => ++f.state.now })
+      await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+      const original = await db.user.findUniqueOrThrow({ where: { id: owner }, select: { nickname: true, updatedAt: true } })
+      const nickname = 'Nova123456'
+      queueTools(f, [[nativeCall('account_profile_update', { nickname })]], '未修改。')
+      const chat = command({ kind: 'chat', text: '把我的墨域账号公开昵称改成' + nickname + '。' })
+      const reply = await service.execute(owner, chat)
+      expect(reply.component?.kind).not.toBe('action')
+      const source = await store.locked(owner, tx => tx.entry(chat.id))
+      expect(source?.actionOffer).toBeUndefined()
+      expect(source?.tools?.steps).toContainEqual(expect.objectContaining({ name: 'account_profile_update', state: 'failed' }))
+      expect(account).not.toHaveBeenCalled()
+      expect(await db.user.findUniqueOrThrow({ where: { id: owner }, select: { nickname: true, updatedAt: true } })).toEqual(original)
     })), 45000)
 
   it('proves an account version refusal without a permission stub or a new assistant message', () =>
