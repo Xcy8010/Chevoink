@@ -117,6 +117,33 @@ Use model assignments to select models and reasoning levels per task, either for
 
 Long-running tasks record their actual progress and can resume the original task after recoverable interruptions. On the official service, eligible plans can keep already-started cloud Agent tasks running after the client closes. If you lose the connection, reopen the original conversation and check its status before sending another request. Use **Continue** for a paused task. See the [Agent 5.0 engineering notes](./docs/ENGINEERING.en.md) for verified behavior and known limitations.
 
+## Meet Xiaomo, your personal assistant
+
+Xiaomo is a personal AI assistant within Chevoink, distinct from the writing Agent. Talk through ideas, keep track of preferences and commitments, find information across novels, delegate creative work and follow its progress. Xiaomo is your companion, not a character tied to a single story.
+
+| Capability | What you can do |
+| --- | --- |
+| Everyday conversation | Chat naturally, dictate text, quote messages, and customize Xiaomo's name and appearance. |
+| Long-term memory | Keep selected names, preferences and commitments. View, correct, forget or disable long-term memory; changing appearance does not replace the assistant or its conversation. |
+| Cross-work collaboration | Find works and conversations, check recent progress, delegate a defined task to the appropriate writing Agent and review the result. |
+| Reminders and activity | Set reminders, follow related tasks, activity, files and messages, and receive completion or error notifications. |
+| Writing and community | With appropriate permissions, create works, research, generate images, check notifications and prepare comments or private messages. |
+
+**Try asking Xiaomo:**
+
+- “Where did I leave off in Night Voyage?”
+- “Ask the first-draft conversation for Night Voyage to check the timeline in the first three chapters. Just list the issues.”
+- “Remind me tomorrow at eight in the evening to outline the next volume.”
+- “Call me Mo from now on. Remember that I prefer natural dialogue.”
+
+Open Xiaomo from the desktop workspace sidebar or mobile workspace navigation. Choose a name and appearance, then start chatting. Switch back to Workspace or Writing whenever you are ready to continue the story.
+
+Everyday chat has a separate usage allowance from creative work. Delegated writing, online research and image generation use the applicable creative allowance. Operations that require authorization display their target and content before execution. Use the actual conversation and activity records to check results; avoid repeating a request whose status is still unresolved.
+
+### Input and alerts
+
+Xiaomo supports text, on-device voice dictation, quoted messages and attachments. Notification sounds, volume and mute settings are configurable; playback depends on device and browser permissions.
+
 <details>
 <summary>View Agent and Xiaomo runtime flows and system architecture</summary>
 
@@ -219,33 +246,6 @@ flowchart LR
 ```
 
 </details>
-
-## Meet Xiaomo, your personal assistant
-
-Xiaomo is a personal AI assistant within Chevoink, distinct from the writing Agent. Talk through ideas, keep track of preferences and commitments, find information across novels, delegate creative work and follow its progress. Xiaomo is your companion, not a character tied to a single story.
-
-| Capability | What you can do |
-| --- | --- |
-| Everyday conversation | Chat naturally, dictate text, quote messages, and customize Xiaomo's name and appearance. |
-| Long-term memory | Keep selected names, preferences and commitments. View, correct, forget or disable long-term memory; changing appearance does not replace the assistant or its conversation. |
-| Cross-work collaboration | Find works and conversations, check recent progress, delegate a defined task to the appropriate writing Agent and review the result. |
-| Reminders and activity | Set reminders, follow related tasks, activity, files and messages, and receive completion or error notifications. |
-| Writing and community | With appropriate permissions, create works, research, generate images, check notifications and prepare comments or private messages. |
-
-**Try asking Xiaomo:**
-
-- “Where did I leave off in Night Voyage?”
-- “Ask the first-draft conversation for Night Voyage to check the timeline in the first three chapters. Just list the issues.”
-- “Remind me tomorrow at eight in the evening to outline the next volume.”
-- “Call me Mo from now on. Remember that I prefer natural dialogue.”
-
-Open Xiaomo from the desktop workspace sidebar or mobile workspace navigation. Choose a name and appearance, then start chatting. Switch back to Workspace or Writing whenever you are ready to continue the story.
-
-Everyday chat has a separate usage allowance from creative work. Delegated writing, online research and image generation use the applicable creative allowance. Operations that require authorization display their target and content before execution. Use the actual conversation and activity records to check results; avoid repeating a request whose status is still unresolved.
-
-### Input and alerts
-
-Xiaomo supports text, on-device voice dictation, quoted messages and attachments. Notification sounds, volume and mute settings are configurable; playback depends on device and browser permissions.
 
 ## Download and install
 
