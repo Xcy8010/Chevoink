@@ -6,6 +6,10 @@
 
 ## 发布后的自动回收
 
+回收器仍以 ubuntu 身份运行。若同 UID 的非 Node 进程拒绝读取工作目录、文件描述符或映射，仅将 PID 和进程目录 inode 交给主机独立安装的 [只读检查器](../deploy/check-copy-references.py)。管理员须核对正式源码摘要并将其安装到 `/usr/local/libexec/chevoink-check-copy-references.py`，文件和父目录均由 root 管理且不可由组或其他用户写入。固定调用为 `sudo -n -- /usr/bin/python3 -I -S /usr/local/libexec/chevoink-check-copy-references.py`。不授权执行应用目录中的特权代码，不降低系统进程保护。
+
+检查器仅接受同挂载命名空间、根目录与工作目录均为系统根的指定系统服务，核对可执行文件、打开文件、映射和进程身份。普通检查仍核对命令行。缺少工具、权限不足、超时、占用或身份不符均阻止回收。遇到 `COPY_PROTECTED_SERVICE_UNVERIFIED` 时核对安装和服务引用后重新预演，不能重放部署。
+
 仅在匹配的 Linux 主机、固定 Node 版本、运行用户及当前发布目录下，以下入口输出预演。它会非阻塞获取既有发布锁，核实父进程、命令行和内核锁记录。缺少条件时跳过。不会创建隔离区、登记 UUID、恢复挂起操作或删除文件。
 
 ```sh

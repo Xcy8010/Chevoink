@@ -1286,6 +1286,75 @@ test('orphan review refuses mismatched source and never infers authority from a 
   assert(fs.existsSync(f.cache))
 })
 
+if (process.platform === 'linux') test('protected-service checker rejects unknown executables, stale inodes, open files and mappings', t => {
+  const script = fileURLToPath(new URL('../deploy/check-copy-references.py', import.meta.url))
+  const f = fixture(t)
+  const probe = spawnSync('/usr/bin/python3', ['-I', '-S', '-c', `
+import mmap, os, runpy, sys
+check = runpy.run_path(sys.argv[1])['check']
+scope = check.__globals__
+pid = str(os.getpid()).encode()
+inode = os.stat('/proc/self').st_ino
+os.chdir('/')
+assert not check(pid, inode)
+scope['SERVICE_UID'] = os.getuid()
+scope['SERVICES'] = {os.readlink(b'/proc/self/exe')}
+scope['ROOT'] = os.fsencode(sys.argv[2])
+assert not check(pid, inode + 1)
+assert check(pid, inode)
+with open(sys.argv[2] + '/sample', 'wb+') as stream:
+    stream.write(b'x')
+    stream.flush()
+    assert not check(pid, inode)
+    mapping = mmap.mmap(stream.fileno(), 1, access=mmap.ACCESS_READ)
+assert not check(pid, inode)
+mapping.close()
+assert check(pid, inode)
+`, script, f.old], { encoding: 'utf8' })
+  assert.equal(probe.status, 0, probe.stderr)
+  assert.equal(probe.stdout, '')
+})
+
+test('only a verified protected service can supplement a denied same-uid read', async t => {
+  const { syncBuiltinESMExports } = await import('node:module')
+  const { default: native } = await import('node:fs')
+  const f = fixture(t), proc = path.join(f.base, 'proc'), pid = path.join(proc, '237')
+  fs.mkdirSync(pid, { recursive: true })
+  fs.writeFileSync(path.join(pid, 'status'), 'State:\tS\nUid:\t' + f.options.uid + '\n')
+  fs.writeFileSync(path.join(pid, 'comm'), 'sshd')
+  fs.writeFileSync(path.join(pid, 'cmdline'), 'sshd\0' + f.old + '\0')
+  let denyCwd = true
+  const original = native.readlinkSync
+  const stub = t.mock.method(native, 'readlinkSync', (pathName, ...args) => {
+    if (pathName === path.join(pid, 'cwd') && denyCwd) throw Object.assign(new Error(), { code: 'EACCES' })
+    if (pathName === path.join(pid, 'fd', '4')) throw Object.assign(new Error(), { code: 'EPERM' })
+    return original(pathName, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    const read = verify => readProcessReferences(f.options.uid, proc, verify)
+    assert.throws(() => read(), { code: 'COPY_PROCESS_SNAPSHOT_UNAVAILABLE' })
+    assert.throws(() => read(() => false), { code: 'COPY_PROTECTED_SERVICE_UNVERIFIED' })
+    const snapshot = read(rows => {
+      assert.deepEqual(rows, ['237 ' + fs.statSync(pid, { bigint: true }).ino])
+      return true
+    })
+    assert.equal(pruneApplicationCopies({ ...f.options, processes: () => snapshot }).skipped[0].reason, 'COPY_PROCESS_REFERENCE')
+    fs.writeFileSync(path.join(pid, 'comm'), 'node')
+    assert.throws(() => read(() => true), { code: 'COPY_NODE_PROCESS_UNREADABLE' })
+    fs.writeFileSync(path.join(pid, 'comm'), 'sshd')
+    fs.writeFileSync(path.join(pid, 'cmdline'), 'sshd\0')
+    link(f.old, path.join(pid, 'cwd'))
+    fs.mkdirSync(path.join(pid, 'fd'))
+    fs.writeFileSync(path.join(pid, 'fd', '4'), '')
+    denyCwd = false
+    assert.equal(read(() => true)[0].cwd, f.old)
+  } finally {
+    stub.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
 for (const otherUid of [true, false]) test('cannot ignore unreadable live ' + (otherUid ? 'foreign Node' : 'same uid') + ' references', t => {
   const f = fixture(t), proc = path.join(f.base, 'proc'), pid = path.join(proc, '237')
   fs.mkdirSync(pid, { recursive: true })

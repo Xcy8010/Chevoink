@@ -6,6 +6,10 @@ This describes repository behavior and a proposed migration requiring separate a
 
 ## Automatic post-release retention
 
+The pruner runs as ubuntu. A permission denial on a same-UID non-Node process working directory, descriptors or mappings sends only its PID and proc directory inode to the separately installed [read-only checker](../deploy/check-copy-references.py). An administrator must verify its release digest and install it at `/usr/local/libexec/chevoink-check-copy-references.py`. Root owns the file and parent directories with no group or other write access. The fixed invocation is `sudo -n -- /usr/bin/python3 -I -S /usr/local/libexec/chevoink-check-copy-references.py`. Never elevate application-directory code or weaken host process protections.
+
+The checker accepts only designated system services with the same mount namespace, system root and working directory at root. It verifies executable identity, descriptors, mappings and process identity. The normal command-line checks still apply. Missing tools, permission failures, timeouts, references or mismatches block pruning. For `COPY_PROTECTED_SERVICE_UNVERIFIED`, check installation and service references before another preview. Never replay deployment.
+
 On the designated Linux host, under the pinned Node version and user in the current deployment directory, this command previews the operation. It takes the existing release lock without waiting and verifies the parent process, command line and kernel lock record. Missing prerequisites cause a skip. Preview creates no quarantine or operation ID and never resumes or deletes anything.
 
 ```sh

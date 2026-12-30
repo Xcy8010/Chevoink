@@ -477,13 +477,24 @@ function checkReferences(dependencies, name, targets) {
     if (link.source !== name && targets.some(target => within(target, link.target))) fail('COPY_DEPENDENCY_REFERENCE')
   }
 }
-/** All recognized Node processes must be inspectable. Other readable same-UID
- * processes also protect references. Raw command lines never enter receipts or CLI output. */
-export function readProcessReferences(uid, proc = '/proc') {
-  const result = []
+// Only the separately installed, administrator-owned reader runs privileged.
+// No script content, paths or command lines are supplied by the application.
+function verifyProtectedServices(rows) {
+  const result = spawnSync('/usr/bin/sudo', ['-n', '--', '/usr/bin/python3', '-I', '-S',
+    '/usr/local/libexec/chevoink-check-copy-references.py'], {
+    input: rows.join('\n'), encoding: 'utf8', timeout: 5000, maxBuffer: 1024, cwd: '/',
+    env: { PATH: '/usr/bin:/bin' },
+  })
+  return !result.error && result.status === 0 && result.stdout === 'verified-v1\n'
+}
+
+/** All Node processes must remain directly inspectable. Commands are never logged. */
+export function readProcessReferences(uid, proc = '/proc', verify) {
+  const result = [], denied = []
   for (const name of fs.readdirSync(proc).filter(value => /^[1-9]\d*$/.test(value))) {
     const base = path.join(proc, name)
     try {
+      const inode = verify ? stat(base)?.ino : undefined
       const status = fs.readFileSync(path.join(base, 'status'), 'utf8')
       if (/^State:\s+Z/m.test(status)) continue
       const owner = Number(/^Uid:\s+(\d+)/m.exec(status)?.[1])
@@ -499,13 +510,10 @@ export function readProcessReferences(uid, proc = '/proc') {
       }
       if (argsError) fail(node ? 'COPY_NODE_PROCESS_UNREADABLE' : 'COPY_PROCESS_SNAPSHOT_UNAVAILABLE')
       let cwd
-      try { cwd = fs.readlinkSync(path.join(base, 'cwd')).replace(/ \(deleted\)$/, '') } catch {
-        if (stat(path.join(base, 'status')) && !/^State:\s+Z/m.test(fs.readFileSync(path.join(base, 'status'), 'utf8'))) fail(node ? 'COPY_NODE_PROCESS_UNREADABLE' : 'COPY_PROCESS_SNAPSHOT_UNAVAILABLE')
-        continue
-      }
       const values = (args ?? []).map(value => { try { const part = value.slice(value.indexOf('file://'));return part.startsWith('file://') ? fileURLToPath(part) : value } catch { return value } })
       const paths = new Set([executable])
       try {
+        cwd = fs.readlinkSync(path.join(base, 'cwd')).replace(/ \(deleted\)$/, '')
         for (const fd of fs.readdirSync(path.join(base, 'fd'))) {
           try {
             const target = fs.readlinkSync(path.join(base, 'fd', fd))
@@ -516,9 +524,14 @@ export function readProcessReferences(uid, proc = '/proc') {
           const mapped = /^\S+\s+\S+\s+\S+\s+\S+\s+\d+\s+(.+)$/.exec(line)?.[1]
           if (mapped && path.isAbsolute(mapped)) paths.add(mapped.replace(/ \(deleted\)$/, ''))
         }
-      } catch {
-        if (stat(path.join(base, 'status')) && !/^State:\s+Z/m.test(fs.readFileSync(path.join(base, 'status'), 'utf8'))) fail('COPY_PROCESS_SNAPSHOT_UNAVAILABLE')
-        continue
+      } catch (error) {
+        if (!stat(path.join(base, 'status')) || /^State:\s+Z/m.test(fs.readFileSync(path.join(base, 'status'), 'utf8'))) continue
+        if (node && cwd === undefined) fail('COPY_NODE_PROCESS_UNREADABLE')
+        if (node || !inode || !['EACCES', 'EPERM'].includes(error.code)) fail('COPY_PROCESS_SNAPSHOT_UNAVAILABLE')
+        denied.push(name + ' ' + inode)
+        // The reader verifies cwd is / and checks every descriptor and mapping.
+        // Preserve normal command-line and root-link checks for this process.
+        cwd ??= '/'
       }
       result.push({ pid: Number(name), cwd, args: values, node, paths: [...paths] })
     } catch (error) {
@@ -527,6 +540,7 @@ export function readProcessReferences(uid, proc = '/proc') {
       fail('COPY_PROCESS_SNAPSHOT_UNAVAILABLE')
     }
   }
+  if (denied.length && verify(denied) !== true) fail('COPY_PROTECTED_SERVICE_UNVERIFIED')
   return result
 }
 function environment(options) {
@@ -1158,7 +1172,7 @@ function main() {
       || JSON.stringify(fs.readFileSync(`/proc/${process.ppid}/cmdline`).toString('utf8').split('\0').filter(Boolean)) !== JSON.stringify([flock, ...argumentsForChild])
       || !lockIsHeld(fs.readFileSync('/proc/locks', 'utf8'), process.ppid, stat(lock))) fail('COPY_RELEASE_LOCK_UNVERIFIED')
     const result = pruneApplicationCopies({ root: productionRoot, uid: 1000, apply, reviewId, approval,
-      processes: () => readProcessReferences(1000), mountinfo: () => fs.readFileSync('/proc/self/mountinfo', 'utf8') })
+      processes: () => readProcessReferences(1000, '/proc', verifyProtectedServices), mountinfo: () => fs.readFileSync('/proc/self/mountinfo', 'utf8') })
     process.stdout.write(JSON.stringify(result) + '\n')
     if (result.status === 'skipped' || result.operations?.some(item => item.state === 'deferred')) process.exitCode = 1
   } catch (error) { process.stdout.write(JSON.stringify({ status: 'skipped', reason: code(error) }) + '\n');process.exitCode = 1 }
