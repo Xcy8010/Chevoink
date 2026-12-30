@@ -71,6 +71,7 @@ export function useMoreDrag(ids:string[],owner:string|undefined,active:boolean){
     const scroller=root?.parentElement
     if(!active||!root||!scroller)return
     const cards=Array.from(root.querySelectorAll<Card>('button[data-tile]'))
+    const adjacent=!!root.closest('[data-pocket-adjacent]')
     let hold:Hold|undefined
 
     const save=(from:number,to:number)=>{
@@ -189,8 +190,11 @@ export function useMoreDrag(ids:string[],owner:string|undefined,active:boolean){
     }
     const touchMove=(e:TouchEvent)=>{
       if(!hold?.touch)return
-      if(e.touches.length!==1||e.touches[0].identifier!==hold.id||!e.cancelable){abort();return}
-      if(hold.drag)e.preventDefault()
+      if(e.touches.length!==1||e.touches[0].identifier!==hold.id){abort();return}
+      // A non-blocking WebView sample is not a cancellation of a lifted
+      // tile. The system sends touchcancel when it takes the gesture.
+      if(!e.cancelable&&(!adjacent||!hold.drag)){abort();return}
+      if(hold.drag&&e.cancelable)e.preventDefault()
       move(e.touches[0])
     }
     const touchEnd=(e:TouchEvent)=>{
@@ -203,7 +207,14 @@ export function useMoreDrag(ids:string[],owner:string|undefined,active:boolean){
       const card=cardFor(e)
       if(card&&!hold)start(card,e.pointerId,e,false)
     }
-    const pointerMove=(e:PointerEvent)=>{if(hold&&!hold.touch&&hold.id===e.pointerId)move(e)}
+    const pointerMove=(e:PointerEvent)=>{
+      if(!hold)return
+      // WebView can coalesce touchmove separately from pointermove. Both
+      // feed the same frame; only touchend may commit a touch drag.
+      if(hold.touch){
+        if(adjacent&&hold.drag&&e.pointerType==='touch'&&e.isPrimary)move(e)
+      }else if(hold.id===e.pointerId)move(e)
+    }
     const pointerEnd=(e:PointerEvent)=>{if(hold&&!hold.touch&&hold.id===e.pointerId)end()}
     const pointerCancel=(e:PointerEvent)=>{if(hold&&!hold.touch&&hold.id===e.pointerId)abort()}
     const key=(e:KeyboardEvent)=>{

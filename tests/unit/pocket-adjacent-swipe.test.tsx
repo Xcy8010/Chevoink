@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { usePocketNavigation } from '@/features/studio/use-pocket-navigation'
+import { useMoreDrag } from '@/features/studio/MoreDrag'
 import { useStudioMobileSwipe } from '@/features/studio/components/use-studio-mobile-swipe'
 
 let native = true, tablet = false, phone = true
@@ -55,10 +56,11 @@ function setup(initial:'assistant'|'editor'='editor',opts:{full?:boolean;width?:
   const [drawer,setDrawer]=useState(false)
   const nav=usePocketNavigation({owner,view,select:setView,ink:{full,open:()=>setFull(true),leave:()=>setFull(false),unread:0},drawer,menu:setDrawer,settings:!!opts.settings})
   const primary=useStudioMobileSwipe(native,view,drawer,setDrawer,setView,{enabled:nav.adjacentEnabled,page:nav.active,blocked:nav.adjacentBlocked,change:nav.change})
+  const drag=useMoreDrag(['chapter','cover'],owner,nav.active==='tools')
   return <div ref={primary.workspace} className="studio-workspace" data-pocket-adjacent={nav.adjacentEnabled||undefined} data-testid="outer" data-active={nav.active} data-drawer={drawer} data-adjacent={nav.adjacentEnabled} {...(nav.adjacentEnabled?primary.handlers:{})}>
    {(['assistant','editor','ink','tools'] as const).map(key=><button key={key} data-testid={'tap-'+key} onClick={()=>nav.change(key)}/>)}
    {(full||nav.adjacentEnabled)&&<InkBody/>}
-   {(nav.adjacentEnabled||!full&&nav.route==="tools")&&<section className="ink-tools" data-mode="tools" data-phase={nav.active==="tools"?"open":"parked"}><div className="ink-browser" data-testid="more"><div className="ink-grid"><button data-tile="chapter">chapter</button></div><input/></div></section>}
+   {(nav.adjacentEnabled||!full&&nav.route==="tools")&&<section className="ink-tools" data-mode="tools" data-phase={nav.active==="tools"?"open":"parked"}><div className="ink-browser" data-testid="more"><div className="ink-grid" ref={drag.grid} onClickCapture={drag.captureClick}>{drag.order.map(key=><button key={key} data-tile={key}>{key}</button>)}</div><input/></div></section>}
    <div ref={primary.root} className="studio-mobile-motion" data-mobile-page={view} {...(!nav.adjacentEnabled?primary.handlers:{})}>
     <div ref={nav.content} className="studio-mobile-motion-main"><div className="studio-mobile-tab-pages"><div className="studio-mobile-tab-page" data-page="assistant" data-testid="agent"><div data-studio-ignore-swipe>deck</div></div><div className="studio-mobile-tab-page" data-page="editor" data-testid="editor"><textarea/></div></div></div>
     <div className="studio-mobile-push-navigation" data-state={drawer?"open":"closed"}><div className="studio-mobile-drawer" id="studio-mobile-navigation" role="dialog" data-quick="yes">sidebar</div></div>
@@ -74,6 +76,30 @@ function setup(initial:'assistant'|'editor'='editor',opts:{full?:boolean;width?:
 }
 function swipe(target:Element,dir:-1|1,width=400){const start=dir===1?width*.35:width*.8,end=dir===1?width*.96:width*.2;pointer(target,'pointerdown',start,300,10);pointer(target,'pointermove',end,300,115);paint();pointer(target,'pointerup',end,300,240);paint();paint()}
 
+it.each(['release','cancel'] as const)('retains a held tile through a non-cancelable WebView move until %s',finish=>{
+ const h=setup('editor',{full:true})
+ fireEvent.click(screen.getByTestId('tap-tools'))
+ const grid=h.more().querySelector('.ink-grid')!
+ const [card,next]=grid.querySelectorAll('button')
+ Object.defineProperty(next,'offsetLeft',{value:160})
+ vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+ try {
+  pointer(card,'pointerdown',125)
+  fireEvent.touchStart(card,{touches:[{identifier:5,clientX:125,clientY:300}]})
+  act(()=>vi.advanceTimersByTime(425))
+  expect(card.dataset.held).toBe('true')
+  pointer(card,'pointermove',285,300,450)
+  fireEvent.touchMove(card,{cancelable:false,touches:[{identifier:5,clientX:285,clientY:300}]})
+  paint()
+  expect(card.dataset.held).toBe('true')
+  expect(card.style.order).toBe('1')
+  if(finish==='cancel')fireEvent.touchCancel(card)
+  else fireEvent.touchEnd(card,{touches:[]})
+  expect(grid.firstElementChild).toBe(finish==='release'?next:card)
+  expect(grid.hasAttribute('data-sorting')).toBe(false)
+  expect(h.active()).toBe('tools')
+ }finally{vi.useRealTimers()}
+})
 it('preserves Agent ↔ writing and navigates every next/previous pocket destination in physical order',()=>{
  const h=setup('assistant');swipe(screen.getByTestId('agent'),-1);expect(h.active()).toBe('editor')
  swipe(h.editor(),-1);expect(h.active()).toBe('ink')

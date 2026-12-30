@@ -132,10 +132,10 @@
   will-change: transform;
 }
 
-.studio-mobile-motion:is([data-swipe-moving], [data-drawer-open='true']) .agent-composer-halo::before {
+.studio-mobile-motion:is([data-swipe-moving]:not([data-swipe-moving='tools']), [data-drawer-open='true']) .agent-composer-halo::before {
   visibility: hidden;
 }
-.studio-mobile-motion:is([data-swipe-moving], [data-drawer-open='true']) .agent-activity-capsule {
+.studio-mobile-motion:is([data-swipe-moving]:not([data-swipe-moving='tools']), [data-drawer-open='true']) .agent-activity-capsule {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -226,7 +226,7 @@
 .studio-workspace[data-pocket-adjacent][data-swipe-moving='tools'] > .studio-mobile-motion > .studio-mobile-motion-main {
   transition: none;
 }
-.studio-workspace[data-pocket-adjacent]:is([data-pocket-active='ink'],[data-pocket-active='tools'],[data-swipe-moving='siblings']) > :is(#ink-studio-outlet,.ink-tools[data-mode='tools']),
+.studio-workspace[data-pocket-adjacent] > :is(#ink-studio-outlet,.ink-tools[data-mode='tools']),
 .studio-workspace[data-pocket-adjacent][data-swipe-moving='siblings'] > .studio-mobile-motion > .studio-mobile-motion-main,
 .studio-workspace[data-pocket-adjacent][data-swipe-moving='drawer'] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked]),.ink-tools[data-mode='tools']) {
   will-change: transform;
