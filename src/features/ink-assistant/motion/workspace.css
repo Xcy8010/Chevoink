@@ -12,6 +12,15 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-linecap:round;st
 :host([data-studio-pocket]) #float[data-studio]{display:var(--ink-pet-slot,none)}
 :host([data-studio-pocket]) #float[data-studio] #buddy{outline-offset:0;border-radius:50%;translate:none!important}
 #buddy{position:absolute;pointer-events:auto;width:var(--size);height:var(--size);touch-action:none;outline-offset:-16px;isolation:isolate;user-select:none;cursor:pointer}
+/* Android WebView can paint its native rectangular long-press highlight over
+   the transparent pet. The painted media belongs to the same gesture target;
+   only suppress browser selection/drag decoration here, not pointer events or
+   the real :focus-visible outline and custom context menu. */
+#buddy[data-native-android],#buddy[data-native-android] *{
+  -webkit-tap-highlight-color:transparent;
+  -webkit-user-select:none;user-select:none;
+  -webkit-touch-callout:none;-webkit-user-drag:none;
+}
 #buddy[data-contact="drag"]{cursor:grabbing}
 @media(prefers-reduced-motion:no-preference){#buddy{transition:opacity .16s ease}}
 #buddy canvas{pointer-events:none;position:absolute;inset:0;width:100%;height:100%}

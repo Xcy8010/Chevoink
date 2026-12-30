@@ -3,6 +3,7 @@ import { useLocation, useNavigationType } from 'react-router-dom'
 import { usePocketViewport } from '@/lib/handheld'
 import { useAndroidStudioSurface } from './mobile/use-android-studio-surface'
 import { useStudioPresence } from './components/use-studio-presence'
+import { blockedPocketPath, gesturePath, inkSwipeBlocked, nativePocketSwipe, useNativePocketSwipe, usePocketAdjacentSwipe, type PocketSwipeDirection } from './components/use-pocket-adjacent-swipe'
 
 export const tabs=[['assistant','工作台','House'],['editor','写作','PenLine'],['ink','小墨','Ink'],['tools','更多','LayoutGrid']] as const
 type Tab=typeof tabs[number][0]
@@ -22,13 +23,13 @@ function saveVisit(key:string,state:PocketHistory|null){
  if(visited.size>=16)visited.delete(visited.keys().next().value!)
  visited.set(key,state)
 }
-type Options={owner?:string;agentUnread?:boolean;view:string;select:(view:'assistant'|'editor')=>void;ink?:Ink|null;drawer:boolean;menu:(open:boolean)=>void;settings:boolean}
+type Options={owner?:string;agentUnread?:boolean;view:string;select:(view:'assistant'|'editor')=>void;ink?:Ink|null;drawer:boolean;menu:(open:boolean)=>void;settings:boolean; adjacentBlocked?:boolean}
 function animate(node:Element|null,from:Keyframe,to:Keyframe,duration=225){
  if(!node||matchMedia('(prefers-reduced-motion:reduce)').matches||document.documentElement.dataset.studioReducedMotion==='true')return
  node.getAnimations().filter(a=>a.id==='pocket').forEach(a=>a.cancel())
  node.animate([from,to],{id:'pocket',duration,easing:'cubic-bezier(.2,.82,.28,1)'})
 }
-export function usePocketNavigation({owner="guest",agentUnread=false,view,select,ink,drawer,menu,settings}:Options){
+export function usePocketNavigation({owner="guest",agentUnread=false,view,select,ink,drawer,menu,settings,adjacentBlocked=false}:Options){
  const phone=usePocketViewport()
  const location=useLocation()
  const historyKey=JSON.stringify([owner,location.key,location.pathname,location.search,location.hash])
@@ -49,9 +50,11 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
  const [index,setIndex]=useState(false)
  const [directTool,setDirectTool]=useState(false)
  const content=useRef<HTMLDivElement|null>(null)
- // Leave the thread's own gestures untouched. Once open, the drawer
- // owns the gesture even when it was opened over the companion.
- useDrawerGesture(phone,drawer,menu,settings||(!drawer&&(!!ink?.full||page==='detail')))
+ const nativeAdjacent=useNativePocketSwipe()
+ const adjacentEnabled=phone&&!!ink&&nativeAdjacent
+ // Once open, the original overlay drawer owns touch gestures across tabs.
+ const inkEdge=adjacentEnabled&&!!ink?.full&&!adjacentBlocked
+ useDrawerGesture(phone,drawer,menu,settings||(!drawer&&((!!ink?.full&&!inkEdge)||page==='detail')),inkEdge)
  const route=phone&&page
  const visible=route==='tools'||route==='manage'||route==='metadata'
  const live=useStudioPresence<Pane>(visible ? route : null,175)
@@ -60,12 +63,14 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
  const oldView=useRef(view)
  const previous=useRef(page)
  const primary=view==='assistant'||view==='editor'
+ const enteringSwipe=useRef<{from:Tab;to:Tab;direction:PocketSwipeDirection}>()
  const closeAll=()=>{
    window.dispatchEvent(new Event('ink:tab'))
    if(document.activeElement instanceof HTMLElement)document.activeElement.blur()
    menu(false)
  }
- const change=(tab:Tab)=>{
+ const change=(tab:Tab,direction?:PocketSwipeDirection)=>{
+   enteringSwipe.current=direction?{from:active,to:tab,direction}:undefined
    closeAll()
    if(tab==='ink'){
      // Keep the current destination until the ink route commits. Clearing the
@@ -86,6 +91,7 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
      setPage(null);search('')
    }
  }
+ const adjacentHandlers=usePocketAdjacentSwipe(adjacentEnabled,active,drawer||settings||adjacentBlocked||!!page&&page!=='tools',change)
  const back=()=>{
    if(page==='metadata'){setPage(writerEntry==='metadata'?null:'manage');return}
    if(page==='manage'){setPage(writerEntry?null:'tools');return}
@@ -100,14 +106,18 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
    const ended=previous.current==='detail'||previous.current==='manage'
    const action=page!==previous.current
    if(current.current!==active||action||oldView.current!==view){
-     const target=ink?.full?document.getElementById('ink-studio-outlet'):visible?document.querySelector('.ink-tools[data-phase="open"] > :is(.ink-browser,.ink-work-info)'):content.current
-     const x=action ? (ended&&page==='tools'?-24:page==='detail'||page==='manage'?28:0):0
+     const swipe=enteringSwipe.current
+     const adjacent=swipe&&swipe.from===current.current&&swipe.to===active?swipe.direction:undefined
+     const inkSurface=document.getElementById('ink-studio-outlet')
+     const target=ink?.full?(adjacent?inkSurface?.querySelector('#ink-dialog-layer')??null:inkSurface):visible?document.querySelector('.ink-tools[data-phase="open"] > :is(.ink-browser,.ink-work-info)'):content.current
+     if(current.current!==active)enteringSwipe.current=undefined
+     const x=adjacent?adjacent*44:action ? (ended&&page==='tools'?-24:page==='detail'||page==='manage'?28:0):0
      // The surface must cover the old view from the first paint. Only
      // translate the content inside it, never the opaque backing plane.
      if(visible&&!ink?.full){
-       animate(target,{opacity:.72,transform:'translate3d('+(x?x*.58:0)+'px,'+(x?0:5)+'px,0)'},{opacity:1,transform:'none'},x?205:155)
+       animate(target,{opacity:.72,transform:'translate3d('+(x?(adjacent?x:x*.58):0)+'px,'+(x?0:5)+'px,0)'},{opacity:1,transform:'none'},x?205:155)
      }else{
-       animate(target,{opacity:.12,transform:'translate3d('+x+'px,0,0) scale('+(x?1:0.99)+')'},{opacity:1,transform:'none'},x?260:85)
+       animate(target,{opacity:adjacent ? .72 : .12,transform:'translate3d('+x+'px,0,0) scale('+(x?1:0.99)+')'},{opacity:1,transform:'none'},x?260:85)
      }
      if(visible&&ended&&focusTool)requestAnimationFrame(()=>document.querySelector<HTMLElement>('[data-tile="'+focusTool+'"]')?.focus({preventScroll:true}))
    }
@@ -129,7 +139,7 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
  })
  const openSettings=(go:()=>void)=>{menu(false);setIndex(true);go()}
  return {phone,content,active,view,visible,route:route||null,live,back,change,queryText,search,menu,mark,openSettings,index,setIndex,focusTool,directTool,setDirectTool,
-  writerEntry,offsets,
+  writerEntry,offsets,adjacentEnabled,adjacentHandlers,
   openWork:(direct:'manage'|'metadata')=>{
     if(!phone||view!=='editor')return
     closeAll();remember('editor');fromWriter(direct)
@@ -149,12 +159,12 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
 export type Pocket=ReturnType<typeof usePocketNavigation>
 
 // Touch gestures for the mobile browser. Native Android has its own gesture router.
-function useDrawerGesture(phone:boolean,drawer:boolean,menu:(open:boolean)=>void,blocked:boolean){
- const state=useRef({drawer,menu,blocked})
- state.current={drawer,menu,blocked}
+function useDrawerGesture(phone:boolean,drawer:boolean,menu:(open:boolean)=>void,blocked:boolean,inkEdge:boolean){
+ const state=useRef({drawer,menu,blocked,inkEdge})
+ state.current={drawer,menu,blocked,inkEdge}
  useEffect(()=>{
   if(!phone)return
-  type Gesture={id:number;x:number;y:number;t:number;lastX:number;lastT:number;v:number;start:number;live:boolean;fraction:number;width:number}
+  type Gesture={id:number;x:number;y:number;t:number;lastX:number;lastT:number;v:number;start:number;live:boolean;fraction:number;width:number;inkSurface?:HTMLElement}
   let g:Gesture|undefined,frame=0
   const clamp=(v:number)=>Math.max(0,Math.min(1,v))
   const panel=()=>document.querySelector<HTMLElement>('.studio-mobile-navigation #studio-mobile-navigation[data-quick],.guest-pocket .gs-drawer[open]')
@@ -198,12 +208,14 @@ function useDrawerGesture(phone:boolean,drawer:boolean,menu:(open:boolean)=>void
   function begin(e:TouchEvent){
    if(g)release(true)
    const opened=state.current.drawer
-   // Native owns its primary/push surface. 更多 is a sibling overlay; its
-   // drawer, and the drawer opened over 小墨, are portals outside native's
-   // pointer handlers. Keep the closed 小墨 thread's own gestures untouched.
+   // Native owns its primary/push surface. Both sibling overlays use this
+   // original drawer route, only eligible native 小墨 now participates.
    const toolsSurface=e.target instanceof Element&&e.target.closest('.ink-tools')
+   const path=state.current.inkEdge&&nativePocketSwipe()?gesturePath(e):[]
+   const inkSurface=path.find(node=>node.id==='ink-studio-outlet')
    if(e.touches.length!==1||state.current.blocked||
-     (!opened&&!toolsSurface&&document.querySelector('.studio-mobile-motion'))||
+     (!opened&&!toolsSurface&&!inkSurface&&document.querySelector('.studio-mobile-motion'))||
+     (!opened&&inkSurface&&(inkSwipeBlocked(inkSurface)||blockedPocketPath(path,inkSurface)))||
      document.querySelector('dialog[open],.pocket-backdrop,.ink-prefbar,[data-picking],.studio-mobile-navigation[data-state=closed]'))return
    const t=e.touches[0],x=t.clientX
    if(!opened&&x>21)return
@@ -211,7 +223,7 @@ function useDrawerGesture(phone:boolean,drawer:boolean,menu:(open:boolean)=>void
    if(e.target instanceof Element&&e.target.closest('textarea,input,[contenteditable=true],[role=slider],.ink-deck,.ink-glide,.react-flow,.studio-mobile-drawer-search'))return
    const start=Number(opened)
    const ts=performance.now()
-   g={id:t.identifier,x,y:t.clientY,t:ts,lastX:x,lastT:ts,v:0,start,live:false,fraction:start,width:Math.min(408,innerWidth*.779)}
+   g={id:t.identifier,x,y:t.clientY,t:ts,lastX:x,lastT:ts,v:0,start,live:false,fraction:start,width:Math.min(408,innerWidth*.779),inkSurface}
    // Ordinary vertical scrolling must stay on the compositor. A blocking
    // touchmove listener is needed only while this edge gesture can own it.
    window.addEventListener('touchmove',move,{passive:false,capture:true})
@@ -224,6 +236,7 @@ function useDrawerGesture(phone:boolean,drawer:boolean,menu:(open:boolean)=>void
     const dx=t.clientX-g.x,dy=t.clientY-g.y
     if(!g.live){
       if(Math.abs(dx)<7&&Math.abs(dy)<7)return
+      if(g.inkSurface&&(inkSwipeBlocked(g.inkSurface)||window.getSelection()?.isCollapsed===false)){release(true);return}
       if(Math.abs(dx)<Math.abs(dy)*1.4||dx*(1-2*g.start)<0||!e.cancelable){release(true);return}
       g.live=true
       const node=panel()

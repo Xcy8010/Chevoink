@@ -28,6 +28,7 @@ export function SuggestionDeck({items,onUse}:{items:string[],onUse:(s:string)=>v
  const pending=useRef<Pose[]|null>(null)
  const frame=useRef(0)
  const animations=useRef<Animation[]>([])
+ const space=useRef({above:0,below:0})
  const count=items.length
  const card=(i:number)=>root.current?.querySelector<HTMLElement>('[data-index="'+i+'"]')
  const after=(k:number)=>(k+count)%count
@@ -38,6 +39,14 @@ export function SuggestionDeck({items,onUse}:{items:string[],onUse:(s:string)=>v
      const element=card(i)!
      return {element,text:[...element.querySelectorAll<HTMLElement>(':scope > i, :scope > span')].filter(e=>!e.classList.contains('ink-prompt-shade')),shade:element.querySelector<HTMLElement>('.ink-prompt-shade')!}
    })
+   const bounds=root.current.getBoundingClientRect()
+   const welcome=root.current.closest<HTMLElement>('.agent-welcome-stack')
+   const title=welcome?.querySelector<HTMLElement>('.agent-welcome-title')?.getBoundingClientRect()
+   const body=root.current.closest<HTMLElement>('.agent-conversation-body')
+   const composer=body?.querySelector<HTMLElement>('[data-pocket-composer]')?.getBoundingClientRect()
+   const scroll=root.current.closest<HTMLElement>('.agent-conversation-scroll')?.getBoundingClientRect()
+   space.current={above:Math.max(0,bounds.top-Math.max(title?.bottom??bounds.top,scroll?.top??0)-4),
+     below:Math.max(0,Math.min(composer?.top??innerHeight,scroll?.bottom??innerHeight)-bounds.top-4)}
    painted.current=at(front)
    root.current.dataset.deckMotion='true'
  }
@@ -78,15 +87,16 @@ export function SuggestionDeck({items,onUse}:{items:string[],onUse:(s:string)=>v
  function dragPoses(distance:number,extent:number){
    const direction=distance<0?1:-1
    const next=after(front+direction)
+   const {pose:goal,shift}=exitPlan(direction,extent)
    const p=clamp(Math.abs(distance)/(extent*.76))
+   const travel=Math.min(.84,Math.abs(distance)/Math.max(1,Math.abs(goal.y)))
    return items.map((_,i)=>{
      const original=rest(after(i-front)),target=rest(after(i-next))
      if(i===front){
-       return {...original,y:distance,scale:1-.025*p,angle:Math.sign(distance)*1.8*p,
-         opacity:1,text:1,z:4}
+       return blend(original,goal,travel,4)
      }
      const isNext=i===next
-     return blend(original,target,p,isNext?3:2)
+     return blend(original,{...target,y:target.y+shift},p,isNext?3:2)
    })
  }
  function queue(poses:Pose[]){
@@ -111,6 +121,17 @@ export function SuggestionDeck({items,onUse}:{items:string[],onUse:(s:string)=>v
      paint(to);animations.current=[];active.forEach(a=>a.cancel());done()
    },()=>{if(live.current&&animations.current===active)reset()})
  }
+ // Let the two waiting cards give the outgoing card room, then close the
+ // stack together. The whole card keeps its aspect ratio even on short screens.
+ function exitPlan(direction:number,h:number){
+   const {above,below}=space.current,origin=1.1*h
+   const stackBottom=Math.max(...[0,1,2].map(rank=>{const p=rest(rank);return p.y+origin*(1-p.scale)+h*p.scale}))
+   const scale=Math.max(.02,Math.min(.952,(above+below-stackBottom-2)/h))
+   const height=h*scale
+   const top=direction>0?-above:Math.min(h*1.27+origin*(1-scale),below-height)
+   const shift=direction>0?Math.max(0,top+height+2):Math.min(0,top-stackBottom-2)
+   return {pose:{y:top-origin*(1-scale),scale,angle:0,opacity:1,text:1,shade:0,z:4},shift}
+ }
  function flip(direction:number,keyboard=false,extent?:number,velocity=0){
    if(count<2||locked.current)return
    const node=card(front)
@@ -127,16 +148,14 @@ export function SuggestionDeck({items,onUse}:{items:string[],onUse:(s:string)=>v
    flush()
    const h=extent??node.offsetHeight
    const final=at(next)
-   const start=painted.current[front]
    // Briefly clear the stack edge, promote the candidate, then bring the
    // outgoing card back *behind* it along the same path. The outgoing card
-   // changes depth only when its face is no longer visible.
-   const exit={...start,y:-direction*Math.max(h*1.27,Math.abs(start.y)+12),scale:.952,
-     angle:-direction*1.5,opacity:1,text:1,shade:0,z:4}
-   const clear=final.map((p,i)=>i===front?exit:p)
+   // changes depth only when the cards no longer overlap.
+   const {pose:exit,shift}=exitPlan(direction,h)
+   const clear=final.map((p,i)=>i===front?exit:{...p,y:p.y+shift})
    const releaseMs=Math.round(Math.max(105,Math.min(175,160-Math.abs(velocity)*21)))
    animateTo(clear,releaseMs,'cubic-bezier(.22,.75,.30,1)',()=>{
-     const behind=clear.map((p,i)=>i===front?{...p,z:final[i].z,text:0,shade:final[i].shade}:p)
+     const behind=clear.map((p,i)=>i===front?{...p,z:final[i].z}:p)
      paint(behind)
      animateTo(final,154,'cubic-bezier(.20,.82,.30,1)',finish)
    })

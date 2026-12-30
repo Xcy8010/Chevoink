@@ -17,7 +17,8 @@ import type { OpenAIToolDefinition } from '../ai-service.js'
 import { containsCredential } from './disclosure.js'
 import { bindRemoval, directCommunicationPreference, identityTools } from './identity-tools.js'
 import { needsDocumentReview, read, search } from './lookup-tools.js'
-import { fit, fitCompactChat, inkLookLabel, type Draft, type Message, type ToolCall } from './model.js'
+import { inkLookLabel, inkLookNames } from '../../../shared/ink-profile-look.js'
+import { fit, fitCompactChat, type Draft, type Message, type ToolCall } from './model.js'
 import { personalTools } from './personal-tools.js'
 import { studioDiscovery, studioLookup } from './studio-tools.js'
 import { inkTool, permitsProjection, type ChatInput, type InkTool, type ToolContext, type ToolResult } from './tool-contract.js'
@@ -361,12 +362,13 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
         if (name && !profileFields.has('name') || look && !profileFields.has('look')) return false
         const value = /(?:改成|改为|换成|更名为)(?:了)?([^。！？!；;]+?)(?:了|啦|哦|呀|呢)?[。！？!；;]*$/u.exec(clause)?.[1]
         if (value && name && (!identity || value !== normalize(identity.name))) return false
-        if (value && look && value !== (identity?.look === 'fish' ? '小鱼' : '墨滴')) return false
+        if (value && look && (!identity || !inkLookNames(identity.look).includes(value))) return false
       }
       if (!matches.length) {
         const value = /^(?:我|已|已经|刚刚)*(?:改成|改为|改回|换成|更名为)(?:了)?([^。！？!；;]+?)(?:了|啦|哦|呀|呢)?[。！？!；;]*$/u.exec(clause)?.[1]
-        if (unresolved || !profileFields.has('name') || !succeeded.has('assistant_profile_update') ||
-          !identity?.name || value !== normalize(identity.name)) return false
+        const committedName = profileFields.has('name') && succeeded.has('assistant_profile_update') && identity?.name && value === normalize(identity.name)
+        const committedLook = profileFields.has('look') && succeeded.has('assistant_look_update') && identity && value && inkLookNames(identity.look).includes(value)
+        if (unresolved || !committedName && !committedLook) return false
       }
     }
     return true
@@ -410,7 +412,7 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
     if (state === 'pending') return [label + ' · 暂无有效确认']
     if (name === 'user_address_preference_update' && state === 'ok' && !address) return ['现在无法核实私人称呼。']
     if (name === 'assistant_profile_update' && fields?.has('name') && identity && results.size === 1) return ['好，那我以后就叫「' + identity.name + '」了。']
-    if (name === 'assistant_look_update' && state === 'ok' && identity && results.size === 1) return [identity.look === 'fish' ? '换成小鱼了。' : '换成墨滴了。']
+    if (name === 'assistant_look_update' && state === 'ok' && identity && results.size === 1) return ['换成' + inkLookLabel(identity.look) + '了。']
     if ((name === 'assistant_profile_update' || name === 'assistant_look_update') && results.size === 1 && state !== 'ok')
       return [state === 'unknown' ? '我还不能确定这次修改是否成功。' : '这次没改成。']
     const scoped = [...results.keys()].filter(id => id.startsWith(name + ':')).length > 1

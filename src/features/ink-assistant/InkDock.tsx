@@ -1,5 +1,6 @@
 import { lazyPage } from '@/app/lazy-page'
 import { isStudioPocketViewport, subscribeStudioViewport } from '@/lib/handheld'
+import { isNativeApp } from '@/lib/native-app'
 import { Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { EyeOff, Settings, Sparkles } from 'lucide-react'
@@ -147,7 +148,7 @@ function Companion() {
     }
   }, [menu])
   return <div id="float" data-studio={studio || undefined}>
-    <button id="buddy" type="button" ref={ref} aria-label={'与' + profile?.name + '聊天'} aria-expanded="false" aria-haspopup="dialog"
+    <button id="buddy" type="button" ref={ref} data-native-android={isNativeApp() && /Android/i.test(navigator.userAgent) || undefined} aria-label={'与' + profile?.name + '聊天'} aria-expanded="false" aria-haspopup="dialog"
       onContextMenu={e => {
         e.preventDefault()
         if (moving.current) return

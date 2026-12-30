@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type PropsWithChildren } from 'react'
 import { createPortal } from 'react-dom'
-import { isPhoneViewport, subscribeStudioViewport } from '@/lib/handheld'
+import { isNativeAndroidTablet, isPhoneViewport, subscribeStudioViewport } from '@/lib/handheld'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { isNativeApp, restoreNativeSystemBarsToTheme } from '@/lib/native-app'
 
@@ -15,7 +15,11 @@ export function InkShadow({ id, css, docked, children }: PropsWithChildren<{ id:
     // Shadow styles must not use Chromium-only :host-context. Mirror the
     // presentation bit onto the host, also retaining narrow standalone chats.
     const source = document.documentElement
-    const sync = () => node.toggleAttribute('data-studio-pocket', source.hasAttribute('data-studio-pocket') || isPhoneViewport())
+    const sync = () => {
+      node.toggleAttribute('data-studio-pocket', source.hasAttribute('data-studio-pocket') || isPhoneViewport())
+      node.toggleAttribute('data-ink-tablet-portrait', isNativeAndroidTablet() &&
+        (window.screen.orientation?.type?.startsWith('portrait') ?? window.screen.height >= window.screen.width))
+    }
     const observer = new MutationObserver(sync)
     observer.observe(source, { attributes: true, attributeFilter: ['data-studio-pocket'] })
     const release = subscribeStudioViewport(sync)

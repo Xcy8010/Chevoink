@@ -42,6 +42,7 @@ Before substantive development and before any actual commit, push or merge, foll
 ## 3. Frontend state, queues and layout
 
 - Do not add explanatory UI copy for new features or improvements unless the user requests it. Avoid dedicated frontend text describing implementation details or changes.
+- Use the existing ToastProvider for ordinary action feedback and failures rather than inserting temporary error text into the page layout or introducing another notification system. Keep actionable field validation, permission/query state, task progress and retry affordances in place; register modal dialogs with the existing toast layer, preserve drafts, and never hide real failures.
 
 - Scope explicitly: shared left sidebar; task-local drafts/right panels/viewer widths; novel/object-owned pending chapter/plan reviews. A novelId alone cannot distinguish tasks within one novel.
 - Restore incoming state before persisting it. A ref set to “hydrated” before state commits must not write outgoing values into the incoming key. Test StrictMode, A→B→A, refresh, unmount and rapid switches.

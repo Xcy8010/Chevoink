@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { observeStudioPet, studioHeaderMotion, studioPetSlot } from '@/features/ink-assistant/motion/studio-pet'
+import { touchPet } from '@/features/ink-assistant/motion/touch.js'
+import type { Actor } from '@/features/ink-assistant/motion/player.js'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+const petStyles = readFileSync(resolve(process.cwd(), 'src/features/ink-assistant/motion/workspace.css'), 'utf8')
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -130,4 +135,44 @@ it('updates a stationary phone on safe area and keyboard changes, and detaches o
   viewport.dispatchEvent(new Event('resize'))
   expect(change).toHaveBeenCalledTimes(3)
   expect(disconnect).toHaveBeenCalledOnce()
+})
+
+
+it('scopes Android long-press decoration suppression to the real pet, not text or keyboard focus', () => {
+  const rules = petStyles.match(/#buddy\[data-native-android\],#buddy\[data-native-android\] \*\s*\{([^}]+)\}/)?.[1]
+  expect(rules).toBeDefined()
+  expect(rules).toContain('-webkit-tap-highlight-color:transparent')
+  expect(rules).toContain('-webkit-user-select:none')
+  expect(rules).toContain('-webkit-touch-callout:none')
+  expect(rules).toContain('-webkit-user-drag:none')
+  expect(rules).not.toContain('outline:')
+  expect(rules).not.toContain('pointer-events:')
+  expect(petStyles).toContain('button:focus-visible')
+})
+
+it.each(['touch', 'mouse'])('keeps the existing %s pet drag, tap and keyboard activation', pointerType => {
+  const el = document.createElement('button')
+  Object.assign(el, { getBoundingClientRect: () => new DOMRect(0, 0, 100, 100), setPointerCapture: vi.fn() })
+  const actor = { head: .6, primeStroke: vi.fn(), endStroke: vi.fn(), stroke: vi.fn() } as unknown as Actor
+  const chat = vi.fn(), move = vi.fn(), finish = vi.fn()
+  const release = touchPet(el, actor, { chat, move, finish })
+  function pointer(type: string, x: number, time: number, buttons = 1) {
+    const e = new MouseEvent(type, { clientX: x, clientY: 86, button: 0, buttons, bubbles: true, cancelable: true })
+    Object.defineProperties(e, { pointerId: { value: 1 }, pointerType: { value: pointerType }, isPrimary: { value: true }, timeStamp: { value: time } })
+    el.dispatchEvent(e)
+  }
+  try {
+    pointer('pointerdown', 30, 0)
+    pointer('pointermove', 70, 40)
+    expect(el.dataset.contact).toBe('drag')
+    expect(move).toHaveBeenCalledOnce()
+    pointer('pointerup', 70, 100, 0)
+    expect(finish).toHaveBeenCalledOnce()
+    expect(chat).not.toHaveBeenCalled()
+    pointer('pointerdown', 30, 200)
+    pointer('pointerup', 30, 250, 0)
+    expect(chat).toHaveBeenCalledOnce()
+    el.dispatchEvent(new MouseEvent('click', { detail: 0 }))
+    expect(chat).toHaveBeenCalledTimes(2)
+  } finally { release() }
 })

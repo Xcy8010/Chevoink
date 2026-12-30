@@ -344,7 +344,7 @@ export default function StudioWorkspace() {
   const [mobileMoreOpen, setMobileMoreOpen] = useAccountField('drawer', false)
   const unreadOwner = useShellStore(state => state.authStatus === 'authenticated' ? state.sessionUser?.id : null)
   const agentUnread = useAgentUnread(unreadOwner)
-  const pocket=usePocketNavigation({owner:taskScopeOwner,agentUnread,view:mobileView, select:selectMobileView, ink, drawer:mobileMoreOpen,menu:setMobileMoreOpen,settings:studioSettingsOpen})
+  const pocket=usePocketNavigation({owner:taskScopeOwner,agentUnread,view:mobileView, select:selectMobileView, ink, drawer:mobileMoreOpen,menu:setMobileMoreOpen,settings:studioSettingsOpen,adjacentBlocked:!!studioSurface})
   const setPhoneSettingsIndex = pocket.setIndex
   useLayoutEffect(() => {
     if (studioSettingsOpen && accountResume?.preferences) setPhoneSettingsIndex(true)
@@ -5258,6 +5258,8 @@ export default function StudioWorkspace() {
         className={cn('studio-workspace flex h-full min-h-0 flex-col overflow-hidden bg-[var(--app-bg)]', !desktopLayout && ink?.full && 'relative')}
         data-platform={platformCapabilities.native ? 'app' : 'web'}
         data-visual-viewport={platformCapabilities.visualViewport ? 'supported' : 'fallback'}
+        data-pocket-adjacent={pocket.adjacentEnabled && !desktopLayout || undefined}
+        {...(!desktopLayout ? pocket.adjacentHandlers : {})}
       >
         <SiteAnnouncements scope="studio" ready={workPanelReady && !switchingWork && !agentSessionsResolving && !studioSettingsOpen} />
         {!desktopLayout && inkOutlet}

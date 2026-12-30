@@ -75,6 +75,38 @@ async function temporaryJournal(run: (tx: Prisma.TransactionClient, local: Prism
   }).catch(error => { if (error !== discard) throw error })
 }
 
+
+it('persists both real skin choices from chat across restarts without renaming the partner', () =>
+  temporaryJournal(async (_tx, local) => {
+    const f = fixture()
+    const store = postgresInkStore(local)
+    const boot = () => createInkService({ ...f, store, now: () => f.state.now })
+    await boot().execute('a', command({ kind: 'adopt', name: 'Nova', look: 'ink' }))
+    await boot().execute('a', command({ kind: 'remember', label: '写作偏好', value: '第一人称', scope: { kind: 'personal' }, version: 1 }))
+    const initial = await store.locked('a', tx => Promise.resolve({ epoch: tx.account.epoch, notes: tx.account.notes }))
+    for (const [look, label] of [['fish', '大肥鱼'], ['ink', '小墨']] as const) {
+      const text = '把形象换成' + label
+      const answer = '换成' + label + '啦。'
+      const req = command({ kind: 'chat', text })
+      queueTools(f, [[nativeCall('assistant_look_update', { look, source: text })]], answer)
+      const before = f.post.mock.calls.length
+      const reply = await boot().execute('a', req)
+      expect(reply.text).toBe(answer)
+      expect(reply.component).toBeUndefined()
+      expect(await boot().execute('a', req)).toEqual(reply)
+      expect(f.post.mock.calls.length).toBe(before + 2)
+      expect((await boot().view('a')).profile).toEqual({ name: 'Nova', look })
+      await store.locked('a', async tx => {
+        expect(tx.account.epoch).toBe(initial.epoch)
+        expect(tx.account.notes).toEqual(initial.notes)
+        expect((await tx.entry(req.id))?.tools?.steps).toContainEqual(expect.objectContaining({
+          name: 'assistant_look_update', state: 'ok', commit: 'ok', profileFields: ['look'],
+        }))
+      })
+    }
+    expect(f.review).not.toHaveBeenCalled()
+  }))
+
 it('verifies the exact new assistant catalog and rejects collisions or premature writes', async () => {
   await temporaryJournal(async tx => {
     await expect(verifyInkCatalog(tx, 'before')).rejects.toThrow('already exist')

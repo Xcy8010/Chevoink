@@ -43,6 +43,15 @@
 
 :host([data-studio-pocket]) .sheet.wide .thread .history .paper{padding:calc(var(--ink-head-edge) + 16px) 0 21px}
 
+/* Native portrait tablets share the resting composer column. Keep the scroll
+   gutter outside that column and don't reflow messages while the input opens. */
+/* Match the portrait Studio's max-w-3xl composition column (48rem). */
+:host([data-studio-pocket][data-ink-tablet-portrait]) .sheet.wide{--col:48rem}
+:host([data-studio-pocket][data-ink-tablet-portrait]) .sheet.wide .thread .history{padding-inline:0}
+:host([data-studio-pocket][data-ink-tablet-portrait]) .sheet.wide .thread .history>.paper{
+ width:calc(min(100cqw,var(--col)) - 2 * var(--gap-x,22px));max-width:100%
+}
+
 :host([data-studio-pocket]) .sheet.wide .thread .history .bubble{font-size:var(--type,18px);max-width:81%;line-height:1.46;border-radius:clamp(21px,6.8vw,30px);padding:13px 18px}
 :host([data-studio-pocket]) .sheet.wide .thread .history .bubble.has-options{max-width:min(81%,460px)}
 
@@ -228,6 +237,8 @@
 :host([data-studio-pocket]) .sheet.wide .thread footer{contain:layout;transition:padding-inline var(--bar-duration) var(--ease)}
 
 :host([data-studio-pocket]) .sheet.wide .thread footer:has(.composeLine :is(textarea,.ink-rich):focus){padding-inline:max(10px,calc(var(--gap-x,22px) - 7px))}
+/* The expanded Agent composer has the Studio's px-4 gutter and -2px halo. */
+:host([data-studio-pocket][data-ink-tablet-portrait]) .sheet.wide .thread footer:has(.composeLine :is(textarea,.ink-rich):focus){padding-inline:calc(1rem - 2px)}
 
 :host([data-studio-pocket]) .sheet.wide .thread form.composer{transition:border-color .2s,border-radius var(--bar-duration) var(--ease),background-color .2s}
 

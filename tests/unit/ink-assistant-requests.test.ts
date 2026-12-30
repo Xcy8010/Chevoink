@@ -247,7 +247,10 @@ describe('private assistant expressed requests', () => {
     expect(view.inbox.received).toBe(4)
     await f.say('你是谁？')
     expect(f.model.prepare.mock.calls[2][0].messages[1].content).not.toContain('聊天建议')
-    expect(f.model.prepare.mock.calls[2][0].messages.map(m => m.content)).toContain(offer)
+    const history = f.model.prepare.mock.calls[2][0].messages
+    const deliveredAt = view.turns.at(-1)!.replyAt ?? view.turns.at(-1)!.at
+    expect(history.filter(m => m.content.includes(offer))).toEqual([{ role: 'assistant', content: '[' + new Date(deliveredAt).toISOString() + '，此前已发送的助理消息] ' + offer }])
+    expect(history.at(-1)).toEqual({ role: 'user', content: '你是谁？' })
   })
   it('keeps a concrete example with the model invitation after a multi-paragraph introduction', async () => {
     const f = fixture()

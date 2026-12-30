@@ -62,7 +62,7 @@ describe('one private assistant per owner', () => {
     const context = f.model.prepare.mock.calls.at(-1)![0].messages
     expect(context[0].content).not.toMatch(/阿蓝|夏夏/u)
     const facts = JSON.parse(context[1].content.slice('参考资料\n'.length))
-    expect(facts).toMatchObject({ 助理昵称: '阿蓝', 助理形象: '小鱼', 作者称呼: '夏夏' })
+    expect(facts).toMatchObject({ 助理昵称: '阿蓝', 助理形象: '大肥鱼', 作者称呼: '夏夏' })
     // Skin is a truthful visual fact, not a second partner or model persona.
     expect(facts).not.toHaveProperty('形象')
     expect(facts).not.toHaveProperty('look')

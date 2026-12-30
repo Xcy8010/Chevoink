@@ -1,23 +1,29 @@
-import { isHandheldUI } from '@/lib/handheld'
+import { isHandheldUI, isNativeAndroidTablet, subscribeStudioViewport } from '@/lib/handheld'
 import { Check, PencilLine } from 'lucide-react'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import ChoiceMenu from '@/components/ui/ChoiceMenu'
+import { useToast } from '@/components/ui/toast-context'
 import { useInk } from './ink-context'
 import { command, inkApi } from './ink-client'
 import { InkPortrait } from './InkPortrait'
 import { InkNoticeSettings } from './InkNoticeSettings'
 import { InkEditor } from './InkEditor'
+import { inkLookLabel } from '../../../shared/ink-profile-look'
 
 const looks = [
-  { id: 'ink', name: '小墨', description: '墨滴精灵，尾尖泛着青光' },
-  { id: 'fish', name: '大肥鱼', description: '蓝发少女，围裙上绣着小鲸鱼' },
+  { id: 'ink', name: inkLookLabel('ink'), description: '墨滴精灵，尾尖泛着青光' },
+  { id: 'fish', name: inkLookLabel('fish'), description: '蓝发少女，围裙上绣着小鲸鱼' },
 ] as const
+
+const portraitTablet = () => isNativeAndroidTablet() &&
+  (window.screen.orientation?.type?.startsWith('portrait') ?? window.screen.height >= window.screen.width)
 
 export default function InkSettings() {
   const ink = useInk()
+  const toast = useToast()
+  const portrait = useSyncExternalStore(subscribeStudioViewport, portraitTablet, () => false)
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
   if (!ink?.identity) return <p role="status">正在读取伙伴设置…</p>
   const { profile, version, epoch } = ink.identity
   const show = !!profile && ink.pet.show
@@ -40,23 +46,21 @@ export default function InkSettings() {
             if (!profile) { ink.togglePet(); return }
             if (selected || busy) return
             setBusy(true)
-            setError('')
             try {
               await inkApi.execute(command(epoch, { kind: 'profile', name: profile.name, look: look.id, version }))
               const view = await inkApi.view()
               ink.updated(view)
               ink.refresh(true)
-              if (view.profile?.look !== look.id) setError('设置有变化，请重新选择。')
-            } catch { setError('暂时没能换好，稍后再试。') } finally { setBusy(false) }
+              if (view.profile?.look !== look.id) toast.error('设置有变化，请重新选择。')
+            } catch { toast.error('暂时没能换好，稍后再试。') } finally { setBusy(false) }
           }} className="flex min-w-0 items-center gap-3 rounded-2xl border border-[var(--border-subtle)] px-4 py-3 text-left hover:bg-[var(--surface-muted)] aria-pressed:border-[var(--text-secondary)]">
             <InkPortrait fish={look.id === 'fish'} size={80} still/>
             <span className="flex flex-1 flex-col gap-1"><strong>{look.name}</strong>
               <span className="text-xs text-[var(--text-secondary)]">{look.description}</span></span>
-            {selected && <Check size={18} className="shrink-0"/>}
+            {selected && <Check size={18} className={portrait ? "shrink-0 sm:me-3.5" : "shrink-0"}/>}
           </button>
         })}
       </div>
-      {error && <p role="status">{error}</p>}
     </section>
     <section className="studio-settings-group">
       <h2>陪伴偏好</h2><div className="studio-settings-card">

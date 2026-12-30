@@ -377,3 +377,9 @@ footer,.wide footer{padding:5px 10px max(12px,env(safe-area-inset-bottom))}
  [data-ink-phone] .ink-receipt{animation-duration:.1s}
  @keyframes ink-receipt-in{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:none}}
 }
+
+/* In the Android pocket route, the real history scroller owns vertical pan;
+   its shadow host inherits the opt-in from the Studio workspace only. */
+:host([data-docked]) .wide[data-ink-phone]:not(.split) > .thread > .history {
+  touch-action: var(--ink-adjacent-touch-action, auto);
+}

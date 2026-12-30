@@ -270,7 +270,6 @@ html:where([data-studio-pocket]) body dialog[data-ink-list][open]{background:var
 :where(html[data-studio-pocket]) .ink-prompt[data-rank="1"]>.ink-prompt-shade{opacity:.11}
 :where(html[data-studio-pocket]) .ink-prompt[data-rank="2"]>.ink-prompt-shade{opacity:.22}
 :where(html[data-studio-pocket]) .ink-prompt>.ink-prompt-shade{position:absolute;inset:0;border-radius:inherit;background:#000;opacity:0}
-:where(html[data-studio-pocket]) .ink-deck[data-deck-motion]{overflow:hidden;overflow:clip}
 :where(html[data-studio-pocket]) .ink-deck[data-deck-motion] .ink-prompt{transition:none;will-change:transform,opacity}
 :where(html[data-studio-pocket]) .ink-deck[data-deck-motion] .ink-prompt>.ink-prompt-shade{will-change:opacity}
 :where(html[data-studio-pocket]) .ink-prompt>i.symbol{transform:scale(1.32);margin:0 3px}

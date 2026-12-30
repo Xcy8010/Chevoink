@@ -18,7 +18,8 @@ import { noteFor, settings } from './memory.js'
 import { communicationCapacityMessage, communicationChangeFits, isCommunicationPreference } from './memory-context.js'
 import { includeNoteSources, previousPersonalNote, recordOrigin, relevantNotes } from './memory-notebook.js'
 import { disclosureScope, metadataOnly, withoutWorkspace } from './reading.js'
-import { inkLookLabel, minimumChat } from './model.js'
+import { minimumChat } from './model.js'
+import { inkLookLabel, inkLookNames, inkLookOptions } from '../../../shared/ink-profile-look.js'
 import { privateUsage } from './private-usage.js'
 import { platformFacts, topics } from './product-context.js'
 import { failed, supplied, previous } from './personal-common.js'
@@ -211,7 +212,7 @@ function changeProfile(ctx: ToolContext, field: 'name' | 'look', value: string, 
   const target = nameChange ? '我（助理）的显示名' : '我（助理）的形象'
   const data = { target, before, after: value, changed: before !== value }
   if (before === value) return { unchanged: true, data: { ...data, [field]: value } }
-  const values = nameChange ? [value] : value === 'fish' ? ['fish', '小鱼'] : ['ink', '墨滴']
+  const values = nameChange ? [value] : [value, ...inkLookNames(value === 'fish' ? 'fish' : 'ink')]
   if (source !== undefined ? !directCompanionDecision(ctx, source) || !companionValueBound(ctx, source, values) :
       !matchesRequest(ctx, nameChange ? 'assistant_name' : 'assistant_look', value)) return ambiguous()
   const revision = contextRevision(account)
@@ -250,7 +251,7 @@ export const identityTools: InkTool[] = [
     }
     return changeProfile(ctx, 'name', patch.name, patch.source)
   }),
-  inkTool('assistant_look_update', '伙伴', '本人明确要求时直接切换助理形象，无须再确认。墨滴 ink，小鱼 fish，不改名字或人格。source 为当前本人完整原话。', z.strictObject({
+  inkTool('assistant_look_update', '伙伴', '本人明确要求时直接切换助理形象，无须再确认。' + inkLookOptions + '，只改外观，不改名字或人格。source 为当前本人完整原话。', z.strictObject({
     look: z.enum(['ink', 'fish']), source: decisionSource,
   }), 'write', (ctx, { look, source }) => changeProfile(ctx, 'look', look, source)),
   inkTool('user_address_preference_update', '伙伴', '助理今后私下如何称呼用户。只改用户的私人称呼，不改助理名字或账号昵称。', z.strictObject({ name }), 'write',

@@ -154,3 +154,12 @@
     transform: translateX(var(--studio-mobile-drawer-width));
   }
 }
+
+/* Only the native pocket pages join the adjacent swipe. Keep normal vertical
+   scrolling, pinch zoom and controls in their existing scopes. */
+.studio-workspace[data-pocket-adjacent] {
+  --ink-adjacent-touch-action: pan-y pinch-zoom;
+}
+.studio-workspace[data-pocket-adjacent] :is(#ink-studio-outlet,.ink-tools[data-mode=tools] > .ink-browser,.ink-tools[data-mode=tools] > .ink-topline,[data-page=editor] > .ink-blank) {
+  touch-action: pan-y pinch-zoom;
+}

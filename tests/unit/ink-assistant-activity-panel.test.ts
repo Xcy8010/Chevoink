@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useShellStore } from '@/store/useShellStore'
+import { ToastProvider } from '@/components/ui/Toast'
 import { activityConversation } from '@/features/ink-assistant/thread/activity-item'
 import { InkActivityPanel } from '@/features/ink-assistant/InkActivityPanel'
 import { dismissInkInspector, useInspector, useInspectorSession } from '@/features/ink-assistant/thread/use-activity-panel'
@@ -414,7 +415,7 @@ describe('account quiet hours', () => {
       ...view, silence: { start: 1320, end: 480, zone: 'Asia/Shanghai' },
     }
     const node = (value = identity) => createElement(QueryClientProvider, { client },
-      createElement(InkNoticeSettings, { identity: value, owner: 'writer', changed }))
+      createElement(ToastProvider, { children: createElement(InkNoticeSettings, { identity: value, owner: 'writer', changed }) }))
     const ui = render(node())
     return { save, changed, identity, rerender: (value: typeof identity) => ui.rerender(node(value)) }
   }
@@ -432,6 +433,18 @@ describe('account quiet hours', () => {
     await waitFor(() => expect(changed).toHaveBeenCalled())
     expect(save.mock.calls[0][0].action).toEqual({ kind: 'silence', silence: { start: 1380, end: 480, zone: 'Asia/Shanghai' }, version: 7 })
     expect(screen.getByText('已保存免打扰设置。')).toBeTruthy()
+  })
+  it('shows a transient save failure in a toast without discarding the draft', async () => {
+    const { save } = settings()
+    save.mockRejectedValueOnce(new Error('offline'))
+    const input = screen.getByLabelText('免打扰开始时间') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '23:00' } })
+    fireEvent.click(screen.getByText('保存'))
+    const error = await screen.findByText('没能保存这段时间，请稍后再试。')
+    expect(error.closest('.animate-toast-slide-down')).toBeTruthy()
+    expect(error.closest('.studio-settings-group')).toBeNull()
+    expect(input.value).toBe('23:00')
+    expect(screen.getByText('保存').matches(':disabled')).toBe(false)
   })
   it('allows returning to device settings and avoids overwriting a newer schedule', async () => {
     const { save, identity, rerender } = settings()

@@ -40,8 +40,8 @@ it('provides only a current visual fact without changing the partner identity, s
   expect(ink.slice(2)).toEqual(fish.slice(2))
   const inkFacts = JSON.parse(ink[1].content.slice('参考资料\n'.length))
   const fishFacts = JSON.parse(fish[1].content.slice('参考资料\n'.length))
-  expect(inkFacts).toMatchObject({ 助理昵称: 'Nova', 助理形象: '墨滴' })
-  expect(fishFacts).toEqual({ ...inkFacts, 助理形象: '小鱼' })
+  expect(inkFacts).toMatchObject({ 助理昵称: 'Nova', 助理形象: '小墨' })
+  expect(fishFacts).toEqual({ ...inkFacts, 助理形象: '大肥鱼' })
   expect(inkFacts).not.toHaveProperty('形象')
 })
 
@@ -55,12 +55,12 @@ it.each(['ink','fish'] as const)('keeps truthful visual facts across ordinary an
     const facts = draft.messages[1]?.content
     if (facts?.startsWith('参考资料\n')) {
       const data = JSON.parse(facts.slice('参考资料\n'.length))
-      expect(data).toMatchObject({ 助理昵称: 'Nova', 助理形象: look === 'fish' ? '小鱼' : '墨滴' })
+      expect(data).toMatchObject({ 助理昵称: 'Nova', 助理形象: look === 'fish' ? '大肥鱼' : '小墨' })
       expect(data).not.toHaveProperty('形象')
     }
   }
   queueTools(f, [[nativeCall('ink_tools', { names: ['assistant_profile_get'] })], [nativeCall('assistant_profile_get')]], '我的外观设置已经查询。')
   await f.say('你现在是什么形象？')
   const results = f.model.prepare.mock.calls.at(-1)?.[0].messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content))
-  expect(results).toContainEqual(expect.objectContaining({ status: 'ok', data: expect.objectContaining({ name: 'Nova', look, lookLabel: look === 'fish' ? '小鱼' : '墨滴' }) }))
+  expect(results).toContainEqual(expect.objectContaining({ status: 'ok', data: expect.objectContaining({ name: 'Nova', look, lookLabel: look === 'fish' ? '大肥鱼' : '小墨' }) }))
 })

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import ChoiceMenu from '@/components/ui/ChoiceMenu'
+import { useToast } from '@/components/ui/toast-context'
 import { command, inkApi, type InkIdentity } from './ink-client'
 import { deviceNoticeMode, disableNotice, enableNotice, supported } from './ink-notices'
 
@@ -49,6 +50,7 @@ function TemporaryQuiet({ start, end }: Once) {
 export function InkNoticeSettings({ owner, identity, changed }: {
   owner: string; identity: InkIdentity; changed: () => void
 }) {
+  const toast = useToast()
   const [saved, setSaved] = useState<InkIdentity>()
   const { version, epoch, silence, quietOnce } = saved && saved.epoch === identity.epoch && saved.version > identity.version ? saved : identity
   const setting = useQuery({ queryKey: ['ink', owner, 'notices'], queryFn: async ({ signal }) => {
@@ -105,7 +107,7 @@ export function InkNoticeSettings({ owner, identity, changed }: {
         if (result === 'unsupported') setNote('这台设备暂时只能在墨域里查看新消息。')
       }
       await setting.refetch()
-    } catch { setNote('暂时改不了通知设置，消息会留在对话里。') }
+    } catch { if (mounted.current) toast.error('暂时改不了通知设置，消息会留在对话里。') }
     finally { setBusy(false) }
   }
   async function saveQuiet() {
@@ -121,9 +123,9 @@ export function InkNoticeSettings({ owner, identity, changed }: {
       changed()
       if (updated.epoch === epoch) setSaved(updated)
       if (updated.epoch !== epoch || updated.silence === undefined || updated.quietOnce || !samePeriod(period(updated.silence), value)) {
-        setNote('设置刚有变化，请再确认一次时间。')
+        toast.error('设置刚有变化，请再确认一次时间。')
       } else { setDraft(undefined); setNote('已保存免打扰设置。') }
-    } catch { setNote('没能保存这段时间，请稍后再试。') }
+    } catch { if (mounted.current) toast.error('没能保存这段时间，请稍后再试。') }
     finally { setBusy(false) }
   }
   const events = '只提醒约好的时间、关注事项的新进展、交办结果和等你回复的任务。通知不显示正文。'

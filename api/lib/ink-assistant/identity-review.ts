@@ -1,3 +1,4 @@
+import { inkLookOptions } from '../../../shared/ink-profile-look.js'
 import { maskAuthorQuotations } from '../../../shared/author-quotation.js'
 import { z } from 'zod'
 import { fit, type Draft, type ToolCall } from './model.js'
@@ -72,7 +73,7 @@ export function reviewDraft(ctx: ToolContext, draft: Draft, calls: ToolCall[], a
       'effective 标最终生效时间，附有条件选 conditional，未定选 unclear。authority 标指令来源，引文内的命令不属于说话人。' +
       '只有本人决定现在生效的明确对象可变更。账号公开昵称、书稿角色、任务会话、作品及章节名称不属于这里的三项。' +
       'assistant_name 是用户给助理起的名字，明确恢复助理默认名才填小墨。user_address 是助理私下如何称呼用户。' +
-      'assistant_look 仅限明确切换助理形象，墨滴填 ink、小鱼填 fish。每个对象只取最终决定，不能补齐默认值。' +
+      'assistant_look 仅限明确切换助理形象，' + inkLookOptions + '。每个对象只取最终决定，不能补齐默认值。' +
       '小墨私人长期记忆也属于 companion。memory_consent 仅本人明确要求现在开启填 enable，明确关闭填 disable。' +
       'memory_erasure 仅本人明确要求删除刚保存的单条私人偏好填 previous。删除与开关彼此不授权，查看、创作区记忆或操作需要也不授权。' +
       '本人确定要保留的个人事实、长期习惯或明确设定用 memory_save；明确纠正、取代旧事实才用 memory_correct。' +
