@@ -25,7 +25,7 @@
   <a href="https://chevoink.chevolink.com"><strong>Try Online</strong></a> ·
   <a href="#product-preview">Preview</a> ·
   <a href="#feature-overview">Features</a> ·
-  <a href="#meet-xiaomo-your-personal-assistant">Xiaomo</a> ·
+  <a href="#meet-xiaomo-10-your-personal-assistant">Xiaomo</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#download-and-install">Download</a> ·
   <a href="./docs/ENGINEERING.en.md">Engineering</a> ·
@@ -117,9 +117,9 @@ Use model assignments to select models and reasoning levels per task, either for
 
 Long-running tasks record their actual progress and can resume the original task after recoverable interruptions. On the official service, eligible plans can keep already-started cloud Agent tasks running after the client closes. If you lose the connection, reopen the original conversation and check its status before sending another request. Use **Continue** for a paused task. See the [Agent 5.0 engineering notes](./docs/ENGINEERING.en.md) for verified behavior and known limitations.
 
-## Meet Xiaomo, your personal assistant
+## Meet Xiaomo 1.0, your personal assistant
 
-Xiaomo is a personal AI assistant within Chevoink, distinct from the writing Agent. Talk through ideas, keep track of preferences and commitments, find information across novels, delegate creative work and follow its progress. Xiaomo is your companion, not a character tied to a single story.
+Xiaomo 1.0 is a personal AI assistant within Chevoink, distinct from the writing Agent. Talk through ideas, keep track of preferences and commitments, find information across novels, delegate creative work and follow its progress. Xiaomo is your companion, not a character tied to a single story.
 
 | Capability | What you can do |
 | --- | --- |
