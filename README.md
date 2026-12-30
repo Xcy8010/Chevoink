@@ -30,8 +30,8 @@ powershell -File scripts/prepare-android-source.ps1 -InstallDependencies
 powershell -File scripts/build-android-release.ps1
 ```
 
-当前版本的构建文件：`android/app/build/outputs/apk/release/chevoink-v1.0.22.apk`（code 25）；验证后复制为
-`artifacts/android/chevoink-v1.0.22-<sha256前12位>.apk`。这些脚本不会上传或发布。
+当前版本的构建文件：`android/app/build/outputs/apk/release/chevoink-v1.0.23.apk`（code 26）；验证后复制为
+`artifacts/android/chevoink-v1.0.23-<sha256前12位>.apk`。这些脚本不会上传或发布。
 旧 `app-release.apk` 是签名基线，不能覆盖。完整前置条件见 `release/ANDROID-HANDOFF.md`。
 
 1.0.8 修复阅读全屏切换的系统栏恢复，并按 WebView 实际剩余安全区处理挖孔、横竖屏及系统栏变化；
@@ -72,7 +72,7 @@ CSS fallback，不改其 listener；保留自定义、IME 与相对方向 paddin
 
 1.0.21 改善手机和平板边到边显示、状态栏配色与安全区；平板中央输入框采用实际键盘覆盖范围，修复发送和收起键盘时的布局回弹。
 
-1.0.22 同步新一轮创作区、小墨和平板界面优化，完善旧版本更新提示；此次发布要求旧安卓版本更新后继续使用。
+1.0.23 同步本轮创作区和小墨交互修复；此次发布要求旧安卓版本更新后继续使用。
 
 ## 签名配置（不入库）
 
