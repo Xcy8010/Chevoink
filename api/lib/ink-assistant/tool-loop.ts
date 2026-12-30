@@ -42,6 +42,7 @@ export type ToolRuntime = {
   discussion?: DiscussionBinding
   discussionWithdrawn?: true
   memory?: MemoryTurn
+  personalLabels?: { version: number; labels: string[] }
   projection?: ReplyProjection
   addressProof?: AddressProof
   introducing?: boolean
@@ -71,6 +72,8 @@ const groups = [...new Set(toolRegistry.map(t => t.group))]
 const core = ['assistant_profile_get', 'assistant_profile_update', 'assistant_look_update', 'user_address_preference_update']
 const taskModes = { watch: 'write', pause: 'confirm', resume: 'confirm', supplement: 'confirm' }
 function capability(name: string, ctx: ToolContext) {
+  if (name === 'style_study') return [name, 'confirm', '核验私人文笔和学习模型',
+    '预览按聊天计量。确认学习后，平台模型可能消耗创作额度，自定义模型按服务商计费。', '不保证可撤销']
   if (name === 'studio_task_manage') return [name, taskModes, '核验本人指令和会话权限',
     '按小墨聊天计量。watch、pause 不派发；resume、supplement 确认后可能消耗创作额度。', '不保证可撤销']
   const kind = byName.get(name)?.kind ?? (name === 'ink_find' ? 'read' : 'confirm')
@@ -86,6 +89,7 @@ function capability(name: string, ctx: ToolContext) {
 
 const catalog = inkTool('ink_tools', '目录',
   '只加载工具，不会执行。空参数列目录，names 传英文工具名，groups 传中文组名。下轮直接调用已加载的函数，勿重复加载。read 查询、write 直接写入、confirm 只发起本人确认。' +
+  '伙伴记忆是你自己的长期记忆，含用户的写作偏好和按作品区分的设定。创作偏好、创作区全局记忆仅供另一位写作助手使用。区分用户让谁记住、给谁改设置。' +
   groups.map(group => group + ' ' + toolRegistry.filter(t => t.group === group).map(t => t.definition.function.name).join(' ')).join('；'),
   z.strictObject({ groups: z.array(z.enum(['创作', ...groups])).max(3).optional(), names: z.array(z.string().max(64)).max(8).optional() }),
   'read', (ctx, input) => {
@@ -117,7 +121,7 @@ export function nativeTools(loaded: string[] = [], privateOnly = false): OpenAIT
   if (privateOnly) return identityTools.filter(t => core.includes(t.definition.function.name)).map(t => t.definition)
   return [assistantMessage.definition, catalog.definition, search, studioDiscovery, ...[...new Set([...core, 'assistant_custom_instructions_update', 'account_profile_update', 'account_books_count', 'novel_rename', 'studio_delegate', ...loaded])].flatMap(name => {
     const tool = byName.get(name)
-    return tool ? [tool.definition] : []
+    return tool && tool !== assistantMessage ? [tool.definition] : []
   })]
 }
 
@@ -534,6 +538,11 @@ async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permi
   }
   if (name === 'ink_studio') {
     if (entry.tools?.presentation?.component) return invalid('pending_confirmation')
+    // studioConfirm carries only the offer ID. It cannot bind local files.
+    if (ctx.action.localOriginals && raw && typeof raw === 'object' && 'action' in raw && raw.action === 'prepare') {
+      return { status: 'failed', data: { error: 'incompatible_context', executed: false,
+        提示: '本轮有本机原件，prepare 只能交办文字。需要转交原件时可用 studio_delegate，由本人确认上传。' } }
+    }
     const data = await studioLookup(studio, owner, entry, raw, tx.account.profile!.name, now)
     return { data, status: '提示' in data ? 'failed' : '状态' in data ? 'pending' : 'ok' }
   }
@@ -691,6 +700,17 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     ids.add(call.id)
   }
   const allowed = new Set(draft.tools?.map(t => t.function.name))
+  // A completed stream can omit all argument deltas for a zero-field
+  // read. Canonicalize only that case, including the call echoed back.
+  calls = calls.map(call => {
+    const { name, arguments: raw } = call.function
+    if (raw !== '' || !allowed.has(name)) return call
+    const tool = byName.get(name)
+    if (tool?.kind !== 'read') return call
+    const { properties, additionalProperties } = tool.definition.function.parameters
+    return additionalProperties === false && properties && typeof properties === 'object' && !Object.keys(properties).length
+      ? { ...call, function: { name, arguments: '{}' } } : call
+  })
   const messages: Message[] = structuredClone([...draft.messages, { role: 'assistant', content: '', tool_calls: calls }])
   if (runtime.memory && (runtime.memory.owner !== base.owner || runtime.memory.epoch !== tx.account.epoch ||
       runtime.memory.epoch !== entry.epoch || runtime.memory.turn !== entry.turn.id)) return null

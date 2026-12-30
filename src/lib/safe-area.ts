@@ -1,4 +1,5 @@
 import { isNativeApp, observeNativeInsets, refreshNativeInsets, type ImmersiveInsets } from './native-app'
+import { isNativeAndroidTabletLandscape } from './handheld'
 
 const EDGES = ['top', 'bottom', 'left', 'right'] as const
 let applyFn: (() => void) | null = null
@@ -39,6 +40,8 @@ export function setupSafeAreaFallback(): (() => void) | undefined {
     root.append(probe)
   }
   let refreshFrame: number | undefined
+  let railInset = 0
+  let railWidth = 0
   const apply = () => {
     const style = root.style
     if (native) {
@@ -56,6 +59,17 @@ export function setupSafeAreaFallback(): (() => void) | undefined {
         // internal padding, so there is no separate page-colored strip.
         const value = `${edge === 'bottom' && !nativeReader && !nativeImmersive ? 0 : pixels}px`
         if (style.getPropertyValue(property) !== value) style.setProperty(property, value)
+      }
+      // Only the rail keeps the visible bar's space across the Studio handoff.
+      // The command row and every other surface still follow live insets.
+      const wide = current?.edgeToEdge === true && !nativeImmersive && isNativeAndroidTabletLandscape()
+      const keepRail = railWidth === window.innerWidth && (root.hasAttribute('data-studio-android') || current?.top === 0)
+      const nextRailInset = wide ? Math.max(keepRail ? railInset : 0, current.top) : 0
+      railWidth = window.innerWidth
+      if (nextRailInset !== railInset) {
+        railInset = nextRailInset
+        if (railInset) style.setProperty('--tablet-rail-inset', `${railInset}px`)
+        else style.removeProperty('--tablet-rail-inset')
       }
       root.toggleAttribute('data-native-edge-to-edge', current?.edgeToEdge === true && !nativeImmersive)
       return
@@ -103,6 +117,7 @@ export function setupSafeAreaFallback(): (() => void) | undefined {
     nativeReader = false
     root.removeAttribute('data-native-edge-to-edge')
     root.style.removeProperty('--bottom-bar-inset')
+    root.style.removeProperty('--tablet-rail-inset')
     for (const edge of EDGES) root.style.removeProperty(`--safe-${edge}`)
   }
 }

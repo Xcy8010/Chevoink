@@ -251,5 +251,6 @@ export function contextFacts(account: Account, action: ChatInput, history: Recor
     最近引用: discussion ? undefined : history.at(-1)?.bookReference?.title,
     最近明确讨论: discussion,
     直接附图: !!action.image, 改图参考: !!action.image?.reference, 附件: action.attachments?.map(a => a.name),
+    ...(action.localOriginals && { 本机原件: { 数量: action.localOriginals, 状态: '原件尚未上传。仅独立写作交办经本人确认后可转交；不要假称读过原件。' } }),
   }
 }

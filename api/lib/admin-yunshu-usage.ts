@@ -12,6 +12,8 @@ import { readWeightedRoutes } from './model-weighted-config.js'
 import { adminModelKind } from './model-lifecycle.js'
 import { getToolModelRuntime } from './tool-model-config.js'
 import { analyticsWindow } from './data/admin-analytics.js'
+import { longStreamRecoveryMs, longStreamTimeoutMs } from './ink-assistant/allowance.js'
+import type { ReceiptQuery } from './ink-assistant/model.js'
 
 // Never return upstream free text: it can contain addresses, payloads or credentials.
 function streamIssue(stream: Record<string, unknown>): StreamIssue {
@@ -583,7 +585,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
   }
   // Server-only lookup for an original Ink call. Never send
   // author text, infer identity from model/time, or modify a gateway account.
-  async function nonStreamingReceipt(input: { id: string; model: string; routeRevision: string; dispatchedAt: number; stream?: true }) {
+  async function nonStreamingReceipt(input: ReceiptQuery) {
     const { id, model, routeRevision, dispatchedAt, stream } = input
     if (!/^[0-9]{23}[0-9A-Za-z]{16}$/.test(id) || !model || !routeRevision ||
       !Number.isSafeInteger(dispatchedAt) || dispatchedAt < 1 || retryAt > deps.now()) return null
@@ -607,8 +609,11 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
         !ids.has(row.token_id) || row.model_name !== model || ![2, 6].includes(row.type))) return null
       const charges = data.items.filter(row => row.type === 2)
       const charge = charges[0]
+      const extended = stream && input.recoverAt === dispatchedAt + longStreamRecoveryMs
+      const latest = dispatchedAt + (extended ? longStreamTimeoutMs : 60_000) + 5000
       if (charges.length !== 1 || charge.is_stream !== (stream === true) || charge.quota == null || charge.quota < 0 ||
-        charge.created_at * 1000 < dispatchedAt - 3000 || charge.created_at * 1000 > dispatchedAt + 65000) return null
+        charge.created_at * 1000 < dispatchedAt - 3000 || charge.created_at * 1000 > latest ||
+        charge.created_at * 1000 > deps.now() + 2000) return null
       const refund = data.items.find(row => row.type === 6)
       if (refund && (refund.quota !== charge.quota || refund.created_at < charge.created_at ||
         refund.created_at * 1000 > deps.now() + 2000)) return null

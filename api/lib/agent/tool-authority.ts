@@ -9,6 +9,10 @@ export type ToolAuthority = ReadonlyMap<string, Readonly<{
   dangerous: boolean
 }>>
 
+export function usesResearchNetwork(name: string): boolean {
+  return name === 'web_search' || name === 'web_read' || name === 'research_dossier_build'
+}
+
 /** Task interpretation is context, not a second permission system. Role,
  * mode, session policy and actual parent grants own the tool ceiling. */
 export function restrictToolsToTask(tools: AgentTool[], task: TaskSpec, mode?: AgentExecutionMode): AgentTool[] {
@@ -19,7 +23,7 @@ export function restrictToolsToTask(tools: AgentTool[], task: TaskSpec, mode?: A
   if (task.responseDeliveryProtocol !== 1) tools = tools.filter(tool => tool.name !== 'task_respond')
   if (task.researchNavigation?.version === 1 && task.intent === 'research_analysis') tools = tools.map(tool => tool.researchNavigation
     ? { ...tool, ...tool.researchNavigation } : tool)
-  if (task.networkAccess === 'denied') tools = tools.filter(tool => tool.name !== 'web_search' && tool.name !== 'web_read')
+  if (task.networkAccess === 'denied') tools = tools.filter(tool => !usesResearchNetwork(tool.name))
   if (task.researchReadAccess === 'denied') tools = tools.filter(tool => tool.name !== 'web_read')
   return tools
 }

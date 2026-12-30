@@ -20,7 +20,7 @@ export default function LegalPage() {
       <button
         type="button"
         aria-label="返回"
-        className="sticky top-[var(--safe-top)] z-10 inline-flex size-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-solid)] text-[var(--text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]"
+        className="sticky top-[var(--tablet-header-clearance,var(--safe-top))] z-10 inline-flex size-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-solid)] text-[var(--text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]"
         onClick={() => {
           if (location.state?.fromSettings === true || isAuthPolicyLocation(location)) navigate(-1)
           else navigate('/', { replace: true })

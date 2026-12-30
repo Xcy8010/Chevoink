@@ -2,7 +2,8 @@ import { useContext, useLayoutEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { MessageUnreadContext } from '@/components/layout/message-unread-context'
 import { useMoreDrag } from './MoreDrag'
-import { ChevronRight, Search, X, PencilLine } from 'lucide-react'
+import { ChevronRight, Search, X, PencilLine, BookOpen, Brain, Image as Cover, Wand2, Bot, Settings, Eye, Folder } from 'lucide-react'
+import { useToolArtwork } from './use-tool-artwork'
 import { tabs, type Pocket } from './use-pocket-navigation'
 import { VoiceSearch } from '@/features/studio/Handheld'
 
@@ -13,6 +14,7 @@ const tools=[
  ['operations','Agent 操作'],['meta','作品设置'],['preview','预览阅读'],['manage','作品操作'],
  ['home','社区首页','/'],['discover','发现好书','/discover'],['community','社区帖子','/community'],['messages','我的消息','/messages'],
 ]
+const fallbackIcons=[BookOpen,Brain,Cover,Wand2,Bot,Settings,Eye,Folder]
 function CommunityIcon({name}:{name:string}){
  return <svg className="symbol more-art" viewBox="0 0 24 24" aria-hidden="true">
   {name==='home'&&<>
@@ -84,6 +86,7 @@ function OwnerTools({nav,actions,settings,operations,voiceSettings,title,owner,g
  }
  const parked=nav.adjacentEnabled&&nav.active!=="tools"&&(!nav.route||nav.ink)
  const page=parked?"tools":nav.live.rendered
+ const artwork=useToolArtwork(nav.phone&&page==='tools',!parked&&page==='tools')
  const list=useRef<HTMLDivElement>(null)
  useLayoutEffect(()=>{
    const node=list.current
@@ -126,15 +129,16 @@ function OwnerTools({nav,actions,settings,operations,voiceSettings,title,owner,g
           <Icon size={21} strokeWidth={1.75}/>{key==='meta'?'作品管理':a.label}<ChevronRight size={17} />
         </button>
       })}</div>)}
-   </div>:matches.length?<div className="ink-grid" ref={drag.grid} onClickCapture={drag.captureClick}>
+   </div>:matches.length?<div className="ink-grid" data-art={artwork} ref={drag.grid} onClickCapture={drag.captureClick}>
     {matches.map(key=>{
      const i=all.indexOf(key), label=tools[i][1]
+     const Fallback=fallbackIcons[i]
      const hasUnread=!guest&&key==='messages'&&unread>0
      return <button type="button" data-tile={key} disabled={guest?!tools[i][2]:!!find(key)?.disabled} key={key}
        aria-description={hasUnread?'有未读消息':undefined}
        onContextMenu={e=>e.preventDefault()} onClick={()=>enter(key)}>
        <span>{label}</span>
-       {tools[i][2]?<CommunityIcon name={key}/>:<i className={'symbol c'+i%4+' r'+Math.floor(i/4)} aria-hidden="true"/>}
+       {tools[i][2]?<CommunityIcon name={key}/>:artwork==='fallback'?<Fallback className="symbol more-art" aria-hidden="true"/>:<i className={'symbol c'+i%4+' r'+Math.floor(i/4)} aria-hidden="true"/>}
        {hasUnread&&<i className="more-mail-dot" aria-hidden="true"/>}
      </button>
     })}

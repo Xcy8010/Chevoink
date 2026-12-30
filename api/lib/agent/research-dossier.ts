@@ -26,6 +26,12 @@ export const RESEARCH_CACHE_HOURS = 24
 export const RESEARCH_TTL_DAYS = 30
 export const RESEARCH_MAX_QUERIES = 3
 
+export function dossierCooldownMessage(status: ResearchDossier['status']) {
+  return status === 'draft'
+    ? '24 小时内已保存研究来源，综合未完成。可读取现有草稿，本次未重新联网。'
+    : '该作品 24 小时内已有研究记录，可读取现有资料。本次未重新联网。'
+}
+
 type SearchFn = (query: string, maxResults: number, signal?: AbortSignal) => Promise<WebSearchOutcome>
 type SynthesizeFn = (systemPrompt: string, userPrompt: string) => Promise<string>
 
@@ -258,7 +264,7 @@ export async function buildResearchDossier(
 
   const refreshBoundary = new Date(now.getTime() - RESEARCH_CACHE_HOURS * 60 * 60 * 1000)
   if (latest && latest.createdAt > refreshBoundary && !input.forceRefresh) {
-    throw new DataAccessError(409, 'RESEARCH_REFRESH_COOLDOWN', '该作品 24 小时内已建立过研究档案。请先复用现有档案；只有作者明确要求或方向已实质改变时才能强制刷新。')
+    throw new DataAccessError(409, 'RESEARCH_REFRESH_COOLDOWN', dossierCooldownMessage(latest.status))
   }
   if (input.forceRefresh && !['author_request', 'new_genre', 'new_arc'].includes(input.triggerReason)) {
     throw new DataAccessError(400, 'RESEARCH_FORCE_NOT_JUSTIFIED', '强制刷新只允许用于作者明确要求、换题材或重大情节弧。')
@@ -327,14 +333,15 @@ export async function buildResearchDossier(
     // 搜索摘要已经取得时，综合模型临时失败不应让整条新书流程卡死；
     // 下方只生成高层创作建议，不生成任何未经模型核验的事实卡。
   }
-  const synthesis = parseResearchSynthesis(synthesisContent, input, sources.length)
+  let fallback = false
+  const synthesis = parseResearchSynthesis(synthesisContent, input, sources.length, () => { fallback = true })
   const sourceHash = hash(JSON.stringify(sources.map(({ url, snippet }) => ({ url, snippet }))))
   const estimatedInputTokens = Math.ceil((systemPrompt.length + userPrompt.length) / 3)
   const version = (latest?.version ?? 0) + 1
   const expiresAt = new Date(now.getTime() + RESEARCH_TTL_DAYS * 24 * 60 * 60 * 1000)
   const row = await prisma.researchDossier.create({
     data: {
-      userId, novelId, runId, version, status: 'ready', triggerReason: input.triggerReason,
+      userId, novelId, runId, version, status: fallback ? 'draft' : 'ready', triggerReason: input.triggerReason,
       triggerSignals: input.triggerSignals as Prisma.InputJsonValue,
       topic: input.topic, genre: input.genre, targetAudience: input.targetAudience, targetPlatform: input.targetPlatform,
       readerPromise: synthesis.readerPromise,

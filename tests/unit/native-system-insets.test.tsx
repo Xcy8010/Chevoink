@@ -54,6 +54,37 @@ afterEach(async () => {
 })
 
 describe('native system-bar safe-area ownership', () => {
+  it('keeps only the tablet rail steady while Studio hides and restores the status bar', async () => {
+    vi.stubGlobal('innerWidth', 1280)
+    vi.stubGlobal('screen', { width: 1280, height: 800 })
+    try {
+      current = { ...normal, edgeToEdge: true, top: 38 }
+      stop = setupSafeAreaFallback()
+      const style = document.documentElement.style
+      await waitFor(() => expect(style.getPropertyValue('--tablet-rail-inset')).toBe('38px'))
+      document.documentElement.setAttribute('data-studio-android', '')
+      for (const top of [0, 12, 38, 0]) {
+        notify({ ...current, top })
+        expect(style.getPropertyValue('--safe-top')).toBe(`${top}px`)
+        expect(style.getPropertyValue('--tablet-rail-inset')).toBe('38px')
+      }
+      document.documentElement.removeAttribute('data-studio-android')
+      notify({ ...current, top: 0 })
+      expect(style.getPropertyValue('--tablet-rail-inset')).toBe('38px')
+      vi.stubGlobal('innerWidth', 1100)
+      notify({ ...current, top: 38 })
+      notify({ ...current, top: 24 })
+      expect(style.getPropertyValue('--tablet-rail-inset')).toBe('24px')
+      vi.stubGlobal('screen', { width: 800, height: 1280 })
+      notify({ ...current, top: 24 })
+      expect(style.getPropertyValue('--tablet-rail-inset')).toBe('')
+      expect(style.getPropertyValue('--safe-top')).toBe('24px')
+    } finally {
+      document.documentElement.removeAttribute('data-studio-android')
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps the startup surface fitted through the first paint without either splash', async () => {
     const splash = document.createElement('div')
     splash.id = 'app-loading'

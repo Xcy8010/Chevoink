@@ -15,10 +15,14 @@ function parse(text: string) {
 // Never unwrap a field supplied by the model, or parse embedded code/prose.
 export function toolEcho(answer: string, messages: Message[]): { hint?: string } | undefined {
   if (!answer || !messages.some(m => m.role === 'tool')) return
-  const echoed = parse(answer)
-  if (!echoed || typeof echoed !== 'object') return
   const calls = new Map(messages.flatMap(m => m.role === 'assistant' ? m.tool_calls ?? [] : [])
     .map(call => [call.id, call.function]))
+  // A malformed invocation can arrive as just the tail of its name
+  // and closing delimiter. Require the matching native receipt.
+  if (answer.endsWith('">') && answer.includes('_') && messages.some(m =>
+    m.role === 'tool' && m.tool_call_id && calls.get(m.tool_call_id)?.name.endsWith(answer.slice(0, -2)))) return {}
+  const echoed = parse(answer)
+  if (!echoed || typeof echoed !== 'object') return
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
     if (message.role !== 'tool') continue

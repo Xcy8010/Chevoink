@@ -4,7 +4,7 @@ import { conflictsWithName } from './reply-claims.js'
 // quoted passage, or the provider's usage receipt. Dropping the message does
 // not cause another provider call.
 const protocol = /<(?:think|tool_call|system|function_calls)\b|(?:^|\n)\s*(?:system|developer|tool_calls?)\s*[:：]|"(?:tool_calls|arguments|modelConfigId|runId)"\s*:|(?:\b(?:runId|requestId|taskRootId|callId|tool_call_id|modelConfigId|coverAssetId|web_search|cover_generate|image_generate|system_prompt)\b|工具(?:调用|状态)|内部编号)\s*["'”]?\s*(?:[:：=]|为|是|(?:running|pending|success|failed|completed|queued|done)\b|运行中|执行中|已完成)|(?:正在|已经|已)调用.{0,48}工具/iu
-import { validAccountCopy } from './disclosure.js'
+import { containsCredential, validAccountCopy } from './disclosure.js'
 
 // A provider sometimes emits a broken native-protocol envelope as the whole
 // prose answer. Recognize that framing, not words in user messages. A fenced
@@ -146,7 +146,8 @@ export function publicModelAnswer(question: string, answer: string, nickname?: s
   const addressed = nickname ?? '小墨'
   const subjects = identityQuestion(addressedText(question, addressed), previous && addressedText(previous, addressed))
   if (!subjects) return answer
-  const name = nickname && compact(nickname) && !modelName.test(compact(nickname)) && /^[\p{L}\p{N}._ -]{1,24}$/u.test(nickname) ? nickname : '小墨'
+  const name = nickname && nickname.length <= 24 && compact(nickname) && !modelName.test(compact(nickname)) &&
+    !protocol.test(nickname) && !containsCredential(nickname) && !/[\p{Cc}\p{Zl}\p{Zp}<>]/u.test(nickname) ? nickname : '小墨'
   const wrongName = (text: string) => text.split(/(?<=[。！？!?；;\n])|[，,]/u).some(part => conflictsWithName(part, nickname, true))
   if (!wrongName(answer) && publicIntroduction(answer, subjects, compact(name))) return answer
   // A blocked disclosure can be replaced only by the public identity

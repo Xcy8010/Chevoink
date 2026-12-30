@@ -1,4 +1,4 @@
-import { cost, reservations, type Hold } from './allowance.js'
+import { cost, recoveryAt, reservations, type Hold } from './allowance.js'
 import type { InkModel, ReceiptQuery } from './model.js'
 import type { ControlAccount, InkStore } from './store.js'
 
@@ -15,7 +15,7 @@ export function onResponse(store: InkStore, owner: string, request: string) {
       const { hold } = row
       if (hold.phase === 'prepared' ||
         hold.gateway || hold.dispatchedAt == null) return
-      hold.gateway = { id, checks: 0, next: hold.dispatchedAt + 120_000 }
+      hold.gateway = { id, checks: 0, next: recoveryAt(hold) }
     })
   }
 }
@@ -30,7 +30,8 @@ export function claimReceipt(hold: Hold, now: number): Check | undefined {
   const delay = [600_000, 3_600_000][gateway.checks++]
   gateway.next = delay ? now + delay : undefined
   return { request: hold.request, id: gateway.id, model: hold.tariff.model,
-    routeRevision: hold.tariff.routeRevision, dispatchedAt: hold.dispatchedAt, ...(hold.stream && { stream: true }) }
+    routeRevision: hold.tariff.routeRevision, dispatchedAt: hold.dispatchedAt, ...(hold.stream && { stream: true }),
+    ...(hold.recoverAt !== undefined && { recoverAt: hold.recoverAt }) }
 }
 
 export async function recoverOriginal(store: InkStore, model: InkModel, owner: string, { request, ...query }: Check, now: () => number) {
@@ -42,6 +43,7 @@ export async function recoverOriginal(store: InkStore, model: InkModel, owner: s
     const { hold, slot } = row
     if (hold.phase !== 'unresolved' ||
       hold.gateway?.id !== query.id || hold.dispatchedAt !== query.dispatchedAt || hold.stream !== query.stream ||
+      hold.recoverAt !== query.recoverAt ||
       hold.tariff.routeRevision !== query.routeRevision || hold.tariff.model !== query.model) return false
     const observed = { request, receipt: 'yunshu:' + query.id, receivedAt: now() }
     if (proof.kind === 'refunded') {

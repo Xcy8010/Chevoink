@@ -759,6 +759,35 @@ it('uses encrypted per-login destinations, purges stale subscriptions and rechec
     } finally { env.modelConfigEncryptionKey = saved }
   }))
 
+it('pages the previous visible assistant text even when older exact matches fill the search window', () =>
+  temporaryJournal(async (tx, local) => {
+    const f = fixture(), store = postgresInkStore(local)
+    const boot = () => createInkService({ ...f, store, now: () => f.state.now })
+    await boot().execute('a', command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+    await tx.$executeRaw`
+      INSERT INTO ink_assistant_turns (owner, id, data)
+      SELECT 'a', token, jsonb_build_object('phase','done','context',true,'version',1,'epoch',0,
+        'turn',jsonb_build_object('id',token,'at','2026-11-01T00:00:00Z','message','雾钟'||n,
+          'reply', jsonb_build_object('text','旧记录')))
+      FROM (SELECT n, md5(n::text)::uuid token FROM generate_series(1, 11) n) AS samples`
+    const answer = '雾钟' + '雨'.repeat(2797) + '🌊尾声'
+    f.post.mockResolvedValueOnce(receipt(answer))
+    const input = command({ kind: 'chat', text: '写一段码头上的见闻。' })
+    expect((await boot().execute('a', input)).text).toBe(answer)
+    const ranked = await store.locked('a', j => j.recall({ terms: ['雾钟'], exact: '雾钟', epoch: 0, floor: 0 }))
+    expect(ranked).toHaveLength(10)
+    expect(ranked.some(r => r.turn.id === input.id)).toBe(false)
+    const read = (page: number) => nativeCall('ink_find', { area: 'history', keyword: '雾钟', details: true, page })
+    queueTools(f, [[read(1)], [read(2)], [read(3)]], '已核对。')
+    await boot().execute('a', command({ kind: 'chat', text: '请核对上轮的原文。' }))
+    const results = f.model.prepare.mock.calls.at(-1)![0].messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content))
+    expect(results[0].data).toMatchObject({ 页码: 1, 总页数: 2 })
+    expect(results[1].data).toMatchObject({ 页码: 2, 总页数: 2, 助理原文: '尾声' })
+    expect(results[0].data.助理原文 + results[1].data.助理原文).toBe(answer)
+    expect(results[2]).toMatchObject({ status: 'failed', data: { error: 'missing_target' } })
+    expect(await store.locked('b', async journal => !!await journal.entry(input.id))).toBe(false)
+  }))
+
 it('uses the private journal to recover distant details across ordinary additions and to revalidate cached ranges', () =>
   temporaryJournal(async (tx, local) => {
     const f = fixture(), store = postgresInkStore(local)

@@ -160,6 +160,7 @@ html[data-desktop-frame="studio"] .desktop-caption {
 @media (min-width: 1024px) {
   html[data-desktop-frame="studio"] .desktop-caption { border-bottom: 0; }
   body:has(.studio-desktop-rail) .studio-settings-page { left: 52px; width: calc(100% - 52px); }
+  body:has([data-tablet-rail-expanded] .tablet-workspace-rail) .studio-settings-page { left: 212px; width: calc(100% - 212px); }
   body:has(.studio-desktop-shell .studio-web-caption) .studio-settings-page { top: 36px; height: calc(100dvh - 36px); }
   body:has(.studio-settings-page) .studio-desktop-rail { z-index: 205; }
 }

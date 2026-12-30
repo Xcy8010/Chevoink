@@ -13,6 +13,7 @@ export type Draft = {
   document?: { name: string; text: string }
 }
 export type Composition = { writing: Draft; edit?: Draft }
+type Originals = { files: File[]; cache: OriginalCache; generation: number; novelId?: string; sessionId?: string }
 type Snapshot = Composition & { reading: boolean; restoring?: boolean; uploading?: boolean; issue?: string }
 const empty = (): Snapshot => ({ writing: { value: '' }, reading: false })
 
@@ -22,7 +23,13 @@ const empty = (): Snapshot => ({ writing: { value: '' }, reading: false })
 function createScope(owner: string | null, epoch?: number, device?: string | null) {
   let state = empty()
   const outbox = createInkOutbox(owner, epoch)
-  let originals: OriginalCache = new WeakMap()
+  // Files stay in this owner/device/epoch scope across dock remounts. Only
+  // server offers for the original request can share its upload receipts.
+  const offers = new Map<string, Originals & { timer: number; closedOffers: Set<string> }>()
+  function forgetOriginals(id: string) {
+    window.clearTimeout(offers.get(id)?.timer)
+    offers.delete(id)
+  }
   let token = 0
   const observers = new Set<() => void>()
   const update = (value: Snapshot) => {
@@ -30,7 +37,13 @@ function createScope(owner: string | null, epoch?: number, device?: string | nul
     for (const observer of observers) observer()
   }
   return {
-    outbox, device,
+    outbox, device, offers, forgetOriginals,
+    keepOriginals(id: string, files: Originals) {
+      // The proposal is short-lived. Bound in-memory retention even when
+      // the reply is lost and the user never reopens the conversation.
+      const timer = window.setTimeout(() => forgetOriginals(id), 10 * 60_000)
+      offers.set(id, { ...files, timer, closedOffers: new Set() })
+    },
     read: () => state,
     subscribe(observe: () => void) {
       observers.add(observe)
@@ -75,14 +88,14 @@ function createScope(owner: string | null, epoch?: number, device?: string | nul
         return false
       }
     },
-    async upload(send: (cache: OriginalCache, current: () => boolean) => Promise<string | undefined>) {
-      if (state.edit || state.reading || !state.writing.files?.length) return
+    async upload(send: (current: () => boolean) => Promise<string | undefined>) {
+      if (state.edit || state.reading) return
       const attempt = ++token
       const original = state.writing
       update({ ...state, reading: true, uploading: true, issue: undefined })
       let issue: string | undefined
       try {
-        issue = await send(originals, () => token === attempt && original === state.writing)
+        issue = await send(() => token === attempt && original === state.writing)
       } catch {
         issue = '附件上传未完成，草稿已保留。请重新发送。'
       }
@@ -96,12 +109,11 @@ function createScope(owner: string | null, epoch?: number, device?: string | nul
     },
     sent() {
       token++
-      if (!state.edit) originals = new WeakMap()
       update(state.edit ? { reading: false, writing: state.writing } : empty())
     },
     clear() {
       token++
-      originals = new WeakMap()
+      for (const id of offers.keys()) forgetOriginals(id)
       state = empty()
       outbox.clear()
     },

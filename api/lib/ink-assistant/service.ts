@@ -31,14 +31,14 @@ import { readCreditResetCardCommand } from '../../../shared/credit-reset-card-co
 import { acknowledgeThrough, delivered, followUp, publish, snapshot, userBubble } from './inbox.js'
 import { readDigest, rebuildChat, rememberLookup, type ChatRetry } from './chat-retry.js'
 import { inkCommand, inkHistoryCheck, inkReaction, inkRetry, inkSeen, type InkHistoryDelta, type InkTurn, type InkAction, type InkCommand, type InkReply, type InkResult, type InkView, type InkTarget } from '../../../shared/contracts/ink-assistant.js'
-import { cost, deferUnknown, hasActiveRequest, limitReply, metering, release, reservations, reserve, settle, type Policy } from './allowance.js'
+import { cost, deferUnknown, hasActiveRequest, limitReply, longStreamRecoveryMs, longStreamTimeoutMs, metering, recoveryAt, release, reservations, reserve, settle, type Policy } from './allowance.js'
 import { claimReceipt, onResponse, recoverOriginal, reservationFor } from './recovery.js'
-import { ProviderRefusal, conversationContext, dialogueCapacity, emptyReason, fit, fitCompactChat, messageQuoteTargets, minimumChat, type Draft, type InkModel, type ModelReceipt } from './model.js'
+import { ProviderRefusal, conversationContext, dialogueCapacity, emptyReason, fit, fitCompactChat, messageQuoteTargets, minimumChat, type Draft, type InkModel, type ModelReceipt, type PreparedInkCall } from './model.js'
 import { visibleReceipt, type Projection } from './visible-receipt.js'
 import { finalFacts } from './reply-facts.js'
 import { advanceMemory, contextRevision, recallable } from './archive.js'
 import { disclosureScope, localText } from './reading.js'
-import { relevantNotes, includeNoteSources, memoryPage, recordOrigin } from './memory-notebook.js'
+import { relevantNotes, includeNoteSources, memoryPage, recordOrigin, personalLabels } from './memory-notebook.js'
 import { defaultReminderSubject, nextReminder } from './schedule-clock.js'
 import { noLongTermMemory, privateMemory, preferenceLabel } from './decisions.js'
 import { noteFor, settings } from './memory.js'
@@ -495,6 +495,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         const denied = await studio.access(owner)
         if (denied) return refuse(denied)
         const effect = offer.action
+        if (requested.attachments && (effect.kind !== 'submit' || !effect.localOriginals)) return rejected(outdated)
         if (effect.kind === 'quiet' || effect.kind === 'historyDocument') {
           if (effect.owner !== owner || effect.origin !== origin.turn.id ||
               !decisionBinding(owner, entry, origin, source, visible, requested.offerId) ||
@@ -604,6 +605,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         const capacity = dialogueCapacity(account.budget, subscription, policy, now())
         if (!capacity.free) return rejected(capacity.awaitingReceipt ? notSent : limitReply(subscription, account.profile!.name, capacity.next, { cap: capacity.cap, used: account.budget.trialUsed }))
         if (effect.kind === 'submit') {
+          // consume() persists this same grant. The queue compares the complete
+          // confirmed delivery, including the ordered, owner-bound file digests.
           const draft = effect.delivery
           if (source.targetFrom !== effect.instructionSource) return rejected(outdated)
           const instruction = effect.instructionSource ? await tx.entry(effect.instructionSource) : origin
@@ -634,7 +637,15 @@ export function createInkService({ store, studio, model, pictures, policy, now =
                 ? refuse() : rejected(outdated)
             }
           }
-          if (draft.attachments) {
+          if (effect.localOriginals) {
+            const selected = requested.attachments
+            if (!selected || selected.length !== effect.localOriginals || card.localOriginals !== selected.length ||
+                card.originalsTurnId !== origin.turn.id || draft.mode !== 'delegate' || draft.resume || draft.targetRunId ||
+                draft.attachments || effect.instructionSource || selected.some(file => containsCredential(file.name))) return rejected(outdated)
+            const files = await studio.bindAttachments?.(owner, selected)
+            if (!files || files.length !== selected.length || files.some((file, i) => file.name !== selected[i].name)) return rejected(outdated)
+            draft.attachments = files
+          } else if (draft.attachments) {
             const files = await studio.bindAttachments?.(owner, writingAttachmentMeta(draft.attachments))
             if (!files || writingAttachmentKey(files) !== writingAttachmentKey(draft.attachments)) return rejected(outdated)
           }
@@ -785,7 +796,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       let action: InkAction = requested
       let attached: Awaited<ReturnType<typeof decodePrivateArt>> | undefined
       let extra: Buffer | undefined
-      if (requested.kind === 'chat' && disclosure === 'titles' && (requested.document || requested.image || requested.attachments)) {
+      if (requested.kind === 'chat' && disclosure === 'titles' && (requested.document || requested.image || requested.attachments || requested.localOriginals)) {
         return rejected(notSent)
       }
       if (requested.kind === 'chat' && (requested.image || requested.document)) {
@@ -937,9 +948,9 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         ? persist(tx, entry, { text: '', reaction: '✅', ...(entry.settingsChanged && { settingsChanged: entry.settingsChanged }) }) : rejected(reply)
       if (!plan) return decline(notSent)
       const denied = await studio.access(owner)
-      if (denied && (action.contextRefs || action.novelId || action.sessionId || action.replyTo || action.image || action.document || action.attachments || action.situation)) return decline(denied)
+      if (denied && (action.contextRefs || action.novelId || action.sessionId || action.replyTo || action.image || action.document || action.attachments || action.localOriginals || action.situation)) return decline(denied)
       const limited = disclosureScope(action.text) !== 'normal'
-      if (!action.text || denied || limited) entry.noArchive = true
+      if (!action.text || denied || limited || action.localOriginals && !action.document && !action.image) entry.noArchive = true
       const moment = now()
       const available = dialogueCapacity(account.budget, plan, policy, moment)
       if (!available.free) return decline(limitReply(plan, account.profile!.name, available.next, { cap: available.cap, used: account.budget.trialUsed }))
@@ -1003,6 +1014,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       entry.memoryRevision = contextRevision(account)
       if ((entry.turn.message || action.document || attached) && !action.attachments) {
         entry.chatRetry = {
+          ...(action.localOriginals && { localOriginals: action.localOriginals }),
           attempt: command.id, surface: action.surface, document: action.document, event, scope,
           discussion: discussion?.binding.id, discussionProof: discussion?.binding.proof,
           ...(active.length && { active: active.map(row => row.turn.id) }),
@@ -1023,6 +1035,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       }
       draft.clock = { requestedAt: moment, zone: action.zone, surface: action.surface }
       draft.runtime = { action, active: entry.chatRetry?.active, discussion: discussion?.binding, quoteTargets: quoteTargets?.map(target => target.id),
+        ...(!limited && !denied && !entry.accountContext && { personalLabels: personalLabels(activeNotes, account.version) }),
         ...(origin && { deviceBound: true as const }),
         ...(deviceTarget && { deviceTarget: deviceTarget.turn.id }),
         pendingQuestion: reminder ? account.reminderQuestionId : undefined,
@@ -1036,7 +1049,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     })
   }
 
-  async function safeToSend(owner: string, command: Pick<InkCommand, 'id' | 'epoch'>, job: Job, stream?: true) {
+  async function safeToSend(owner: string, command: Pick<InkCommand, 'id' | 'epoch'>, job: Job, post?: PreparedInkCall) {
     return store.control(owner, async tx => {
       const entry = await tx.entry(command.id)
       const account = tx.account
@@ -1057,7 +1070,11 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           || !current || !isDeepStrictEqual(current, hold.tariff) || hold.phase !== 'prepared') return false
         hold.phase = 'dispatched'
         hold.dispatchedAt = now()
-        if (stream) hold.stream = true
+        // Persist the original deadline so a second worker cannot retire a
+        // live stream before it has time to commit its terminal receipt.
+        if (post?.stream && post.timeoutMs === longStreamTimeoutMs) hold.recoverAt = hold.dispatchedAt + longStreamRecoveryMs
+        else delete hold.recoverAt
+        if (post?.stream) hold.stream = true
         else delete hold.stream
       }
       if (job.kind === 'draw') {
@@ -1279,7 +1296,9 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         const child: RecordEntry = { phase: 'done', epoch: entry.epoch, version: entry.version, fingerprint: 'offer:' + id,
           actionSource: entry.turn.id, actionOffer: offer, noArchive: true, followUp: true, scope: entry.scope,
           turn: { id, at: new Date(now()).toISOString(), replyTo: { side: 'user', turnId: entry.turn.id },
-            reply: { text: '', component: { kind: 'action', label, detail } } } }
+            reply: { text: '', component: { kind: 'action', label, detail,
+              ...(offer.action.kind === 'submit' && offer.action.localOriginals &&
+                { localOriginals: offer.action.localOriginals, originalsTurnId: entry.turn.id }) } } } }
         inheritAccess(child, [entry])
         await publish(tx, child)
       }
@@ -1347,6 +1366,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           entry.turn.modelReadAt ??= new Date(slot.proof.receivedAt).toISOString()
         }
         entry.accepted = next?.draft.runtime?.review || receipt.calls?.length ? '' : dialogueCopy(receipt.answer, figures)
+        if (entry.accepted && receipt.outputLimit) entry.outputLimit = receipt.outputLimit
+        else delete entry.outputLimit
         // A clarification taken from the server is a tool receipt. Keep it
         // separate from model prose and never displace an existing action.
         if (echoHint && !next && !entry.accepted && !entry.hidden && entry.version === account.version &&
@@ -1575,7 +1596,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       for (const { budget, hold, slot } of [tx.account, tx.account.platform].flatMap(reservations)) {
         if (only && (hold.turnId ?? hold.request) !== only) continue
         if (slot.proof?.request === hold.request) { proofs.push(hold.request); continue }
-        if (now() - (hold.dispatchedAt ?? hold.started) < 120_000) continue
+        if (now() < recoveryAt(hold)) continue
         if (hold.phase === 'dispatched') hold.phase = 'unresolved'
         const query = claimReceipt(hold, now())
         if (query) lookups.push(query)
@@ -1612,7 +1633,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         const prepare = () => model.prepare(executionDraft({ ...job.draft, runtime: undefined,
           stream: streaming ? true : undefined }, now(), initial.draft.clock))
         let post = await prepare()
-        if (!post || !await safeToSend(owner, command, job, post.stream)) return await mark(owner, request, notSent)
+        if (!post || !await safeToSend(owner, command, job, post)) return await mark(owner, request, notSent)
         let receipt: ModelReceipt
         for (let i = 0; ; i++) {
           attempted = true
@@ -1634,6 +1655,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
               const { hold } = row
               hold.phase = 'prepared'
               delete hold.dispatchedAt
+              delete hold.recoverAt
               delete hold.stream
               return true
             })
@@ -1641,7 +1663,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
             if (downgrade) streaming = false
             else await new Promise(resolve => setTimeout(resolve, error.retryMs))
             post = await prepare()
-            if (!post || !await safeToSend(owner, command, job, post.stream)) return await mark(owner, request, notSent)
+            if (!post || !await safeToSend(owner, command, job, post)) return await mark(owner, request, notSent)
           }
         }
         const echo = receipt.calls?.length ? undefined : toolEcho(receipt.answer, job.draft.messages)
@@ -2043,6 +2065,10 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         // context. Changes to the agreement still require its live ID.
         if (fired.length || retained.length !== account.agreements.length) account.agreements = retained
         return fired
+      }).catch(() => {
+        // The owner's transaction was not acknowledged. Re-read it next tick.
+        console.warn('[ink] 本次提醒核对未完成，将按账号重新核对')
+        return []
       })
       arrivals.push(...results)
     }

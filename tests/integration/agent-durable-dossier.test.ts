@@ -27,7 +27,7 @@ const synthesis = { readerPromise: '具体人物选择', abandonmentRisks: ['说
 const wire = (content: string, finish = 'stop') => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: finish }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
 
 describe.runIf(available)('research dossier owns its original queries, synthesis and effect', () => {
-  it.each(['three-build', 'one-plan', 'two-build', 'review-deny', 'cache', 'cooldown', 'force-no-proof', 'force-human', 'query-recovery', 'model-recovery',
+  it.each(['three-build', 'one-plan', 'two-build', 'review-deny', 'network-deny', 'cache', 'cooldown', 'force-no-proof', 'force-human', 'query-recovery', 'model-recovery',
     'receipt-recovery', 'resume', 'search-unknown', 'search-rejected', 'search-empty', 'cancel-after-query', 'model-unknown', 'model-length', 'invalid-complete', 'current-deny', 'predecessor-conflict', 'synthesis-preflight-conflict'] as const)('%s', scenario => fixture(async f => {
     const args = researchDossierBuildSchema.parse({ ...originalArgs, queries: originalArgs.queries.slice(0, scenario === 'one-plan' ? 1 : scenario === 'two-build' ? 2 : 3),
       ...(scenario.startsWith('force-') ? { forceRefresh: true, triggerReason: 'author_request' } : {}) })
@@ -118,21 +118,31 @@ describe.runIf(available)('research dossier owns its original queries, synthesis
       }
     }
     const result = await step()
-    const refused = ['review-deny', 'cooldown', 'force-no-proof', 'search-rejected', 'search-empty', 'model-length', 'predecessor-conflict', 'synthesis-preflight-conflict'].includes(scenario)
+    const refused = ['review-deny', 'network-deny', 'cooldown', 'force-no-proof', 'search-rejected', 'search-empty', 'model-length', 'predecessor-conflict', 'synthesis-preflight-conflict'].includes(scenario)
     if (scenario !== 'receipt-recovery') expect(result).toMatchObject({ kind: 'tool', result: refused ? { outcome: 'failed' } : { summary: expect.stringContaining('研究档案') } })
     else expect(result).toMatchObject({ kind: 'recovered' })
-    const noIO = ['cache', 'cooldown', 'force-no-proof', 'review-deny'].includes(scenario)
+    const noIO = ['cache', 'cooldown', 'force-no-proof', 'review-deny', 'network-deny'].includes(scenario)
     expect(searches).toHaveBeenCalledTimes(noIO ? 0 : ['search-rejected', 'predecessor-conflict'].includes(scenario) ? 1 : args.queries.length)
     expect(fetch).toHaveBeenCalledTimes(noIO || scenario === 'search-rejected' || scenario === 'search-empty' || scenario === 'predecessor-conflict' || scenario === 'synthesis-preflight-conflict' ? 0 : 1)
     const rows = await prisma.researchDossier.findMany({ where: { novelId: f.novelId }, orderBy: { version: 'desc' } })
     expect(rows).toHaveLength(scenario === 'force-human' ? 2 : prior || !refused || scenario === 'predecessor-conflict' || scenario === 'synthesis-preflight-conflict' ? 1 : 0)
     if (scenario === 'cache') { expect(rows[0].id).toBe(prior!.id); expect(rows[0].reusedCount).toBe(1); expect(config).not.toHaveBeenCalled() }
     if (!refused && !noIO) { expect(rows[0].searchCount).toBe(args.queries.length); expect(rows[0].runId).toBe(f.runId) }
-    if (scenario === 'invalid-complete') { expect(rows[0].factCards).toEqual([]); expect(rows[0].marketPatterns).toEqual([]) }
+    if (scenario === 'invalid-complete') {
+      expect(rows[0]).toMatchObject({ status: 'draft', factCards: [], marketPatterns: [], reusedCount: 0 })
+      expect(result).toMatchObject({ result: { output: expect.stringContaining('综合未完成'), display: { reused: false } } })
+      expect(await dossier.getLatestResearchDossier(f.userId, f.novelId, true)).toMatchObject({ status: 'draft', reused: false, reusedCount: 0 })
+    }
     const webCalls = await prisma.webToolCall.findMany({ where: { runId: f.runId } })
+    if (scenario === 'network-deny') {
+      expect(f.spec.networkAccess).toBe('denied')
+      expect(webCalls).toHaveLength(0)
+      expect(config).not.toHaveBeenCalled()
+    }
     expect(webCalls.every(call => call.amountMilli === 0 && call.multiplierBps === 0)).toBe(true)
     expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, sourceType: 'web_search', deltaMilli: { not: 0 } }) })).toBe(0)
     expect(await prisma.creditLedgerEntry.count({ where: await toolFixtureLedgerWhere(f.userId, { userId: f.userId, sourceType: 'model_tokens' }) })).toBe(fetch.mock.calls.length)
     expect(JSON.stringify(await prisma.agentOperation.findMany({ where: { action: { not: 'fixture_model_turn' }, taskRootId: f.rootId } }))).not.toContain('isolated-search-key')
-  }, undefined, scenario === 'force-human' ? '请重新建立研究档案。' : '请建立创作研究档案。'))
+  }, undefined, scenario === 'force-human' ? '请重新建立研究档案。' : scenario === 'network-deny' ? '研究《合成作品》，不要联网' : '请建立创作研究档案。',
+  scenario === 'network-deny' ? { researchNavigationAdmission: 1 } : undefined))
 })

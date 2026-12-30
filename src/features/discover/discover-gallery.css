@@ -97,77 +97,82 @@
 .discover-updates .shelf-updates li a:hover strong { color: #ad502e; text-decoration: none; }
 .dark .discover-updates .shelf-updates li a:hover strong { color: #f0af88; }
 
-/* The pointer moves a single oversized plane. Only the viewport masks it.
-   Touch screens and reduced motion use the complete, scrollable grid. */
-@media (hover: hover) and (pointer: fine) and (min-width: 900px) and (min-height: 520px) and (prefers-reduced-motion: no-preference) {
-  .discover-gallery.is-showcase {
-    height: calc(100dvh - var(--app-header-height, 56px));
-    container-type: size;
-    overflow: clip;
-  }
-  .is-showcase .discover-intro {
-    display: grid;
-    height: 100%;
-    position: absolute;
-    inset: 0;
-    animation: inscription-out .45s ease-in .38s forwards;
-  }
-  .is-showcase .discover-gallery-books {
-    --book-width: max(91cqw / var(--columns), 68cqh / var(--rows));
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: max-content;
-    grid-template-columns: repeat(var(--columns),var(--book-width));
-    column-gap: min(5.65cqw,10cqh);
-    row-gap: 9.4cqh;
-    padding: 6cqh 4cqw calc(6cqh + var(--book-width) * .87);
-    will-change: transform;
-    animation: books-in .75s cubic-bezier(.2,.56,.25,1) .56s backwards;
-  }
-  .is-showcase .discover-gallery-book { transform: translateY(var(--column-offset)); }
-  .is-showcase .shelf-jacket { box-shadow: 0 2px 6px #0001, 0 22px 48px -9px #19171736; }
-  .dark .is-showcase .shelf-jacket { box-shadow: 0 2px 6px #0004, 0 24px 46px -10px #000a; }
-  .is-showcase .discover-gallery-book:is(:hover,:focus-within) { z-index: 3; }
-  .is-showcase .discover-book-info {
-    position: absolute;
-    top: 49%;
-    left: 55%;
-    width: clamp(174px, 14cqw, 245px);
-    padding: 13px 16px 4px;
-    background: var(--surface-elevated);
-    box-shadow: 0 5px 22px #12121024;
-    border-radius: 3px;
-    opacity: 0;
-    pointer-events: none;
-    transform: translateY(5px);
-    transition: opacity .18s, transform .22s ease-out;
-  }
-  .is-showcase [data-edge=right] .discover-book-info { right: 55%; left: auto; }
-  .is-showcase .discover-gallery-book:is(:hover,:focus-within) .discover-book-info { opacity: 1; transform: none; pointer-events: auto; }
-  .is-showcase .discover-book-caption { margin: 0; }
-  .is-showcase .discover-book-caption h2 { font-size: clamp(15px,1.2cqw,20px); }
-  .is-showcase .discover-book-caption p { display: inline-block; max-width: 100%; white-space: nowrap; margin-right: 7px; }
-  .is-showcase .discover-book-peek button { width: 100%; min-height: 32px; }
-  .wall-more {
-    position: absolute;
-    bottom: max(24px,4cqh);
-    left: 50%;
-    transform: translateX(-50%);
-    margin: 0;
-    background: var(--surface-elevated);
-    border: 1px solid var(--border-subtle);
-    border-radius: 99px;
-    color: var(--text-primary);
-    box-shadow: 0 4px 20px rgb(0 0 0 / .12);
-    animation: books-in .42s ease .55s backwards;
-  }
+/* The viewport masks the same oversized shelf on desktop and landscape Android tablets. */
+.discover-wall-touch { display: contents; }
+.discover-gallery[data-pan] .discover-wall-touch {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: auto;
+  scrollbar-width: none;
 }
+.discover-gallery[data-pan] {
+  height: calc(100dvh - var(--app-header-height, 56px));
+  container-type: size;
+  overflow: clip;
+}
+[data-pan] .discover-intro {
+  display: grid;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  animation: inscription-out .45s ease-in .38s forwards;
+}
+[data-pan] .discover-gallery-books {
+  --book-width: max(91cqw / var(--columns), 68cqh / var(--rows));
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  grid-template-columns: repeat(var(--columns),var(--book-width));
+  column-gap: min(5.65cqw,10cqh);
+  row-gap: 9.4cqh;
+  padding: 6cqh 4cqw calc(6cqh + var(--book-width) * .87);
+  will-change: transform;
+  animation: books-in .75s cubic-bezier(.2,.56,.25,1) .56s backwards;
+}
+[data-pan] .discover-gallery-book { transform: translateY(var(--column-offset)); }
+[data-pan] .shelf-jacket { box-shadow: 0 2px 6px #0001, 0 22px 48px -9px #19171736; }
+.dark [data-pan] .shelf-jacket { box-shadow: 0 2px 6px #0004, 0 24px 46px -10px #000a; }
+[data-pan] .discover-gallery-book:is(:hover,:focus-within) { z-index: 3; }
+[data-pan] .discover-book-info {
+  position: absolute;
+  top: 49%;
+  left: 55%;
+  width: clamp(174px, 14cqw, 245px);
+  padding: 13px 16px 4px;
+  background: var(--surface-elevated);
+  box-shadow: 0 5px 22px #12121024;
+  border-radius: 3px;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(5px);
+  transition: opacity .18s, transform .22s ease-out;
+}
+[data-pan] [data-edge=right] .discover-book-info { right: 55%; left: auto; }
+[data-pan] .discover-gallery-book:is(:hover,:focus-within) .discover-book-info { opacity: 1; transform: none; pointer-events: auto; }
+[data-pan] .discover-book-caption { margin: 0; }
+[data-pan] .discover-book-caption h2 { font-size: clamp(15px,1.2cqw,20px); }
+[data-pan] .discover-book-caption p { display: inline-block; max-width: 100%; white-space: nowrap; margin-right: 7px; }
+[data-pan] .discover-book-peek button { width: 100%; min-height: 32px; }
+[data-pan] .wall-more {
+  position: absolute;
+  bottom: max(24px,4cqh,var(--bottom-bar-inset, 0px));
+  z-index: 1;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 99px;
+  color: var(--text-primary);
+  box-shadow: 0 4px 20px rgb(0 0 0 / .12);
+  animation: books-in .42s ease .55s backwards;
+}
+[data-pan] .discover-wall-touch .discover-gallery-books { will-change: auto; }
 @keyframes inscription-out { to { opacity: 0; visibility: hidden; } }
 @keyframes books-in { from { opacity: 0; } }
-@media (max-width: 899px), (hover: none), (pointer: coarse), (max-height: 519px), (prefers-reduced-motion: reduce) {
-  .with-wall .discover-gallery-books { padding: 24px 4cqw; }
-}
+:where(.is-showcase:not([data-pan])) .discover-gallery-books { padding: 24px 4cqw; }
 @media (max-width: 899px) {
   .discover-gallery-books { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5cqw; padding-block: 16px; }
   .is-showcase .discover-gallery-books { padding: 24px 4cqw 14cqw; }

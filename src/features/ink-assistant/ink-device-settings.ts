@@ -31,7 +31,7 @@ function deviceState(): InkDeviceState {
 // Only propose a device action. A plain sentence may still be the answer to
 // a server-side question, even when it resembles a fully formed instruction.
 export function withDeviceSettings(owner: string, action: InkAction, _name = '小墨'): InkAction {
-  if (action.kind !== 'chat' || action.image || action.document || action.attachments || action.replyTo || action.coverQuestionId ||
+  if (action.kind !== 'chat' || action.image || action.document || action.attachments || action.localOriginals || action.replyTo || action.coverQuestionId ||
       action.device || action.deviceCheck || action.deviceReceipt) return action
   const shell = useShellStore.getState()
   if (shell.authStatus !== 'authenticated' || shell.sessionUser?.id !== owner) return action

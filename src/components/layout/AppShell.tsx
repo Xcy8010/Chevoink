@@ -18,6 +18,7 @@ import { useNativeAndroidTabletLandscape, usePocketViewport } from '@/lib/handhe
 import { useDesktopStudioLayout } from '@/features/studio/components/use-workspace-layout'
 import { StudioRailContext } from './studio-rail-context'
 import SiteRail from './SiteRail'
+import { watchAndroidLayoutMotion } from './android-layout-motion'
 import ThemeMenu from './ThemeMenu'
 import './site-shell.css'
 import Button from '@/components/ui/Button'
@@ -99,6 +100,10 @@ export default function AppShell({ title, description, children }: AppShellProps
   const isAuthenticated = authStatus === 'authenticated' && !!sessionUser
   const accountRoute = authStatus === 'guest' ? '/login?redirect=%2Fme' : '/me'
   const mainScrollRef = useRef<HTMLDivElement | null>(null)
+  const shellRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (shellRef.current) return watchAndroidLayoutMotion(shellRef.current, isStudioRoute)
+  }, [isStudioRoute])
   const bottomNavSurfaceRef = useNativeSystemSurface<HTMLElement>('bottom')
   // 各路由离开时的滚动位置：社区与发现页返回时恢复上次浏览位置，其余页面仍回顶
   const scrollPositionsRef = useRef(new Map<string, number>())
@@ -121,6 +126,9 @@ export default function AppShell({ title, description, children }: AppShellProps
     return () => { window.removeEventListener('resize', update); root.removeAttribute('data-studio-pocket') }
   }, [isStudioRoute, studioPocket])
   const [workspaceRail, setWorkspaceRail] = useState<HTMLElement | null>(null)
+  // SiteRail hands off to the workspace on the same paint. Keep the tablet's
+  // navigation width independent of the workspace's own file/sidebar toggle.
+  const [tabletRailExpanded, setTabletRailExpanded] = useState(false)
   const enteringStudio = desktopStudio && !workspaceRail && (isAuthenticated || authStatus === 'checking')
   const mobileHeader = useDeviceType() === 'mobile'
   // 手机收起顶栏后仍可使用搜索，桌面顶栏则需要为搜索保持可见。
@@ -170,7 +178,7 @@ export default function AppShell({ title, description, children }: AppShellProps
     return () => window.removeEventListener('pointerup', enterImmersiveFullscreen)
   }, [fullscreenEnabled])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const headerEl = headerRef.current
 
     if (!headerEl) {
@@ -178,20 +186,18 @@ export default function AppShell({ title, description, children }: AppShellProps
     }
 
     const updateHeaderHeight = () => {
-      setHeaderHeight(Math.ceil(headerEl.getBoundingClientRect().height))
+      // Rotation scales the shell temporarily. Reserve the unscaled layout box.
+      setHeaderHeight(headerEl.offsetHeight)
     }
 
     updateHeaderHeight()
 
     const observer = new ResizeObserver(updateHeaderHeight)
-    observer.observe(headerEl)
-    window.addEventListener('resize', updateHeaderHeight)
+    // Native insets can arrive after resize and change padding alone.
+    observer.observe(headerEl, { box: 'border-box' })
 
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', updateHeaderHeight)
-    }
-  }, [headerRef, siteHost])
+    return () => observer.disconnect()
+  }, [headerRef, siteHost, isStudioRoute, isReaderRoute, hideMobileHeader])
 
   useEffect(() => {
     const nextScrollRoot = mainScrollRef.current
@@ -328,9 +334,11 @@ export default function AppShell({ title, description, children }: AppShellProps
   return (
     <MessageUnreadContext.Provider value={totalUnread}>
     <div
+      ref={shellRef}
       data-app-shell
       data-studio-route={isStudioRoute || undefined}
       data-native-tablet-landscape={nativeTabletLandscape || undefined}
+      data-tablet-rail-expanded={(nativeTabletLandscape && tabletRailExpanded) || undefined}
       data-site-offline={!online || undefined}
       // 壳高随软键盘收缩（iOS 等不缩小布局视口的浏览器），消息输入栏、评论框等随之被顶到键盘上方
       className="flex h-[calc(100dvh-var(--keyboard-inset,0px))] flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]"
@@ -346,7 +354,9 @@ export default function AppShell({ title, description, children }: AppShellProps
       {/* IDE 式布局：侧边栏贴视口左缘常驻文档流，收起/展开只变宽度，右侧内容区随之自然靠拢 */}
       <div className="flex min-h-0 flex-1">
         {!mobileHeader && !isAuthRoute && !isReaderRoute && (!isStudioRoute || enteringStudio) && (
-          <SiteRail account={accountActions}>
+          <SiteRail account={accountActions}
+            tabletExpanded={nativeTabletLandscape ? tabletRailExpanded : undefined}
+            onTabletExpand={setTabletRailExpanded}>
             <nav aria-label="站点导航" className="site-more-links">
               <Link to="/me"><BookOpen />个人书架</Link>
               {customLinks.map(item => item.href.startsWith('/') ? (

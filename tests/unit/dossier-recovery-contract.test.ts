@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { researchDossierBuildSchema } from '../../shared/contracts/index.js'
-import { dossierCacheKey, parseResearchSynthesis, researchDossierSources } from '../../api/lib/agent/research-dossier.js'
-import { assertDossierBuildExclusive, dossierQueryIdentity, dossierQueryRequest, dossierWorkSchema, readIncludedDossierSearch, researchRefreshProof, resolveDossierSearchRoute } from '../../api/lib/agent/runtime-dossier-contract.js'
+import { buildResearchDossier, dossierCacheKey, getLatestResearchDossier, parseResearchSynthesis, researchDossierSources } from '../../api/lib/agent/research-dossier.js'
+import { prisma } from '../../api/lib/prisma.js'
+import { assertDossierBuildExclusive, assertDossierPredecessor, dossierPredecessor, dossierQueryIdentity, dossierQueryRequest, dossierWorkSchema, readIncludedDossierSearch, researchRefreshProof, resolveDossierSearchRoute } from '../../api/lib/agent/runtime-dossier-contract.js'
 import * as configurations from '../../api/lib/tool-model-config.js'
 import { runtimeJson, type RuntimeTx } from '../../api/lib/agent/runtime-common.js'
 import { env } from '../../api/config/env.js'
@@ -30,6 +31,13 @@ describe('dossier original business and human refresh evidence', () => {
     expect(dossierCacheKey(args)).toBe(dossierCacheKey({ ...args, queries: ['另一条查询'], triggerSignals: ['另一个信号'] }))
     expect(dossierCacheKey(args)).not.toBe(dossierCacheKey({ ...args, topic: '新的研究主题' }))
   })
+  it('declines an expired prepared cache hit even when the stored row did not change', async () => {
+    const row = { id: 'saved', version: 1, cacheKey: dossierCacheKey(args), status: 'ready', expiresAt: new Date(Date.now() - 60000) }
+    const tx = { novel: { findFirst: async () => ({ id: 'novel' }) }, researchDossier: { findFirst: async () => row } }
+    const work = dossierWorkSchema.parse({ kind: 'reuse', version: 1, novelId: 'novel', args, cacheKey: row.cacheKey, dossierId: row.id,
+      admittedAt: new Date(Date.now() - 120000).toISOString(), predecessor: dossierPredecessor(row as never) })
+    await expect(assertDossierPredecessor(tx as unknown as RuntimeTx, 'author', work)).rejects.toMatchObject({ code: 'RESEARCH_SOURCE_CHANGED' })
+  })
   it('keeps first URL, original order, fifteen summaries and the three-hundred-character boundary', () => {
     const results = Array.from({ length: 20 }, (_, index) => ({ title: `来源${index}`, url: `https://example.org/${index}`, source: 'example.org', snippet: '资料'.repeat(200) }))
     const sources = researchDossierSources([{ provider: 'bocha', results: [results[0], { ...results[0], title: '重复来源' }, ...results.slice(1)] }], '2026-10-23T00:00:00.000Z')
@@ -41,6 +49,26 @@ describe('dossier original business and human refresh evidence', () => {
     const fallback = vi.fn()
     expect(parseResearchSynthesis('complete but invalid format', args, 1, fallback).factCards).toEqual([])
     expect(fallback).toHaveBeenCalledOnce()
+  })
+  it('saves sources without promoting a failed synthesis to a reusable dossier or automatically charging again', async () => {
+    const search = vi.fn(async () => ({ provider: 'bocha' as const, results: [
+      { title: '合成摘要', url: 'https://example.org/source', source: 'example.org', snippet: '合成信息' },
+    ] }))
+    const synthesize = vi.fn(async () => 'invalid format')
+    vi.spyOn(prisma.novel, 'findFirst').mockResolvedValue({ title: '合成作品', summary: '' } as never)
+    const latest = vi.spyOn(prisma.researchDossier, 'findFirst').mockResolvedValue(null)
+    const update = vi.spyOn(prisma.researchDossier, 'update').mockRejectedValue(new Error('must not reuse'))
+    const create = vi.spyOn(prisma.researchDossier, 'create').mockImplementation(async ({ data }) => {
+      const row = { ...data, id: 'fixture', reusedCount: 0, createdAt: new Date(), updatedAt: new Date() } as never
+      latest.mockResolvedValue(row)
+      return row
+    })
+    const build = () => buildResearchDossier('author', 'novel', null, args, undefined, { search, synthesize })
+    expect(await build()).toMatchObject({ status: 'draft', reused: false, searchCount: 1, factCards: [] })
+    expect(await getLatestResearchDossier('author', 'novel', true)).toMatchObject({ status: 'draft', reusedCount: 0 })
+    await expect(build()).rejects.toMatchObject({ code: 'RESEARCH_REFRESH_COOLDOWN', message: expect.stringContaining('综合未完成') })
+    for (const fn of [search, synthesize, create]) expect(fn).toHaveBeenCalledOnce()
+    expect(update).not.toHaveBeenCalled()
   })
 })
 

@@ -18,11 +18,11 @@ import { prepareToolCursorOperation, readAdmittedToolOperation } from '../runtim
 import { assertCurrentToolPolicy, commitOperationEffect, recordToolFailure } from '../runtime-operations.js'
 import { reduceExecutionReceipt, failedToolResultSchema } from '../runtime-reducer.js'
 import { readOriginalTaskRequest } from '../original-request.js'
-import { dossierCacheKey, parseResearchSynthesis, toDossierView, RESEARCH_CACHE_HOURS, RESEARCH_TTL_DAYS } from '../research-dossier.js'
+import { dossierCacheKey, dossierCooldownMessage, parseResearchSynthesis, toDossierView, RESEARCH_CACHE_HOURS, RESEARCH_TTL_DAYS } from '../research-dossier.js'
 import { assertDossierBuildExclusive, assertDossierForce, assertDossierPredecessor, dossierPredecessor, dossierQueryIdentity, dossierQueryRequest,
   dossierSynthesisInput, dossierWorkSchema, researchRefreshProof, resolveDossierSearchRoute, type DossierWork } from '../runtime-dossier-contract.js'
 import { normalizeToolInput } from './input-validation.js'
-import { researchDossierBuildTool } from './research-dossier-tools.js'
+import { draftDossierResult, researchDossierBuildTool } from './research-dossier-tools.js'
 import type { AgentTool, ToolContext, ToolResult } from './types.js'
 
 async function freezeWork(ctx: ToolContext, args: DossierWork['args']): Promise<DossierWork> {
@@ -34,7 +34,7 @@ async function freezeWork(ctx: ToolContext, args: DossierWork['args']): Promise<
     const now = new Date(), base = { version: 1 as const, novelId: ctx.novelId, args, admittedAt: now.toISOString(), cacheKey: dossierCacheKey(args), predecessor: dossierPredecessor(latest) }
     if (latest?.status === 'ready' && latest.expiresAt > now && latest.cacheKey === base.cacheKey && !args.forceRefresh) return { work: { ...base, kind: 'reuse' as const, dossierId: latest.id } }
     if (latest && latest.createdAt.getTime() > now.getTime() - RESEARCH_CACHE_HOURS * 3600000 && !args.forceRefresh) {
-      return { work: { ...base, kind: 'rejected' as const, code: 'RESEARCH_REFRESH_COOLDOWN', message: '该作品24小时内已建立研究档案，请先复用；本次未重新联网。' } }
+      return { work: { ...base, kind: 'rejected' as const, code: 'RESEARCH_REFRESH_COOLDOWN', message: dossierCooldownMessage(latest.status) } }
     }
     const original = args.forceRefresh ? await readOriginalTaskRequest(tx, ctx) : null
     const force = original ? researchRefreshProof(original.prompt) : null
@@ -171,7 +171,7 @@ export async function executeDurableDossier(ctx: ToolContext, tool: AgentTool, r
         const value = parseResearchSynthesis(resultContent, frozen.args, source.sources.length, () => { fallback = true })
         const at = new Date(frozen.admittedAt)
         const row = await tx.researchDossier.create({ data: { ...value, id: frozen.dossierId, userId: ctx.userId, novelId: ctx.novelId,
-          runId: admitted.operation.originRunId, version: frozen.expectedVersion, status: 'ready', triggerReason: frozen.args.triggerReason,
+          runId: admitted.operation.originRunId, version: frozen.expectedVersion, status: fallback ? 'draft' : 'ready', triggerReason: frozen.args.triggerReason,
           triggerSignals: frozen.args.triggerSignals, topic: frozen.args.topic, genre: frozen.args.genre, targetAudience: frozen.args.targetAudience,
           targetPlatform: frozen.args.targetPlatform, queryPlan: frozen.args.queries, sources: runtimeJson(source.sources).value,
           sourceHash: createHash('sha256').update(JSON.stringify(source.sources.map(({ url, snippet }) => ({ url, snippet })))).digest('hex'), cacheKey: frozen.cacheKey,
@@ -196,6 +196,7 @@ export async function executeDurableDossier(ctx: ToolContext, tool: AgentTool, r
 }
 
 function presentDossier(dossier: ReturnType<typeof toDossierView>): ToolResult {
+  if (dossier.status === 'draft') return draftDossierResult(dossier)
   return { output: `Research Dossier v${dossier.version}${dossier.reused ? '已复用，无需重新联网' : '已建立'}，dossierId=${dossier.id}。共${dossier.searchCount}个查询、${dossier.sources.length}个摘要来源，有效至${dossier.expiresAt}。来源只包含摘要与链接，不代表已读取或核实完整正文。\n读者承诺：${dossier.readerPromise}\n弃书风险：${dossier.abandonmentRisks.join('；')}\n差异化：${dossier.differentiation.join('；')}`,
     summary: `${dossier.reused ? '复用' : '建立'}研究档案 v${dossier.version}`,
     display: { kind: 'researchDossier', dossierId: dossier.id, title: '创作研究档案', detail: `v${dossier.version} · ${dossier.sources.length}个摘要来源`, reused: Boolean(dossier.reused), sourceCount: dossier.sources.length,

@@ -8,7 +8,7 @@ import { ArrowUp, Plus } from 'lucide-react'
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ToastContext } from '@/components/ui/toast-context'
 import type { InkSource } from '../../../shared/contracts/ink-assistant'
-import { addressedText, privateAttachment, requestsWritingAttachments } from '../../../shared/ink-work-intent'
+import { privateAttachment } from '../../../shared/ink-work-intent'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { isNativeApp } from '@/lib/native-app'
 import { isHandheldUI } from '@/lib/handheld'
@@ -22,7 +22,7 @@ import { useShortcuts } from '@/features/studio/studio-shortcuts'
 import { InkVoice } from './InkVoice'
 import type { InkThread } from './use-ink-thread'
 import { useInkDraft } from './thread/use-ink-draft'
-import { editImage, fileAccept, interrupted, localFiles, photo, uploadOriginals } from './thread/ink-originals'
+import { editImage, fileAccept, localFiles, photo } from './thread/ink-originals'
 
 import { hasEmojiTile, mountPickerEmoji } from './thread/emoji-panel.js'
 
@@ -55,7 +55,6 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
   const doc={draft:value,references}
   const active=rich?richField:input
   const attached = !!(photoData || documentFile || files?.length)
-  const task = !!files && requestsWritingAttachments(addressedText(value.trim(), name))
   const { notice, setNotice } = thread
   const toast = useContext(ToastContext)
   const composing = useRef(false)
@@ -121,11 +120,6 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
     toast.error(issue)
     draft.dismiss()
   }, [toast, draft, issue, parked])
-  const current = useRef<{ thread: InkThread; target: typeof target; ink: typeof ink; latest: () => void } | null>(null)
-  useLayoutEffect(() => {
-    current.current = { thread, target, ink, latest }
-    return () => { current.current = null }
-  })
   const attach = useCallback(async (batch: File[], requested?: Revision) => {
     if (!batch.length || !requested && draft.read().edit) return
     setNotice('')
@@ -285,7 +279,7 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
   })
   const addMenu=useContextComposer({
     scope:JSON.stringify([ink.owner,ink.identity?.epoch,!!edit,ink.novelId]),doc,getField:()=>active.current,
-    binding:JSON.stringify([context(),files?.map(f=>[f.name,f.size,f.lastModified]),picker,task]),
+    binding:JSON.stringify([context(),files?.map(f=>[f.name,f.size,f.lastModified]),picker]),
     locked:!!(restoring||dictating||edit||reading),warn,
     write:next=>draft.change(next.draft,thread.coverQuestionId,next.references.length?next.references:undefined)
   })
@@ -306,9 +300,9 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
     pendingSelection.current = undefined
     active.current?.blur()
   }
-  function accepted(dismiss = true) {
+  function accepted() {
     priorHeight.current = input.current?.form?.offsetHeight ?? 0
-    if (dismiss) dismissMobileKeyboard()
+    dismissMobileKeyboard()
     if(!isHandheldUI() && richField.current?.matches(':focus'))pendingSelection.current={start:0,end:0,direction:'none'}
     addMenu.reset()
     draft.sent()
@@ -316,17 +310,18 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
   function add(batch: File[]) {
     if (batch.length && !draft.read().reading) void attach([...(draft.read().writing.files ?? []), ...batch])
   }
-  const guarded = task || !!photoData?.revise || !!picker && !photoData && !documentFile && !target()
-  const inline = !task && (documentFile || photoData && !photoData.revise && !photoData.reference)
+  const inline = documentFile || photoData && !photoData.revise && !photoData.reference
+  const guarded = !!files && !inline || !!photoData?.revise || !!picker && !photoData && !documentFile && !target()
   const disabled = dictating || !thread.view || reading || !value.trim() && (!inline || rich || !!target()) || !navigator.onLine ||
     guarded && (!!thread.pending || thread.sending || !!thread.retry)
   function submit(approved=false) {
     const snapshot = draft.read()
     if (disabled || composing.current || snapshot.reading || (snapshot.edit ?? snapshot.writing) !== (edit ?? writing)) return
     const replyTo = edit ? undefined : target()
+    const localOriginals = value.trim() && !replyTo ? files?.length : undefined
     if (replyTo && !value.trim()) return
     const image = photoData && { data: photoData.image, reference: photoData.reference, revise: photoData.revise }
-    const coverQuestionId = replyTo || image || documentFile ? undefined : picker
+    const coverQuestionId = replyTo || image || documentFile || files ? undefined : picker
     const surface = isWindowsDesktopApp() ? 'windows' : isNativeApp() ? 'android' : window.innerWidth <= 700 ? 'narrow' : 'web'
     const prepared=prepareContext(doc,addMenu.range.current)
     if('error' in prepared)return warn(prepared.error)
@@ -336,29 +331,9 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
     if (files) {
       draft.dismiss()
       if (privateAttachment(message.text)) return warn('附件没有发出。我会把它留在本机草稿里。')
-      if (task) {
-        if (replyTo) return warn('请先取消引用，再把附件交给写作会话。')
-        setNotice('')
-        dismissMobileKeyboard()
-        void draft.upload(async (cache, active) => {
-          const valid = () => {
-            const live = current.current
-            return active() && !!live?.thread.view && !live.target() && live.ink.draft === draft &&
-              live.ink.novelId === message.novelId && live.ink.binding.current?.sessionId === message.sessionId &&
-              !live.thread.pending && !live.thread.retry && !live.thread.sending
-          }
-          const attachments = await uploadOriginals(ink.owner, files, cache, valid)
-          if (typeof attachments === 'string') return attachments
-          const live = current.current
-          if (!valid() || !live?.thread.send({ ...message, attachments, image, document: documentFile })) return interrupted
-          accepted(false)
-          live.latest()
-        })
-        return
-      }
-      if (!image && !documentFile) return warn('这些附件可交给写作会话处理，请告诉我需要做什么。')
+      if (replyTo && !inline) return warn('请先取消引用，再把附件交给写作会话。')
     }
-    if (thread.send({ ...message, document: documentFile, image, replyTo, coverQuestionId })) {
+    if (thread.send({ ...message, ...(localOriginals && { localOriginals }), document: documentFile, image, replyTo, coverQuestionId })) {
       accepted()
       latest()
     }

@@ -3,7 +3,7 @@ import type { OpenAIToolDefinition } from '../ai-service.js'
 import type { LibraryQuery } from './catalog-query.js'
 import type { LibraryPage } from './library.js'
 import { fit, type Draft, type Message, type ToolCall } from './model.js'
-import { recoverConversation } from './archive.js'
+import { priorReplyPage, recoverConversation } from './archive.js'
 import type { Journal, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
 import { digest, sourceKey } from './catalog-access.js'
@@ -38,7 +38,7 @@ export const search: OpenAIToolDefinition = {
       choice: { type: 'integer', minimum: 1, maximum: 12 }, attachmentText: { type: 'boolean',
         description: '仅本人明确要求读指定会话附件正文才传，view=attachments，keyword 用原话完整文件名含后缀。清单计数省略。正文逐页由本人确认后再读取。重名按序逐字列选项，等本人明确读某号后仅传 area=task_history、attachmentText=true、item。' },
       chapter: { type: 'integer', minimum: 1, maximum: 5000 }, volume: { type: 'integer', minimum: 1, maximum: 5000 },
-      details: { type: 'boolean' }, running: { type: 'boolean' }, item: { type: 'integer', minimum: 1, maximum: 99_999_999 },
+      details: { type: 'boolean', description: 'history 默认仅摘录。需要核对上轮长回复原文时传 true，keyword 用上轮原词，page 分页。' }, running: { type: 'boolean' }, item: { type: 'integer', minimum: 1, maximum: 99_999_999 },
       view: { type: 'string', enum: taskViews, description: '仅 task_history。固定目标和已有关键词。summary/messages 都含可见消息，后者更短，仅这两类可转类。pending 仅待确认，todos 仅清单。回查后固定记录。' },
       area: { type: 'string', enum: areas }, keyword: { ...label, description: 'history 查小墨对话和已确认记忆，必填至少两字原词。task_history 查原词，chapters 定位正文，其余查标题片段。' }, book: label, session: label, page: { type: 'integer', minimum: 1, maximum: 10_000 },
     } },
@@ -325,6 +325,12 @@ export async function read(tx: Journal, studio: StudioBridge, owner: string, ent
       const ids = await studio.booksNamed(owner, book.replace(/^《(.+)》$/u, '$1'))
       if (ids.length !== 1) return { error: 'missing_target', 提示: '还不能确定是哪一部作品。' }
       scope = ids[0]
+    }
+    if (args.data.details) {
+      const id = ctx?.runtime?.quoteTargets?.at(-2)
+      if (!id || scope !== entry.scope) return { error: 'missing_target', 提示: '没有可核对的上轮回复。' }
+      return await priorReplyPage(tx, studio, owner, entry, id, keyword, args.data.page ?? 1) ??
+        { error: 'missing_target', 提示: '未匹配可读取的上轮原文或页码，不能据摘录补全。' }
     }
     return await recoverConversation(tx, studio, owner, entry, scope, keyword) ??
       { matched: false, 范围: '本次关键词在可查的对话与记忆中未命中，不代表没有相关历史。缺少线索时请先询问目标。' }

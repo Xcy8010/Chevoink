@@ -21,6 +21,16 @@ function gateway(items: unknown[], total = items.length) {
   return { read, loadSources, get: service.nonStreamingReceipt }
 }
 describe('recovery is a read of the exact accepted request', () => {
+  it('only extends the receipt window for an originally funded long stream', async () => {
+    const late = { ...charge, is_stream: true, created_at: dispatchedAt / 1000 + 135 }
+    const request = { ...input, stream: true as const }
+    const recoverAt = dispatchedAt + 250_000
+    expect(await gateway([late]).get({ ...request, recoverAt })).toMatchObject({ id, kind: 'usage', usage })
+    expect(await gateway([late]).get(request)).toBeNull()
+    expect(await gateway([late]).get({ ...request, recoverAt: recoverAt + 1 })).toBeNull()
+    expect(await gateway([{ ...late, is_stream: false }]).get({ ...input, recoverAt })).toBeNull()
+    expect(await gateway([{ ...late, request_id: 'other' }]).get({ ...request, recoverAt })).toBeNull()
+  })
   it('checks the original platform key, request, model, time and returns only metering', async () => {
     const g = gateway([charge])
     expect(await g.get(input)).toEqual({ id, kind: 'usage', quota: charge.quota, usage })

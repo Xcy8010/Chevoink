@@ -10,6 +10,7 @@ import { useInkHistory } from './thread/use-ink-history'
 import { accessLost } from './thread/history-checks'
 import { bindDrawing, createInkOutbox, ordinaryChat, projectOutbox, type Submission } from './thread/ink-outbox'
 import { pendingChatSave } from './thread/ink-retry-cache'
+import { useOriginals } from './thread/ink-originals'
 import { useInk } from './ink-context'
 import { useDeliveryReceipts } from './use-ink-receipts'
 import { command, inkApi } from './ink-client'
@@ -43,9 +44,13 @@ function sendError(error: unknown) {
 
 function transientChat(record: Submission, error: unknown) {
   const { action, formId } = record.command
-  if (record.prepare || record.deviceApplied || formId || action.kind !== 'chat' ||
+  if (record.deviceApplied || formId || action.kind !== 'chat' ||
       action.image || action.drawing || action.coverQuestionId || action.attachments || action.document ||
-      action.device || action.deviceCheck || action.deviceReceipt) return false
+      action.deviceReceipt) return false
+  // An authenticated text message carries a snapshot even before the server
+  // has offered a device change. No claim or apply has run on this first POST.
+  if ((record.prepare || action.device || action.deviceCheck) &&
+      !(record.prepare && action.device && action.deviceCheck)) return false
   return transientTransport(error)
 }
 
@@ -377,10 +382,11 @@ export function useInkThread(parked = false) {
           const status = await inkApi.status(id, epoch)
           if (!live()) throw error
           if (!outbox.read().slots.get(id)) { result = undefined; return }
-          if (!status.absent && !status.deviceReady) {
+          if (status.deviceOffer || status.devicePlan || status.deviceReady) throw error
+          if (!status.absent) {
             reply = status
             reconciled = true
-          } else if (status.absent && !status.deviceReady && !status.failure && !status.delivery && !status.component &&
+          } else if (!status.failure && !status.delivery && !status.component &&
               !status.text && outbox.read().arrival?.id === id) {
             // Only a proven absent, still-current original command may be sent
             // once more. A new user message supersedes an unstarted old send.
@@ -475,13 +481,15 @@ export function useInkThread(parked = false) {
     void dispatch(record, retry)
     return true
   }
-  function send(action: InkAction) {
+  const sendCommand = useOriginals(ink, turns, parked || !view || !!pending || local.sending || !!retries.length, next => {
     if (!view) return false
-    const next = command(epoch, action)
     bindDrawing(next, rows)
     const { input, prepare } = prepareInkSettings(ink, next.action, view.profile?.name, next.id)
     next.action = input
     return submit({ command: next, prepare })
+  })
+  function send(action: InkAction) {
+    return sendCommand(command(epoch, action))
   }
   const unlisted = retries.filter(({command}) => {
     const row = local.slots.get(command.id)?.turn

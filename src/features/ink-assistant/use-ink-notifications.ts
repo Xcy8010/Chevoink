@@ -6,10 +6,15 @@ import { audible, readSettings } from '@/features/notifications/preferences'
 import type { InkIdentity } from './ink-client'
 import type { ForegroundNoticeItem } from '@/features/notifications/ForegroundNotice'
 
-export function newInkNotice(previous: InkIdentity | undefined, next: InkIdentity, now: number) {
+const backgroundCheck = 20_000
+
+export function newInkNotice(previous: InkIdentity | undefined, next: InkIdentity, localNow: number) {
   const delivery = next.lastDelivery
   const at = Date.parse(delivery?.at ?? '')
-  return !!delivery && delivery.sequence === next.inbox.received && Number.isFinite(at) && now >= at && now - at <= 15_000 && !!previous?.profile && !!next.profile && previous.epoch === next.epoch &&
+  // Compare timestamps from one server clock, including when the device clock
+  // is wrong. Allow one background poll plus transport time, never a replay.
+  const now = next.serverNow === undefined ? localNow : Date.parse(next.serverNow)
+  return !!delivery && delivery.sequence === next.inbox.received && Number.isFinite(at) && now >= at && now - at <= backgroundCheck + 5000 && !!previous?.profile && !!next.profile && previous.epoch === next.epoch &&
     next.inbox.received > previous.inbox.received && next.inbox.received > next.inbox.seen &&
     !quietNow(next.silence ?? null, now, false, next.quietOnce)
 }
@@ -57,7 +62,7 @@ export function useInkNotifications(owner: string | null, identity: InkIdentity 
     }
     function visibility() {
       window.clearInterval(interval)
-      if (document.hidden || !document.hasFocus()) interval = window.setInterval(check, 20_000)
+      if (document.hidden || !document.hasFocus()) interval = window.setInterval(check, backgroundCheck)
     }
     visibility()
     document.addEventListener('visibilitychange', visibility)

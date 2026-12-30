@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 import { buildTaskSpec } from '../../api/lib/agent/task-spec.js'
 import { freezeTaskCapabilities, taskToolRelevance } from '../../api/lib/agent/task-capabilities.js'
 import { restrictToolsToTask, snapshotToolAuthority, intersectToolAuthority } from '../../api/lib/agent/tool-authority.js'
@@ -48,7 +49,10 @@ describe('fresh task relevance catalog', () => {
     'preserves research network/read denials after relevance selection: $prompt', ({ prompt, kind }) => {
       const spec = freeze(prompt), available = getToolsForAgent(getAgentDefinition('orchestrator'), 'build')
       const selected = restrictToolsToTask(available, spec)
-      if (spec.networkAccess === 'denied') expect(selected.some(tool => ['web_search', 'web_read'].includes(tool.name))).toBe(false)
+      if (spec.networkAccess === 'denied') {
+        expect(selected.some(tool => ['web_search', 'web_read', 'research_dossier_build'].includes(tool.name))).toBe(false)
+        expect(selected.some(tool => tool.name === 'research_dossier_get')).toBe(true)
+      }
       if (spec.researchReadAccess === 'denied') expect(selected.some(tool => tool.name === 'web_read')).toBe(false)
       expect(spec.scope.capabilityCatalog?.kind).toBe(kind)
     })
@@ -61,6 +65,21 @@ describe('fresh task relevance catalog', () => {
     expect(toOpenAITools(tools, spec.scope).map(tool => tool.function.name)).toEqual([...authority.keys()])
     expect(authority.has('chapter_write')).toBe(false)
     expect(intersectToolAuthority(available, 'build', authority).map(tool => tool.name)).toEqual(tools.map(tool => tool.name))
+  })
+  it.each(['ready', 'expired', 'draft'] as const)('reads an existing %s dossier offline and counts only a valid cache hit', async state => {
+    const spec = freeze('研究《合成作品》，不要联网')
+    expect(spec.networkAccess).toBe('denied')
+    const allowed = restrictToolsToTask(getToolsForAgent(getAgentDefinition('orchestrator'), 'build'), spec)
+    const reader = allowed.find(tool => tool.name === 'research_dossier_get')!
+    const now = new Date()
+    const row = { id: 'saved', version: 1, status: state === 'draft' ? 'draft' : 'ready', sources: [{ title: '已存来源' }],
+      createdAt: now, updatedAt: now, expiresAt: new Date(now.getTime() + (state === 'expired' ? -60000 : 60000)), reusedCount: 0 }
+    const update = vi.fn(async ({ data }) => ({ ...row, ...data }))
+    const transaction = { novel: { findFirst: async () => ({ id: 'novel' }) }, researchDossier: { findFirst: async () => row, update } }
+    const result = await reader.execute({ transaction, userId: 'author', novelId: 'novel' } as unknown as ToolContext, {})
+    expect(JSON.parse(result.output)).toMatchObject({ status: state === 'expired' ? 'stale' : state, sources: row.sources })
+    if (state === 'draft') expect(update).not.toHaveBeenCalled()
+    else expect(update).toHaveBeenCalledWith({ where: { id: row.id }, data: state === 'expired' ? { status: 'stale' } : { reusedCount: { increment: 1 } } })
   })
   it('preserves unknown extensions at admission, but never adds a later registry name to saved runs', () => {
     const prompt = '修改第四章正文。'

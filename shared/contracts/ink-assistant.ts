@@ -2,6 +2,7 @@ import { contextRefsSchema, validContextRefs } from './context-refs.js'
 import type { DeviceGrant, DeviceOffer } from '../ink-device-plan.js'
 import { z } from 'zod'
 import { startAgentLoopRunSchema } from './schemas.js'
+import { MAX_AGENT_FILE_COUNT, MAX_AGENT_IMAGE_COUNT } from './agent-attachments.js'
 import { inkDeviceState } from '../ink-device-settings.js'
 import type { InkActivity } from '../ink-activity.js'
 import { publicWebQuestionSchema } from './public-web-research.js'
@@ -73,6 +74,7 @@ const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('profile'), ...profile, version }),
   z.strictObject({ kind: z.literal('chat'), contextRefs: contextRefsSchema.optional(), text: z.string().trim().max(4000).refine(t => !t.includes('\0')), situation: situation.optional(), surface: z.enum(['web', 'narrow', 'android', 'windows']).optional(), drawing: direction.optional(), deviceReceipt: z.uuid().optional(), deviceCheck: z.literal(true).optional(), device: inkDeviceState.optional(), novelId: ref.optional(), replyTo: source.optional(), image: attachment.optional(),
     attachments: startAgentLoopRunSchema.shape.attachments.unwrap().min(1).optional(),
+    localOriginals: z.number().int().positive().max(MAX_AGENT_FILE_COUNT + MAX_AGENT_IMAGE_COUNT).optional(),
     coverQuestionId: z.uuid().optional(), document: z.strictObject({ name: copy(128), text: copy(4000) }).optional(),
     sessionId: ref.optional(), zone: copy(64).optional() }),
   z.strictObject({ kind: z.literal('remember'), noteId: z.uuid().optional(), scope, label: copy(48), value: copy(640), version }),
@@ -90,7 +92,8 @@ const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('profileAvatarConfirm'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('profileAvatarCancel'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('draftBook'), offerId: z.uuid(), accept: z.boolean() }),
-  z.strictObject({ kind: z.literal('actionConfirm'), offerId: z.uuid() }),
+  z.strictObject({ kind: z.literal('actionConfirm'), offerId: z.uuid(),
+    attachments: startAgentLoopRunSchema.shape.attachments.unwrap().min(1).optional() }),
   z.strictObject({ kind: z.literal('actionCancel'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('studioConfirm'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('studioCancel'), offerId: z.uuid() }),
@@ -119,6 +122,9 @@ export const inkCommand = z.strictObject({ id: z.uuid(), epoch: version, action,
     (!!a.document || !!a.image && !a.image.revise && !a.image.reference) &&
     !(a.drawing || a.replyTo || a.coverQuestionId || a.attachments || a.device || a.deviceCheck || a.deviceReceipt))
   .refine(c => c.action.kind !== 'chat' || !(c.action.image && c.action.document))
+  .refine(({ action: a, formId }) => a.kind !== 'chat' || !a.localOriginals ||
+    !!a.text && !(formId || a.attachments || a.replyTo || a.drawing || a.device || a.deviceCheck || a.deviceReceipt ||
+      a.coverQuestionId || a.image?.revise || a.image?.reference) && (!(a.image || a.document) || a.localOriginals === 1))
   .refine(({ action: a }) => a.kind !== 'chat' || !a.attachments ||
     !(a.replyTo || a.drawing || a.deviceCheck || a.coverQuestionId) &&
     (!a.document || a.attachments.length === 1 && a.attachments[0].kind === 'file' && a.document.name === a.attachments[0].name) &&
@@ -141,7 +147,7 @@ export type InkResult = { summary?: string; sources?: { title: string; url: stri
 export type InkComponent =
   | { kind: 'greeting' }
   | { kind: 'studio'; label: string }
-  | { kind: 'action'; label: string; detail: string }
+  | { kind: 'action'; label: string; detail: string; localOriginals?: number; originalsTurnId?: string }
   | { kind: 'craft'; label: string }
   | { kind: 'draftBook' }
   | { kind: 'profileAvatar'; url: string }

@@ -5,6 +5,7 @@ import { deviceRequestId } from '@/features/studio/agent/device-runtime-support'
 import type { InkAction, InkCommand, InkHistoryCheck, InkHistoryDelta, InkInbox, InkMemories, InkReaction, InkReply, InkTag, InkView } from '../../../shared/contracts/ink-assistant'
 
 export type InkIdentity = Omit<InkView, 'turns' | 'silence'> & Partial<Pick<InkView, 'silence'>> & {
+  serverNow?: string
   lastDelivery?: { sequence: number; at: string; kind: 'ack' | 'message' | 'reminder' | 'result' | 'attention'; body?: string }
 }
 type NoticeMode = 'off' | 'page' | 'push'

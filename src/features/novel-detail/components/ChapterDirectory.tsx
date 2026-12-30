@@ -93,7 +93,7 @@ export default function ChapterDirectory({
             const volume = volumes.find((item) => item.id === chapter.volumeId)
             const showVolumeHeading = !previous || previous.volumeId !== chapter.volumeId
             const volumeHeading = showVolumeHeading ? (
-              <div className="sticky top-0 z-10 flex items-center gap-2 border-y border-[var(--border-subtle)] bg-[var(--surface-default)]/95 px-1 py-2 backdrop-blur">
+              <div className={`sticky ${scrollable ? 'top-0' : 'top-[var(--tablet-header-clearance,0px)]'} z-10 flex items-center gap-2 border-y border-[var(--border-subtle)] bg-[var(--surface-default)]/95 px-1 py-2 backdrop-blur`}>
                 <span className="text-xs font-semibold text-[var(--text-primary)]">{volume ? `第 ${volume.orderIndex} 卷 · ${volume.title}` : '未分卷章节'}</span>
                 <span className="text-[10px] text-[var(--text-tertiary)]">卷内目录</span>
               </div>

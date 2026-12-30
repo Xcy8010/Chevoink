@@ -17,7 +17,7 @@ type Order = NonNullable<RecordEntry['targetQuestion']>
 
 export function targetPicker(ctx: ToolContext, options: InkTarget[], order: Order): ToolResult {
   const { entry } = ctx
-  if (entry.targetQuestion || ctx.runtime?.originals?.length || entry.actionOffer || entry.studioOffer) {
+  if (entry.targetQuestion || ctx.action.localOriginals || ctx.runtime?.originals?.length || entry.actionOffer || entry.studioOffer) {
     return { status: 'failed', data: { reason: '请重新指定唯一的作品和会话，原件不会自动转交。' } }
   }
   entry.targetQuestion = order
@@ -39,7 +39,7 @@ export async function chooseTarget(ctx: ToolContext, index: number) {
         ? order.inspectOnly || !authorizedInstruction(prior.turn.message, order.text, prior)
         : prior.scope !== ctx.action.novelId || !!ctx.action.replyTo || !!ctx.action.image || !!ctx.action.document ||
           !!ctx.action.attachments || !suppliedText(prior.turn.message, order.query)) || prior.actionConsumedBy || prior.targetFrom ||
-      ctx.runtime?.originals?.length || ctx.entry.actionOffer || ctx.entry.studioOffer ||
+      ctx.action.localOriginals || ctx.runtime?.originals?.length || ctx.entry.actionOffer || ctx.entry.studioOffer ||
       ctx.now - Date.parse(prior.turn.at) >= 300000 || Date.parse(prior.turn.at) > ctx.now ||
       !await ctx.studio.accountAllowed(ctx.owner, ['account_novels', 'task_context_list'])) return
   const target = card.options[index - 1]

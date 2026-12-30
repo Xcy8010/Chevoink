@@ -17,6 +17,29 @@
     height:24px;
     --art-scale:1.12;
   }
+/* Keep the existing 24px slot. A cache hit never paints a placeholder. */
+.ink-tools .ink-grid[data-art=pending] i.symbol::after { content:none }
+.ink-tools[data-phase=open] .ink-grid[data-art=pending] i.symbol::before {
+    content:"";
+    position:absolute;
+    inset:2px;
+    border-radius:6px;
+    background:currentColor;
+    opacity:0;
+    animation:tool-art-wait .18s ease-out .3s forwards;
+  }
+@keyframes tool-art-wait { to { opacity:.1 } }
+@keyframes tool-art-sheen { from { transform:translateX(-100%) } to { transform:translateX(100%) } }
+@media (prefers-reduced-motion:no-preference) {
+  html:not([data-studio-reduced-motion=true]) .ink-tools[data-phase=open] .ink-grid[data-art=pending] i.symbol::after {
+    content:"";
+    inset:2px;
+    background:linear-gradient(105deg,transparent 20%,currentColor 50%,transparent 80%);
+    opacity:.1;
+    transform:translateX(-100%);
+    animation:tool-art-sheen 1.3s ease-in-out .48s infinite;
+  }
+}
 :where(html[data-studio-pocket]) .ink-tools .ink-grid .more-mail-dot {
     position:absolute;
     right:clamp(12px,calc(16 * var(--u)),19px);

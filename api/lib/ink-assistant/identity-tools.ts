@@ -16,7 +16,7 @@ import { INK_CUSTOM_INSTRUCTIONS_MAX } from '../../../shared/contracts/ink-assis
 import { containsCredential } from './disclosure.js'
 import { noteFor, settings } from './memory.js'
 import { communicationCapacityMessage, communicationChangeFits, isCommunicationPreference } from './memory-context.js'
-import { includeNoteSources, previousPersonalNote, recordOrigin, relevantNotes } from './memory-notebook.js'
+import { includeNoteSources, previousPersonalNote, recordOrigin, relevantNotes, personalLabels } from './memory-notebook.js'
 import { disclosureScope, metadataOnly, withoutWorkspace } from './reading.js'
 import { minimumChat } from './model.js'
 import { inkLookLabel, inkLookNames, inkLookOptions } from '../../../shared/ink-profile-look.js'
@@ -323,11 +323,12 @@ export const identityTools: InkTool[] = [
     const candidates = preference ? ctx.tx.account.notes.filter(isCommunicationPreference) : ctx.tx.account.notes
     const notes = await relevantNotes(ctx.studio, ctx.owner, candidates, query ?? '', id, 12, !!id, !query || !!preference)
     includeNoteSources(ctx.entry, notes)
+    if (!id && ctx.runtime) ctx.runtime.personalLabels = personalLabels(notes, ctx.tx.account.version)
     return { data: notes.map(note => ({ id: note.id, label: note.label, value: note.value, updated: note.updated, scope: note.scope.kind,
       ...(isCommunicationPreference(note) && { preference: 'communication' }) })) }
   }),
   inkTool('assistant_memory_save', '伙伴记忆', '只记本人明确要求的事实或偏好。明确长期交流规则（包含情景语气）填写 preference=communication 和当前完整原话 source，各独立事项使用准确标签；更正沿用原标签，新值替换旧值。普通临时聊天、角色经历、引文和推测不能保存。作品设定须填作品全名。', z.strictObject({
-    book, label: text.max(48).describe('主体和事项明确的单一标签'),
+    book: book.describe('作品原名，不含外层书名号'), label: text.max(48).describe('主体和事项明确的单一标签，不含书名或新值'),
     value: z.string().trim().min(1).max(640).describe('本轮用户原话中的连续片段，只取该标签对应的新值，不拼接、不改写、不补说明'),
     preference: z.literal('communication').optional(), source: decisionSource,
   }), 'write', async (ctx, args) => {
@@ -338,10 +339,21 @@ export const identityTools: InkTool[] = [
     if (preference === 'communication' && hasCustomRule(ctx.tx.account.customInstructions, value))
       return { unchanged: true, data: { changed: false, storedIn: 'customInstructions' } }
     if (label === '称呼') return unavailable()
-    const grants = reviewedChanges(ctx).filter(c => c.label === label && c.value === value &&
+    const reviewed = reviewedChanges(ctx).filter(c =>
       (c.target === 'memory_save' || c.target === 'memory_correct') &&
       (!preference || c.preference === preference) &&
       (book ? c.subject === 'fiction' && (!c.book || c.book === book) : c.subject === 'author_private'))
+    const sameValue = reviewed.filter(c => c.value === value)
+    const grants = sameValue.filter(c => c.label === label)
+    // Independent extractions may differ in label or span. A unique
+    // current-turn suggestion is not a grant for the proposed write.
+    const candidate = sameValue.length === 1 ? sameValue[0] : reviewed.length === 1 ? reviewed[0] : undefined
+    if (!direct && !grants.length && candidate?.label && !privateMemory(candidate.label) &&
+        !privateValue(ctx, candidate.value) && (!book || candidate.book === book)) {
+      return { status: 'failed', data: { error: 'memory_proposal_mismatch', executed: false,
+        reviewed: { label: candidate.label, value: candidate.value },
+        reason: '尚未写入。核对是否为同一事项，若一致可使用已核实的标签和原文重新提议。' } }
+    }
     const scope = direct ? { kind: 'personal' as const } : grants.length === 1 && await reviewedScope(ctx, grants[0])
     if (!scope || scope.kind === 'work' && (!book || !grants[0].book && await resolveBook(ctx, book) !== scope.novelId)) {
       return failed('未核实本人明确决定的记忆范围、事项和新值，未写入。更正需要核实原事项。')

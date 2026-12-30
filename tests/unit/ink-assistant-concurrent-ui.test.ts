@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { createElement, useLayoutEffect, useSyncExternalStore } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InkComposer } from '@/features/ink-assistant/InkComposer'
+import { useShellStore } from '@/store/useShellStore'
 import { inkApi } from '@/features/ink-assistant/ink-client'
 import { InkContext, type InkSessionState } from '@/features/ink-assistant/ink-context'
 import { useInkThread, type InkThread } from '@/features/ink-assistant/use-ink-thread'
@@ -401,6 +402,30 @@ describe('independent assistant messages', () => {
 })
 
 describe('silent recovery of ordinary chat transport', () => {
+  const originalShell = useShellStore.getState()
+  afterEach(() => useShellStore.setState(originalShell, true))
+
+  it.each(['absent', 'received', 'unknown', 'deviceReady'] as const)('checks authenticated chats with an unclaimed device probe (%s)', async outcome => {
+    useShellStore.setState({ authStatus: 'authenticated', sessionUser: { id: 'writer' } as NonNullable<typeof originalShell.sessionUser> })
+    const setOnline = connectivity()
+    const ui = session()
+    const status = vi.spyOn(inkApi, 'status').mockResolvedValue(outcome === 'absent' ? { text: '', absent: true }
+      : outcome === 'received' ? { text: '已经收到' } : outcome === 'deviceReady' ? { text: '', deviceReady: true }
+        : { text: '', delivery: 'unanswered', failure: 'unknown' })
+    const device = vi.spyOn(inkApi, 'device')
+    ui.send('聊聊最近的创作计划')
+    const first = ui.requests[0].command
+    expect(first.action).toMatchObject({ deviceCheck: true })
+    await act(async () => { setOnline(false); ui.requests[0].fail(new TypeError('Failed to fetch')) })
+    await act(async () => setOnline(true))
+    expect(status).toHaveBeenCalledExactlyOnceWith(first.id, first.epoch)
+    if (outcome === 'absent') {
+      expect(ui.requests[1].command).toEqual(first)
+      await act(async () => ui.requests[1].done({ text: '收到' }))
+    } else expect(ui.requests).toHaveLength(1)
+    expect(device).not.toHaveBeenCalled()
+  })
+
   function connectivity(initial = true) {
     let online = initial
     vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online)

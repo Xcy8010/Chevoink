@@ -10,7 +10,7 @@ import { readUpload } from './private-art.js'
 import { gallery, type Choice, type Gallery, type Picture, type PictureProof } from './pictures.js'
 import { snapshot } from './inbox.js'
 import type { InkInbox, InkReply, InkRepeat, InkSource, InkProfile, InkScope, InkSilence, InkTarget, InkTurn } from '../../../shared/contracts/ink-assistant.js'
-import { emptyBudget, reservations, type Funding, type Metering, type Tariff } from './allowance.js'
+import { emptyBudget, recoveryAt, reservations, type Funding, type Metering, type Tariff } from './allowance.js'
 
 export type Note = {
   id: string; scope: InkScope; label: string; value: string; updated: number
@@ -190,6 +190,7 @@ export type RecordEntry = {
   targetQuestion?: ({ kind: 'search'; query: string } | { kind: 'delegate'; text: string; resume?: true; inspectOnly?: true; execution?: 'plan' | 'review' }) & { novelId?: string }
   withdrawing?: string
   accepted?: string
+  outputLimit?: 'length' | 'max_output_tokens'
   verifiedReward?: true
   memoryRevision?: number
   resumeReceipt?: { runId: string; pauseEventId: string; queueId: string }
@@ -507,7 +508,7 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
         const checks = [account, account.platform].flatMap(reservations).flatMap(({ slot, hold }) => {
           if (slot.proof) return [Date.now() + 15000]
           if (hold.phase === 'unresolved') return hold.gateway?.next ? [hold.gateway.next] : []
-          return [(hold.dispatchedAt ?? hold.started) + 121000]
+          return [recoveryAt(hold) + 1000]
         })
         if (account.activeDevice) checks.push(account.activeDevice.deadline)
         if (account.drawing) checks.push(Date.now() + 125000)

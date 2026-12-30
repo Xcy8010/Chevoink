@@ -4,6 +4,7 @@ import type { AgentTool } from './tools/types.js'
 import { filterGoalToolsForExecution, getToolsForMode } from './tools/registry.js'
 import type { Agent2FeatureFlags } from '../../../shared/contracts/index.js'
 import { AGENT_TOOL_GOVERNANCE } from './tools/governance.js'
+import { usesResearchNetwork } from './tool-authority.js'
 
 /** Agent 声明式定义（替代 buildExecutionAgent 的硬编码 switch） */
 export type AgentDefinition = {
@@ -119,7 +120,7 @@ const DEFAULT_POLICY: AgentSessionToolPolicy = {
 }
 
 export function governedPolicyKey(tool: AgentTool): keyof AgentSessionToolPolicy | null {
-  if (tool.name === 'web_search' || tool.name === 'web_read' || tool.name === 'research_dossier_build') return 'network'
+  if (usesResearchNetwork(tool.name)) return 'network'
   if (tool.name === 'novel_publish' || tool.name === 'cover_apply') return 'publish'
   if (tool.name === 'changeset_apply' || tool.name === 'changeset_rollback' || tool.name === 'chapter_merge' || tool.name === 'chapter_split') return 'bulkWrite'
   const governance = AGENT_TOOL_GOVERNANCE[tool.name as keyof typeof AGENT_TOOL_GOVERNANCE]

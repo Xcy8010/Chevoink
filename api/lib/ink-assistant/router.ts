@@ -125,7 +125,7 @@ export function inkAssistantModule(db: PrismaClient, policy: Policy, approvedMod
     const lastDelivery = delivery && delivery.sequence > (row?.inbox?.seen ?? 0)
       ? await service.lastDelivery(owner, row.epoch, delivery.sequence) : undefined
     return { profile: row?.profile ?? null, epoch: row?.epoch ?? 0, version: row?.version ?? 0, inbox: snapshot(row), silence: row?.silence ?? null,
-      ...(lastDelivery && { lastDelivery }),
+      serverNow: new Date().toISOString(), ...(lastDelivery && { lastDelivery }),
       profileTicket: row && syncTicket(row, 'profile', Date.now()),
       ...(row?.quietOnce && row.quietOnce.end > Date.now() && { quietOnce: row.quietOnce }) }
   })

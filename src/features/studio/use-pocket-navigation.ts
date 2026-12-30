@@ -3,7 +3,7 @@ import { useLocation, useNavigationType } from 'react-router-dom'
 import { usePocketViewport } from '@/lib/handheld'
 import { useAndroidStudioSurface } from './mobile/use-android-studio-surface'
 import { useStudioPresence } from './components/use-studio-presence'
-import { useNativePocketSwipe, type PocketSwipeDirection } from './components/use-pocket-adjacent-swipe'
+import { animatePocketEntrance, cancelPocketEntrance, useNativePocketSwipe, type PocketSwipeDirection } from './components/use-pocket-adjacent-swipe'
 
 export const tabs=[['assistant','工作台','House'],['editor','写作','PenLine'],['ink','小墨','Ink'],['tools','更多','LayoutGrid']] as const
 type Tab=typeof tabs[number][0]
@@ -24,11 +24,6 @@ function saveVisit(key:string,state:PocketHistory|null){
  visited.set(key,state)
 }
 type Options={owner?:string;agentUnread?:boolean;view:string;select:(view:'assistant'|'editor')=>void;ink?:Ink|null;drawer:boolean;menu:(open:boolean)=>void;settings:boolean; adjacentBlocked?:boolean}
-function animate(node:Element|null,from:Keyframe,to:Keyframe,duration=225){
- if(!node||matchMedia('(prefers-reduced-motion:reduce)').matches||document.documentElement.dataset.studioReducedMotion==='true')return
- node.getAnimations().filter(a=>a.id==='pocket').forEach(a=>a.cancel())
- node.animate([from,to],{id:'pocket',duration,easing:'cubic-bezier(.2,.82,.28,1)'})
-}
 export function usePocketNavigation({owner="guest",agentUnread=false,view,select,ink,drawer,menu,settings,adjacentBlocked=false}:Options){
  const phone=usePocketViewport()
  const location=useLocation()
@@ -56,20 +51,35 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
  useDrawerGesture(phone&&!adjacentEnabled,drawer,menu,settings||(!drawer&&(!!ink?.full||page==="detail")))
  const route=phone&&page
  const visible=route==='tools'||route==='manage'||route==='metadata'
- const live=useStudioPresence<Pane>(visible ? route : null,175)
+ // Native tools stay mounted in their own plane. Retaining the same pane
+ // for an overlay exit would synchronously render the entire studio again.
+ const overlay=useStudioPresence<Pane>(!adjacentEnabled&&visible ? route : null,175)
+ const live=adjacentEnabled?{rendered:visible?route:null,phase:visible?'open' as const:'closing' as const}:overlay
  const active:Tab=!phone?'assistant':ink?.full?'ink':page?(writerEntry?'editor':'tools'):view==='editor'?'editor':view==='assistant'?'assistant':'tools'
  const current=useRef(active)
  const oldView=useRef(view)
  const previous=useRef(page)
  const primary=view==='assistant'||view==='editor'
- const enteringSwipe=useRef<{from:Tab;to:Tab;direction:PocketSwipeDirection}>()
+ const enteringSwipe=useRef<Tab>()
  const closeAll=()=>{
    window.dispatchEvent(new Event('ink:tab'))
    if(document.activeElement instanceof HTMLElement)document.activeElement.blur()
    menu(false)
  }
  const change=(tab:Tab,direction?:PocketSwipeDirection)=>{
-   enteringSwipe.current=direction?{from:active,to:tab,direction}:undefined
+   enteringSwipe.current=direction?tab:undefined
+   if(!direction&&adjacentEnabled){
+     // A tab tap supersedes the previous fling, even before its router commit.
+     const root=content.current?.closest<HTMLElement>('.studio-mobile-motion')
+     const shell=root?.parentElement
+     if(shell)cancelPocketEntrance(shell)
+     if(shell?.dataset.swipeMoving==='siblings'||shell?.dataset.swipeMoving==='tools'||shell?.dataset.swipeMoving==='tabs'){
+       for(const node of [root,shell]){
+         node?.removeAttribute('data-swipe-moving')
+         node?.removeAttribute('data-swipe-destination')
+       }
+     }
+   }
    closeAll()
    if(tab==='ink'){
      // Keep the current destination until the ink route commits. Clearing the
@@ -98,6 +108,16 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
    if(page==='tools'){change(origin);return}
  }
  useLayoutEffect(()=>{
+   // Only suppress the cross-deck translation for the tap's first paint.
+   // A separate drawer close must still be able to animate in both directions.
+   const shell=content.current?.closest<HTMLElement>('[data-pocket-adjacent]')
+   if(!adjacentEnabled||!shell||current.current===active||enteringSwipe.current||shell.dataset.swipeDestination===active)return
+   shell.setAttribute('data-pocket-tap','')
+   const clear=()=>shell.removeAttribute('data-pocket-tap')
+   let frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(clear)})
+   return ()=>{cancelAnimationFrame(frame);clear()}
+ },[active,adjacentEnabled])
+ useLayoutEffect(()=>{
    if(!phone){setPage(null);return}
    if(ink?.full && current.current!=='ink' && page)setPage(null)
    if(page==='detail'&&primary&&!['assistant','editor'].includes(oldView.current)){setPage(null)}
@@ -105,18 +125,19 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
    const ended=previous.current==='detail'||previous.current==='manage'
    const action=page!==previous.current
    if(current.current!==active||action||oldView.current!==view){
-     const swipe=enteringSwipe.current
-     const adjacent=swipe&&swipe.from===current.current&&swipe.to===active?swipe.direction:undefined
-     const inkSurface=document.getElementById('ink-studio-outlet')
-     const target=ink?.full?(adjacent?inkSurface?.querySelector('#ink-dialog-layer')??null:inkSurface):visible?document.querySelector('.ink-tools[data-phase="open"] > :is(.ink-browser,.ink-work-info)'):content.current
-     if(swipe&&active===swipe.to)enteringSwipe.current=undefined
-     const x=adjacent?adjacent*44:action ? (ended&&page==='tools'?-24:page==='detail'||page==='manage'?28:0):0
-     // The surface must cover the old view from the first paint. Only
-     // translate the content inside it, never the opaque backing plane.
-     if(swipe||document.querySelector(".studio-workspace[data-pocket-adjacent][data-swipe-moving=siblings]")||adjacentEnabled&&current.current!==active&&(current.current==="ink"||current.current==="tools"||active==="ink"||active==="tools")){ /* The unified compositor settles the real mounted surfaces, including any intermediate route commit. */ } else if(visible&&!ink?.full){
-       animate(target,{opacity:.72,transform:'translate3d('+(x?(adjacent?x:x*.58):0)+'px,'+(x?0:5)+'px,0)'},{opacity:1,transform:'none'},x?205:155)
-     }else{
-       animate(target,{opacity:adjacent ? .72 : .12,transform:'translate3d('+x+'px,0,0) scale('+(x?1:0.99)+')'},{opacity:1,transform:'none'},x?260:85)
+     // Swipes already animate the real panes. Replaying the 12% opacity
+     // entrance at commit briefly blacks out the entire moving deck.
+     const swipe=enteringSwipe.current||content.current?.parentElement?.dataset.swipeDestination===active
+     if(enteringSwipe.current===active)enteringSwipe.current=undefined
+     if(!swipe&&!(ink?.full&&current.current==='ink')){
+       const x=action ? (ended&&page==='tools'?-24:page==='detail'||page==='manage'?28:0):0
+       if(visible&&!ink?.full){
+         const target=document.querySelector('.ink-tools[data-phase="open"] > :is(.ink-browser,.ink-work-info)')
+         animatePocketEntrance(target,{opacity:.72,transform:'translate3d('+(x?x*.58:0)+'px,'+(x?0:5)+'px,0)'},{opacity:1,transform:'none'},x?205:155)
+       }else{
+         const target=ink?.full?document.getElementById('ink-studio-outlet'):content.current
+         animatePocketEntrance(target,{opacity:.12,transform:'translate3d('+x+'px,0,0) scale('+(x?1:0.99)+')'},{opacity:1,transform:'none'},x?260:85)
+       }
      }
      if(visible&&ended&&focusTool)requestAnimationFrame(()=>document.querySelector<HTMLElement>('[data-tile="'+focusTool+'"]')?.focus({preventScroll:true}))
    }

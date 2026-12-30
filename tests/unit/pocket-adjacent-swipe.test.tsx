@@ -47,17 +47,20 @@ function InkBody(){
 function setup(initial:'assistant'|'editor'='editor',opts:{full?:boolean;width?:number;settings?:boolean;edge?:boolean}={}){
  const width=opts.width??400
  const owner='owner-'+ ++ownerSequence
+ const commits=vi.fn()
  function Studio(){
+  useLayoutEffect(()=>{commits()})
   const [view,setView]=useState<'assistant'|'editor'>(initial)
   const [full,setFull]=useState(!!opts.full)
   const [drawer,setDrawer]=useState(false)
   const nav=usePocketNavigation({owner,view,select:setView,ink:{full,open:()=>setFull(true),leave:()=>setFull(false),unread:0},drawer,menu:setDrawer,settings:!!opts.settings})
   const primary=useStudioMobileSwipe(native,view,drawer,setDrawer,setView,{enabled:nav.adjacentEnabled,page:nav.active,blocked:nav.adjacentBlocked,change:nav.change})
-  return <div ref={primary.workspace} data-testid="outer" data-active={nav.active} data-drawer={drawer} data-adjacent={nav.adjacentEnabled} {...(nav.adjacentEnabled?primary.handlers:{})}>
+  return <div ref={primary.workspace} className="studio-workspace" data-pocket-adjacent={nav.adjacentEnabled||undefined} data-testid="outer" data-active={nav.active} data-drawer={drawer} data-adjacent={nav.adjacentEnabled} {...(nav.adjacentEnabled?primary.handlers:{})}>
+   {(['assistant','editor','ink','tools'] as const).map(key=><button key={key} data-testid={'tap-'+key} onClick={()=>nav.change(key)}/>)}
    {(full||nav.adjacentEnabled)&&<InkBody/>}
    {(nav.adjacentEnabled||!full&&nav.route==="tools")&&<section className="ink-tools" data-mode="tools" data-phase={nav.active==="tools"?"open":"parked"}><div className="ink-browser" data-testid="more"><div className="ink-grid"><button data-tile="chapter">chapter</button></div><input/></div></section>}
    <div ref={primary.root} className="studio-mobile-motion" data-mobile-page={view} {...(!nav.adjacentEnabled?primary.handlers:{})}>
-    <div className="studio-mobile-motion-main"><div className="studio-mobile-tab-pages"><div className="studio-mobile-tab-page" data-page="assistant" data-testid="agent"><div data-studio-ignore-swipe>deck</div></div><div className="studio-mobile-tab-page" data-page="editor" data-testid="editor"><textarea/></div></div></div>
+    <div ref={nav.content} className="studio-mobile-motion-main"><div className="studio-mobile-tab-pages"><div className="studio-mobile-tab-page" data-page="assistant" data-testid="agent"><div data-studio-ignore-swipe>deck</div></div><div className="studio-mobile-tab-page" data-page="editor" data-testid="editor"><textarea/></div></div></div>
     <div className="studio-mobile-push-navigation" data-state={drawer?"open":"closed"}><div className="studio-mobile-drawer" id="studio-mobile-navigation" role="dialog" data-quick="yes">sidebar</div></div>
    </div>
   </div>
@@ -67,7 +70,7 @@ function setup(initial:'assistant'|'editor'='editor',opts:{full?:boolean;width?:
  const bounds={left:0,right:width,width,top:0,bottom:850,height:850,x:0,y:0,toJSON:()=>({})}
  Object.assign(outer,{getBoundingClientRect:()=>bounds});Object.assign(primary,{getBoundingClientRect:()=>bounds})
  Object.defineProperty(primary.querySelector('.studio-mobile-tab-pages'),'clientWidth',{value:width})
- return {outer,active:()=>outer.dataset.active,drawer:()=>outer.dataset.drawer,ink:()=>outer.querySelector<HTMLElement>('#ink-dialog-layer')!.shadowRoot!,more:()=>screen.getByTestId('more'),editor:()=>screen.getByTestId('editor')}
+ return {commits,outer,active:()=>outer.dataset.active,drawer:()=>outer.dataset.drawer,ink:()=>outer.querySelector<HTMLElement>('#ink-dialog-layer')!.shadowRoot!,more:()=>screen.getByTestId('more'),editor:()=>screen.getByTestId('editor')}
 }
 function swipe(target:Element,dir:-1|1,width=400){const start=dir===1?width*.35:width*.8,end=dir===1?width*.96:width*.2;pointer(target,'pointerdown',start,300,10);pointer(target,'pointermove',end,300,115);paint();pointer(target,'pointerup',end,300,240);paint();paint()}
 
@@ -78,6 +81,47 @@ it('preserves Agent ↔ writing and navigates every next/previous pocket destina
  swipe(h.more(),1);expect(h.active()).toBe('ink')
  swipe(h.ink().querySelector('[data-message]')!,1);expect(h.active()).toBe('editor')
  swipe(h.editor(),1);expect(h.active()).toBe('assistant');expect(h.drawer()).toBe('false')
+})
+it('keeps the painted deck opaque through all six swipe commits, including tools cleanup',()=>{
+ const h=setup('assistant')
+ swipe(screen.getByTestId('agent'),-1)
+ swipe(h.editor(),-1)
+ swipe(h.ink().querySelector('[data-message]')!,-1)
+ swipe(h.more(),1)
+ swipe(h.ink().querySelector('[data-message]')!,1)
+ swipe(h.editor(),1)
+ expect(h.active()).toBe('assistant')
+ expect(HTMLElement.prototype.animate).not.toHaveBeenCalled()
+})
+it('uses the original short tap animations even immediately after a swipe',()=>{
+ const h=setup('editor')
+ swipe(h.editor(),-1)
+ fireEvent.click(screen.getByTestId('tap-tools'))
+ expect(h.outer.dataset.swipeMoving).toBeUndefined()
+ expect(h.outer.hasAttribute('data-pocket-tap')).toBe(true)
+ expect(h.more().animate).toHaveBeenLastCalledWith([expect.objectContaining({opacity:.72}),expect.objectContaining({opacity:1})],expect.objectContaining({id:'pocket',duration:155}))
+ fireEvent.click(screen.getByTestId('tap-ink'))
+ const entrance=vi.mocked(HTMLElement.prototype.animate).mock.results.at(-1)
+ if(entrance?.type!=='return')throw new Error('Expected the Ink entrance animation')
+ const cancel=entrance.value.cancel,other=vi.fn()
+ vi.spyOn(h.outer.querySelector<HTMLElement>('#ink-studio-outlet')!,'getAnimations').mockReturnValue([{id:'pocket',cancel},{id:'other',cancel:other}] as Animation[])
+ fireEvent.click(screen.getByTestId('tap-assistant'))
+ expect(cancel).toHaveBeenCalledOnce()
+ expect(other).not.toHaveBeenCalled()
+ paint();paint()
+ expect(h.outer.hasAttribute('data-pocket-tap')).toBe(false)
+ expect(HTMLElement.prototype.animate).toHaveBeenCalledTimes(3)
+ expect(HTMLElement.prototype.animate).toHaveBeenLastCalledWith([expect.objectContaining({opacity:.12}),expect.objectContaining({opacity:1})],expect.objectContaining({id:'pocket',duration:85}))
+ expect(h.active()).toBe('assistant')
+})
+it('does not let an earlier queued release override a newer tab tap',()=>{
+ const h=setup('editor')
+ pointer(h.editor(),'pointerdown',320);pointer(h.editor(),'pointermove',110,300,100);paint()
+ pointer(h.editor(),'pointerup',110,300,220)
+ fireEvent.click(screen.getByTestId('tap-tools'))
+ paint();paint()
+ expect(h.active()).toBe('tools')
+ expect(h.outer.dataset.swipeDestination).toBeUndefined()
 })
 it.each([320,820])('uses the same original push drawer quarter for all eligible pages and follows phone/tablet portrait width %s',width=>{
  tablet=width>=600;vi.stubGlobal('screen',{width,height:width===820?1180:800,orientation:{type:'portrait-primary'}})
@@ -114,6 +158,50 @@ it('moves both actual adjacent surfaces one pixel per finger pixel and returns o
  expect(main.style.transform).toBe('translate3d(-100px, 0px, 0)')
  expect(ink.style.transform).toBe('translate3d(300px, 0px, 0)')
  pointer(editor,'pointercancel',220,300,105);expect(main.style.transform).toBe('');expect(ink.style.transform).toBe('');expect(h.active()).toBe('editor')
+})
+it('aligns both sides of the writing pane to device pixels without changing the physical release threshold',()=>{
+ vi.stubGlobal('devicePixelRatio',2.5)
+ const h=setup('assistant'),agent=screen.getByTestId('agent'),editor=h.editor()
+ pointer(agent,'pointerdown',300);pointer(agent,'pointermove',199,300,400);paint()
+ const x=(el:HTMLElement)=>parseFloat(el.style.transform.slice('translate3d('.length))
+ expect(Number.isInteger(x(editor)*2.5)).toBe(true)
+ expect(x(editor)-x(agent)).toBeCloseTo(400)
+ pointer(agent,'pointerup',172.1,300,520);paint();paint()
+ expect(h.active()).toBe('assistant')
+ swipe(agent,-1)
+ pointer(editor,'pointerdown',300);pointer(editor,'pointermove',199,300,400);paint()
+ const main=h.outer.querySelector<HTMLElement>('.studio-mobile-motion-main')!,ink=h.outer.querySelector<HTMLElement>('#ink-studio-outlet')!
+ expect(Number.isInteger(x(main)*2.5)).toBe(true)
+ expect(x(ink)-x(main)).toBeCloseTo(400)
+ expect(h.more().parentElement!.style.transform).toBe('')
+})
+it('moves only Ink and More without querying animation lists or committing the workspace twice',()=>{
+ const h=setup('assistant',{full:true})
+ const lists=vi.spyOn(HTMLElement.prototype,'getAnimations')
+ const message=h.ink().querySelector('[data-message]')!
+ pointer(message,'pointerdown',300);pointer(message,'pointermove',100,300,400);paint()
+ expect(h.outer.dataset.swipeMoving).toBe('tools')
+ expect(h.outer.querySelector<HTMLElement>('.studio-mobile-motion')!.dataset.swipeMoving).toBe('tools')
+ expect(h.outer.querySelector<HTMLElement>('.studio-mobile-motion-main')!.style.transform).toBe('')
+ expect(h.more().parentElement!.style.transform).toBe('translate3d(200px, 0px, 0)')
+ expect(lists).not.toHaveBeenCalled()
+ h.commits.mockClear()
+ pointer(message,'pointerup',100,300,520);paint();paint()
+ expect(h.active()).toBe('tools')
+ expect(h.commits).toHaveBeenCalledTimes(1)
+ fireEvent.click(screen.getByTestId('tap-assistant'))
+ expect(h.active()).toBe('assistant')
+ expect(h.outer.dataset.swipeMoving).toBeUndefined()
+})
+it('activates the already mounted tools in one commit and enters Ink without a forced animation lookup',()=>{
+ const h=setup('assistant',{full:true})
+ const lists=vi.spyOn(HTMLElement.prototype,'getAnimations')
+ h.commits.mockClear()
+ fireEvent.click(screen.getByTestId('tap-tools'))
+ expect(h.commits).toHaveBeenCalledTimes(1)
+ fireEvent.click(screen.getByTestId('tap-ink'))
+ expect(h.active()).toBe('ink')
+ expect(lists).not.toHaveBeenCalled()
 })
 it('uses the real Android pointerup coordinate when the final motion sample was coalesced',()=>{
  const h=setup('editor'),editor=h.editor()

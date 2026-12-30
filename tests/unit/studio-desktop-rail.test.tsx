@@ -52,6 +52,22 @@ it('places the actual tablet sidebar toggle first and removes the duplicate IDE 
   expect(toggle).toHaveBeenCalledTimes(2)
   expect(oldToggle).not.toHaveBeenCalled()
 })
+it('keeps both tablet perspectives in the same navigation slots without a synthetic tap tooltip', () => {
+  const select = vi.fn()
+  const toggle = { open: true, disabled: false, onToggle: vi.fn() }
+  const slots = () => Array.from(document.querySelectorAll('.studio-rail-navigation > .studio-rail-button'), item => item.getAttribute('aria-label'))
+  fixture(undefined, toggle)
+  const shared = slots()
+  expect(shared).toEqual(['折叠左侧栏','首页','发现','创作区','社区','更多入口','消息','设置'])
+  cleanup()
+  fixture({ tab: 'work', open: true, onSelect: select, onToggle: vi.fn() }, toggle)
+  expect(slots()).toEqual([...shared, '作品', '变更'])
+  fireEvent.mouseOver(screen.getByRole('link', { name: '首页' }))
+  expect(screen.queryByRole('tooltip')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '变更' }))
+  expect(select).toHaveBeenCalledWith('changes')
+})
+
 it('keeps a blocked tablet sidebar control unavailable and ordinary desktop without an extra control', () => {
   fixture(undefined, { open: false, disabled: true, onToggle: vi.fn() })
   expect(screen.getByRole('button', { name: '展开左侧栏' })).toHaveProperty('disabled', true)

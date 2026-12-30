@@ -97,6 +97,15 @@ it('only sounds on newly received unread ink replies outside quiet periods', () 
   const next = { ...old, inbox: { ...old.inbox, received: 6 }, lastDelivery: { sequence: 6, at: new Date(now).toISOString(), kind: 'message' as const } }
   expect(newInkNotice(undefined, next, now)).toBe(false)
   expect(newInkNotice(old, next, now)).toBe(true)
+  // The delivery arrived just after a hidden-page poll and before its next
+  // 20s check. Device clocks may be either side of the server's time.
+  const checked = { ...next, serverNow: new Date(now + 19_000).toISOString() }
+  expect(newInkNotice(old, checked, now + 19_000)).toBe(true)
+  expect(newInkNotice(old, checked, now - 60_000)).toBe(true)
+  expect(newInkNotice(old, checked, now + 60_000)).toBe(true)
+  expect(newInkNotice(next, checked, now)).toBe(false)
+  const stale = { ...next, serverNow: new Date(now + 60_000).toISOString() }
+  expect(newInkNotice(old, stale, now)).toBe(false)
   expect(newInkNotice(old, { ...next, lastDelivery: undefined }, now)).toBe(false)
   expect(newInkNotice(old, { ...next, lastDelivery: { ...next.lastDelivery, at: new Date(now - 60_000).toISOString() } }, now)).toBe(false)
   expect(newInkNotice(next, next, now)).toBe(false)

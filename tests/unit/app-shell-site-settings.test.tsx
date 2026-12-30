@@ -30,6 +30,28 @@ function mount(content?: React.ReactNode, entries: NonNullable<React.ComponentPr
 beforeEach(()=>{vi.clearAllMocks();useShellStore.setState({authStatus:'guest',sessionUser:null,quickCreateOpen:false});vi.stubGlobal('ResizeObserver',class{observe(){}disconnect(){}});vi.spyOn(window,'scrollTo').mockImplementation(()=>{});Object.defineProperty(HTMLElement.prototype,'scrollTo',{configurable:true,value:vi.fn()});mocks.request.mockResolvedValue(data())})
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals()})
 
+it('tracks late safe-area padding without using the scaled rotation bounds', () => {
+  let inset = 0
+  let notify: (() => void) | undefined
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute('data-site-header') ? 57 + inset : 0
+  })
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private update: () => void) {}
+    observe(el: Element, options?: ResizeObserverOptions) {
+      if (el.hasAttribute('data-site-header') && options?.box === 'border-box') notify = this.update
+    }
+    disconnect() {}
+  })
+  mount(undefined, ['/community'])
+  const content = document.querySelector<HTMLElement>('.app-main-content')!
+  for (const top of [0, 38, 24, 0]) {
+    act(() => { inset = top; notify?.() })
+    expect(content.style.getPropertyValue('--app-header-height')).toBe(`${57 + top}px`)
+    expect(document.querySelector<HTMLElement>('[data-app-shell]')!.style.getPropertyValue('--app-header-visible-height')).toBe(`${57 + top}px`)
+  }
+})
+
 function StudioEntry() {
   const railRef = useContext(StudioRailContext)
   const { pathname } = useLocation()
@@ -59,6 +81,28 @@ it('keeps the original site rail during studio loading and hands off to exactly 
   expect(screen.getAllByLabelText('创作区活动栏')).toHaveLength(1)
   fireEvent.click(screen.getByText('退出创作区'))
   expect(screen.getByLabelText('站点侧栏')).toBeTruthy()
+})
+
+it('keeps the native landscape navigation expanded through Studio handoff and return', () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android ChevoinkApp/1.0.23')
+  vi.stubGlobal('screen', { width: 1280, height: 820 })
+  vi.stubGlobal('innerWidth', 1280)
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+  useShellStore.setState({ authStatus: 'checking' })
+  mount(<StudioEntry />)
+  const site = screen.getByLabelText('站点侧栏')
+  const shell = site.closest('[data-app-shell]')!
+  fireEvent.click(within(site).getByRole('button', { name: '展开侧边栏' }))
+  fireEvent.click(within(site).getByRole('link', { name: '创作区' }))
+  expect(screen.getByLabelText('站点侧栏')).toBe(site)
+  fireEvent.click(screen.getByText('完成创作区加载'))
+  expect(screen.queryByLabelText('站点侧栏')).toBeNull()
+  expect(shell.hasAttribute('data-tablet-rail-expanded')).toBe(true)
+  fireEvent.click(screen.getByText('退出创作区'))
+  const restored = screen.getByLabelText('站点侧栏')
+  expect(restored.getAttribute('data-expanded')).toBe('true')
+  fireEvent.click(within(restored).getByRole('button', { name: '收起侧边栏' }))
+  expect(shell.hasAttribute('data-tablet-rail-expanded')).toBe(false)
 })
 
 it('hides the mobile bottom bar and its reserved space on either policy, returning to settings or the public home', async () => {

@@ -38,7 +38,7 @@ export default function IdeNavigationRail({ tab, open, onSelect, onToggle, more 
     {items.map(({ key, label, icon: Icon }) => (
       <button key={key} type="button" onClick={() => onSelect(key)}
         className={more ? undefined : 'studio-rail-button'} aria-label={label} aria-pressed={tab === key && open}>
-        <Icon />{more && label}
+        <Icon />{more ? label : hideToggle && <span className="rail-caption">{label}</span>}
       </button>
     ))}
   </>

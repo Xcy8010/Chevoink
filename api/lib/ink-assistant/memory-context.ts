@@ -173,9 +173,12 @@ export function recentPairs(rows: RecordEntry[]) {
     const notice = deliveredReminder(row) ? '定时提醒已发送' : independent ? '此前已发送的助理消息' : undefined
     const prefix = notice ? '[' + [published, notice].filter(Boolean).join('，') + '] ' : ''
     const outcome = reminderOutcome(row)
-    const suffix = outcome ? '\n[' + outcome + '。]' : ''
+    const suffix = (outcome ? '\n[' + outcome + '。]' : '') +
+      (row.outputLimit && turn.reply.text ? '\n[上次回复达到输出上限，内容可能未完：' + row.outputLimit + ']' : '')
     const answerText = turn.reply.text || (turn.reply.reaction ? '[对用户消息的表情回应] ' + turn.reply.reaction : '')
-    const answer = prefix + compact(answerText, Math.max(3, limit - prefix.length - suffix.length)) + suffix
+    const room = Math.max(3, limit - prefix.length - suffix.length)
+    const excerpt = answerText.length > room ? '[回复摘录]' : ''
+    const answer = prefix + excerpt + compact(answerText, Math.max(3, room - excerpt.length)) + suffix
     const emoji = turn.reactions?.ink?.emoji
     const question = compact(turn.reactions?.ink?.question ?? '', 100)
     remaining -= message.length + answer.length + question.length

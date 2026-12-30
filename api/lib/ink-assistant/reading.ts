@@ -52,7 +52,9 @@ export function withoutWorkspace(text: string) {
   // older reply or its quotation. Resolve it before selecting any material.
   const { masked, quoted } = maskAuthorQuotations(text)
   const direct = masked.trim() && quoted.every(q => q.closed) ? masked : text
-  const request = readingScope(direct).normalize('NFKC').replace(/\s+/gu, '')
+  // The 别 in the copula 分别是 is not a prohibition. Preserve a separate
+  // 别 after 分 (这部分别读) and any actual opt-out in the same request.
+  const request = readingScope(direct).normalize('NFKC').replace(/分别是/gu, '各自是').replace(/\s+/gu, '')
     .replace(/^(?:请)?(?:只|仅)看(?=(?:这本书|这部作品|当前(?:创作|任务)?会话|这个(?:任务|会话)|当前作品))/u, '查看')
   return /(?:别|勿|禁止|不许|无需|不想|不希望|不允许|不必|不用|不要|不得|没让|不准|不需要|用不上).{0,32}(?:原文|正文|稿|作品|设定|记忆|章节|书|内容|资料|笔记|历史|记录|之前|以前|过去|读|查|看第|上传|发给|发去|传给|转发|提交|发送|外传|泄露)/u.test(request)
     || /不(?:查|读|看|翻|参考|提取|调用|使用|依赖|访问|检索|回顾|结合|上传|发送|传给|外传)/u.test(request)

@@ -102,7 +102,10 @@ describe.runIf(available)('小墨原生会话实际模式与权限', () => {
     expect(definitions).toEqual(new Set(grants.keys()))
     expect(definitions.has('execution_context_read')).toBe(true)
     const hidden = new Set(['task_respond', 'goal_read', 'goal_report', 'style_learn'])
-    if (task.networkAccess === 'denied') hidden.add('web_search')
+    if (task.networkAccess === 'denied') {
+      hidden.add('web_search')
+      hidden.add('research_dossier_build')
+    }
     if (task.networkAccess === 'denied' || task.researchReadAccess === 'denied') hidden.add('web_read')
     const registry = getAgentToolManifest()
     for (const item of registry) {

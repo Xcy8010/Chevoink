@@ -21,7 +21,7 @@ export function ordinaryChat(action: InkAction) {
 // keep the same marker if a disconnected submission is retried.
 export function bindDrawing(command: InkCommand, rows: InkTurn[]) {
   const { action } = command
-  if (action.kind !== 'chat' || action.document || action.attachments || action.replyTo || action.image || action.coverQuestionId) return
+  if (action.kind !== 'chat' || action.document || action.attachments || action.localOriginals || action.replyTo || action.image || action.coverQuestionId) return
   let latest: InkTurn | undefined
   for (let index = rows.length - 1; index >= 0; index--) {
     if (rows[index].pending && rows[index].drawing) { latest = rows[index]; break }

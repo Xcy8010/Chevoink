@@ -4,6 +4,8 @@ import type { InkReply } from '../../../shared/contracts/ink-assistant.js'
 // Integer hundredths of a micro-yuan. These are private cost ceilings, not
 // Credits. This module neither reads nor updates a Studio Credits balance.
 export const day = 86_400_000
+export const longStreamTimeoutMs = 240_000
+export const longStreamRecoveryMs = longStreamTimeoutMs + 10_000
 export const paidCaps = { plus: 7_500_000, pro69: 18_000_000, pro149: 37_500_000, pro299: 75_000_000, ultra: 120_000_000 } as const
 export type Plan = 'free' | keyof typeof paidCaps
 export type Policy = { trial: number; proactive: number }
@@ -33,8 +35,13 @@ export type Hold = {
   disputed?: { receipt: string; usage: Metering; receivedAt: number }
   phase?: 'prepared' | 'dispatched' | 'unresolved'
   dispatchedAt?: number
+  recoverAt?: number
   stream?: true
   gateway?: { id: string; checks: number; next?: number }
+}
+// Old and short requests retain the original two-minute recovery boundary.
+export function recoveryAt(hold: Hold) {
+  return hold.recoverAt ?? (hold.dispatchedAt ?? hold.started) + 120_000
 }
 export type ReceiptSlot = {
   proof?: { continuing?: boolean; completedEmpty?: true; request: string; receipt: string; usage: Metering; receivedAt: number; refundedQuota?: number }

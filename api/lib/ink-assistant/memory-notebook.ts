@@ -9,6 +9,10 @@ import { customInstructionsUndo } from './custom-instructions.js'
 
 type Reader = Pick<StudioBridge, 'readable'>
 
+export function personalLabels(notes: Note[], version: number) {
+  return { version, labels: notes.filter(n => n.scope.kind === 'personal' && n.label !== '称呼').map(n => n.label) }
+}
+
 // Sealed before shutdown. Never pass this reference, the source turn, or
 // even a list of labels to the model. A timestamp alone proves nothing.
 export async function previousPersonalNote({ tx, entry, now, owner, action }: ToolContext) {

@@ -74,6 +74,9 @@ export default function StudioDesktopRail({ ide, sidebarToggle, onOpenSettings, 
 
   function showHint(target: EventTarget | null) {
     const button = target instanceof Element ? target.closest<HTMLElement>('.studio-rail-button') : null
+    // WebView synthesizes mouseover and focus on a tap just before navigation.
+    // Skip the one-frame tooltip and its layout reads, but retain keyboard hints.
+    if (sidebarToggle && !button?.matches(':focus-visible') && !window.matchMedia?.('(any-hover: hover)').matches) return
     setHint(button)
   }
 
@@ -98,7 +101,10 @@ export default function StudioDesktopRail({ ide, sidebarToggle, onOpenSettings, 
 
   const hintBox = hint?.getBoundingClientRect()
   const creditHint = hint?.classList.contains('studio-credit-button')
-  return <><AnnouncementInboxControl placement="studio-rail">{inbox => <ReleaseInboxControl>{releases => <aside ref={railRef} className="studio-desktop-rail" aria-label="创作区活动栏"
+  const ideTools = ide && <IdeNavigationRail {...ide} hideToggle={Boolean(sidebarToggle)} onSelect={tab => { navigateFromRail(); ide.onSelect(tab) }}
+    onToggle={() => { navigateFromRail(); ide.onToggle() }} />
+  return <><AnnouncementInboxControl placement="studio-rail">{inbox => <ReleaseInboxControl>{releases => <aside ref={railRef}
+    className={sidebarToggle ? 'studio-desktop-rail tablet-workspace-rail' : 'studio-desktop-rail'} aria-label="创作区活动栏"
     onMouseOver={event => showHint(event.target)}
     onMouseOut={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setHint(null) }}
     onFocus={event => showHint(event.target)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setHint(null) }}
@@ -115,14 +121,15 @@ export default function StudioDesktopRail({ ide, sidebarToggle, onOpenSettings, 
         title={[sidebarToggle.open ? '折叠左侧栏' : '展开左侧栏', showShortcutHints && shortcutLabel(shortcuts.key('sidebar'))].filter(Boolean).join('  ')}
         disabled={sidebarToggle.disabled} onClick={() => { navigateFromRail(); sidebarToggle.onToggle() }}>
         {sidebarToggle.open ? <PanelLeftClose /> : <PanelLeftOpen />}
+        <span className="rail-caption">{sidebarToggle.open ? '折叠左侧栏' : '展开左侧栏'}</span>
       </button>}
       <DesktopDestinationLinks compact onSelect={navigateFromRail} />
-      {ide && <IdeNavigationRail {...ide} hideToggle={Boolean(sidebarToggle)} onSelect={tab => { navigateFromRail(); ide.onSelect(tab) }}
-        onToggle={() => { navigateFromRail(); ide.onToggle() }} />}
+      {!sidebarToggle && ideTools}
       <button type="button" className="studio-rail-button" aria-label="更多入口"
         aria-description={inbox.hasUnread && releases.hasUnread ? '有未读站内通知和更新日志' : inbox.hasUnread ? '有未读站内通知' : releases.hasUnread ? '有未读更新日志' : undefined}
         aria-expanded={panel === 'more'} aria-controls={panel === 'more' ? cardId + '-more' : undefined}
         onClick={event => toggle('more', event.currentTarget)}><Ellipsis />
+        {sidebarToggle && <span className="rail-caption">更多</span>}
         {(inbox.hasUnread || releases.hasUnread) && <span aria-hidden="true" className="studio-more-unread" />}
       </button>
       <RailCard open={panel === 'more'} alignTop id={cardId + '-more'} label="更多入口" className="studio-rail-menu">
@@ -151,11 +158,13 @@ export default function StudioDesktopRail({ ide, sidebarToggle, onOpenSettings, 
       <DesktopDestinationLinks compact messagesOnly onSelect={navigateFromRail} />
       <button type="button" className="studio-rail-button" aria-label="设置"
         aria-expanded={panel === 'settings'} aria-controls={panel === 'settings' ? cardId + '-settings' : undefined}
-        onClick={event => toggle('settings', event.currentTarget)}><Settings /></button>
+        onClick={event => toggle('settings', event.currentTarget)}><Settings />{sidebarToggle && <span className="rail-caption">设置</span>}</button>
       <RailCard open={panel === 'settings'} id={cardId + '-settings'} label="设置入口" className="studio-rail-menu">
         <button type="button" onClick={() => openSettings('general')}><Settings />创作区设置</button>
         <NavLink to="/settings" onClick={navigateFromRail}><UserRound />账号设置</NavLink>
       </RailCard>
+      {/* A tablet keeps the shared destinations in the same slots in both perspectives. */}
+      {sidebarToggle && ideTools}
     </nav>
     <RailAccount credits={credits} cardId={cardId} panel={panel} toggle={toggle}
       navigateFromRail={navigateFromRail} onManage={() => openSettings('usage')}>

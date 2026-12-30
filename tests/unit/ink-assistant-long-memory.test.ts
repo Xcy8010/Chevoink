@@ -142,6 +142,28 @@ describe('decisions and personal memories in one long conversation', () => {
     f.state.allowed = false
     expect((await f.service.memories('a')).items).toHaveLength(0)
   })
+  it('recovers the exact prior long reply only on a scoped detail read, without changing the stored list', async () => {
+    const f = fixture()
+    await f.adopt()
+    const lines = Array.from({ length: 100 }, (_, i) => '第' + (i + 1) + '段，旧港最后一班客轮驶离码头。')
+    const answer = lines.join('\n')
+    f.post.mockResolvedValueOnce(receipt(answer))
+    await f.say('写一份旧港悬疑清单。')
+    const saved = f.store.read().account
+    const original = [...f.store.read().entries.values()].at(-1)!
+    expect(original.turn.reply.text).toBe(answer)
+    const read = (details: boolean, keyword = '旧港悬疑') => nativeCall('ink_find', { area: 'history', keyword, details })
+    queueTools(f, [[read(false)], [read(true, '其他作品')], [read(true)]], '核对完了。')
+    await f.say('上一份漏了很多序号，先核对中间的内容。')
+    const messages = f.model.prepare.mock.calls.at(-1)![0].messages
+    const results = messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content))
+    expect(JSON.stringify(results.slice(0, 2))).not.toContain(lines[49])
+    expect(results.at(-1)?.data).toMatchObject({ 助理原文: answer, 页码: 1, 总页数: 1 })
+    expect(messages.find(m => m.role === 'assistant' && m.content)?.content).toContain('摘录')
+    expect(f.store.read().entries.get(original.turn.id)!.turn.reply.text).toBe(answer)
+    expect(f.store.read().account.version).toBe(saved.version)
+  })
+
   it('searches exact old conversation terms without reviving retracted claims or sending the archive to the model', async () => {
     const f = fixture()
     await f.adopt()

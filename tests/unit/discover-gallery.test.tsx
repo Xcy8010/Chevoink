@@ -22,7 +22,25 @@ function mount(path = '/discover', client = new QueryClient({ defaultOptions: { 
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><DiscoverPage /><CurrentLocation /></MemoryRouter></QueryClientProvider>)
 }
 beforeEach(() => { vi.mocked(listNovels).mockResolvedValue(payload()) })
-afterEach(() => { cleanup(); vi.clearAllMocks() })
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals() })
+
+it('uses the desktop wall on a landscape Android tablet and returns to the grid on reduced motion', async () => {
+  vi.stubGlobal('navigator', { userAgent: 'Android ChevoinkApp/1.0.23' })
+  vi.stubGlobal('screen', { width: 1280, height: 800 })
+  vi.stubGlobal('innerWidth', 1280)
+  const query = Object.assign(new EventTarget(), { matches: true })
+  vi.stubGlobal('matchMedia', (text: string) => text.includes('prefers-reduced-motion') && !text.includes('hover')
+    ? query : Object.assign(new EventTarget(), { matches: false }))
+  vi.mocked(listNovels).mockResolvedValue(payload(Array.from({ length: 21 }, (_, i) => novel('图书' + i))))
+  mount()
+  const wall = await screen.findByRole('region', { name: '发现好书' })
+  expect(wall.hasAttribute('data-pan')).toBe(true)
+  expect(wall.querySelectorAll('.discover-wall-touch article')).toHaveLength(21)
+  query.matches = false
+  query.dispatchEvent(new Event('change'))
+  expect(wall.hasAttribute('data-pan')).toBe(false)
+  expect(within(wall).getAllByRole('heading')).toHaveLength(21)
+})
 
 it('keeps sorting and the existing reading action while excluding drafts', async () => {
   vi.mocked(listNovels).mockResolvedValue(payload([...books, { ...novel('未公开草稿'), status: 'draft' }]))

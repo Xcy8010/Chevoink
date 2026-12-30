@@ -37,7 +37,7 @@ type Action =
   | import('./task-history-review.js').HistoryOffer
   | import('./account-profile-offer.js').ProfileOffer
   | import('./archive-restore.js').RestoreAction
-  | { kind: 'submit'; delivery: Delivery; instructionSource?: string }
+  | { kind: 'submit'; delivery: Delivery; instructionSource?: string; localOriginals?: number }
   | { kind: 'profile'; name: string; prior: string }
   | { kind: 'pause'; target: InkTarget; runId: string }
   | { kind: 'withdraw'; deliveryId: string }
@@ -58,7 +58,8 @@ export function offer({ entry, now }: ToolContext, action: Action, label: string
   entry.noArchive = true
   entry.actionOffer = { action, label, detail, deadline: now + 300000, traceIndex: entry.tools?.steps.length }
   return { status: 'pending', data: { label, awaitingUser: true, executed: false },
-    reply: { text: '', component: { kind: 'action', label, detail } } }
+    reply: { text: '', component: { kind: 'action', label, detail,
+      ...(action.kind === 'submit' && action.localOriginals && { localOriginals: action.localOriginals, originalsTurnId: entry.turn.id }) } } }
 }
 
 function canForward(ctx: ToolContext) {
@@ -95,12 +96,15 @@ function submit(ctx: ToolContext, delivery: Delivery, label: string, description
     description += '。一并转交本轮选中的 ' + references.length + ' 项引用'
   }
   const originals = ctx.runtime?.originals
-  if (originals?.length && (delivery.mode !== 'delegate' || delivery.resume || delivery.targetRunId)) {
+  const localOriginals = ctx.action.localOriginals
+  if ((originals?.length || localOriginals) && (delivery.mode !== 'delegate' || delivery.resume || delivery.targetRunId || instructionSource)) {
     return failed('原件只能交给新的独立写作任务')
   }
   if (originals?.length) delivery.attachments = originals
-  const attachments = originals?.length ? '。一并交给写作助手的原件有 ' + originals.map(a => a.name).join('、') : ''
-  return offer(ctx, { kind: 'submit', delivery, ...(instructionSource && { instructionSource }) }, label, description + attachments + '。确认后使用创作区额度。')
+  const attachments = localOriginals ? '。确认后将上传并转交本次选择的 ' + localOriginals + ' 份原件' :
+    originals?.length ? '。一并交给写作助手的原件有 ' + originals.map(a => a.name).join('、') : ''
+  return offer(ctx, { kind: 'submit', delivery, ...(instructionSource && { instructionSource }), ...(localOriginals && { localOriginals }) },
+    label, description + attachments + '。确认后使用创作区额度。')
 }
 
 const workflow = z.strictObject({ ...destination, instruction, mode: z.enum(['build', 'plan', 'review']).optional(),

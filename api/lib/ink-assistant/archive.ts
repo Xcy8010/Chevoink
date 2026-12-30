@@ -74,6 +74,23 @@ export function recallScore(search: Pick<Recall, 'terms' | 'exact' | 'minimumMat
   return exact || matches >= (search.minimumMatches ?? 1) ? score : 0
 }
 
+// The caller binds the previous visible turn. Never substitute a ranked
+// search hit, or let older matches push this reply out of the search window.
+export async function priorReplyPage(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
+  id: string, keyword: string, page: number) {
+  const row = await tx.entry(id)
+  if (!row?.context || row.phase !== 'done' || row.communityPrivate || !row.turn.reply.text ||
+      !recallable(tx.account, row, entry.scope) || !(await visibleContext(studio, owner, [row])).length) return
+  const term = keyword.toLowerCase()
+  if (![row.turn.message, row.turn.reply.text].some(s => s?.toLowerCase().includes(term))) return
+  const chars = Array.from(row.turn.reply.text)
+  const size = 2800, start = (page - 1) * size
+  if (start >= chars.length) return
+  inheritAccess(entry, [row])
+  return { 时间: row.turn.at, 助理原文: chars.slice(start, start + size).join(''), 页码: page,
+    总页数: Math.ceil(chars.length / size), ...(row.outputLimit && { 输出截断: row.outputLimit }) }
+}
+
 export async function recoverConversation(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
   scope: string | undefined, query: string) {
   if (tx.account.assistantMemoryDisabled) return

@@ -146,7 +146,7 @@ export default function NovelDetailDesktop({ state }: NovelDetailDesktopProps) {
         </section>
       </div>
 
-      <aside className="sticky top-24 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-5 py-4">
+      <aside className="sticky top-[max(6rem,var(--tablet-header-clearance,0px))] rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--surface-default)] px-5 py-4">
         <div className="pb-5">
           <div className="flex items-center gap-3">
             <Avatar name={authorName} src={author.avatarUrl ?? null} size="md" />

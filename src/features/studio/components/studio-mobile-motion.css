@@ -194,6 +194,25 @@
   transition: transform 275ms cubic-bezier(.22,.76,.21,1);
   animation: none;
 }
+/* Taps use the original content entrance. Never travel through an unrelated
+   intermediate page. The drawer keeps its own push and return transition. */
+.studio-workspace[data-pocket-adjacent][data-pocket-tap] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked])) {
+  transition: bottom var(--ink-focus-ms) var(--ink-compose-ease);
+}
+.studio-workspace[data-pocket-adjacent][data-pocket-tap] > .ink-tools[data-mode='tools'],
+.studio-workspace[data-pocket-adjacent][data-pocket-tap] > .studio-mobile-motion > .studio-mobile-motion-main {
+  transition: none;
+}
+/* Ink may have been opened directly from the workbench. Its left neighbour
+   is still the editor, including the very first frame of a reverse drag. */
+.studio-mobile-motion[data-swipe-moving='siblings'] .studio-mobile-tab-page[data-page='assistant'] {
+  transform: translate3d(-100%, 0, 0);
+  transition: none;
+}
+.studio-mobile-motion[data-swipe-moving='siblings'] .studio-mobile-tab-page[data-page='editor'] {
+  transform: translate3d(0, 0, 0);
+  transition: none;
+}
 .studio-workspace[data-pocket-adjacent] :is(#ink-studio-outlet,.ink-tools[data-mode=tools] > .ink-browser,.ink-tools[data-mode=tools] > .ink-topline,[data-page=editor] .ink-blank) {
   touch-action: pan-y pinch-zoom;
 }
@@ -202,7 +221,12 @@
 .studio-workspace[data-pocket-adjacent][data-swipe-dragging='drawer'] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked]),.ink-tools[data-mode='tools']) {
   transition: none;
 }
-.studio-workspace[data-pocket-adjacent][data-swipe-moving='siblings'] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked]),.ink-tools[data-mode='tools']),
+/* Both ends of the Ink ↔ More pair are already mounted. Keep them ready
+   between consecutive swipes without promoting and dropping the text deck. */
+.studio-workspace[data-pocket-adjacent][data-swipe-moving='tools'] > .studio-mobile-motion > .studio-mobile-motion-main {
+  transition: none;
+}
+.studio-workspace[data-pocket-adjacent]:is([data-pocket-active='ink'],[data-pocket-active='tools'],[data-swipe-moving='siblings']) > :is(#ink-studio-outlet,.ink-tools[data-mode='tools']),
 .studio-workspace[data-pocket-adjacent][data-swipe-moving='siblings'] > .studio-mobile-motion > .studio-mobile-motion-main,
 .studio-workspace[data-pocket-adjacent][data-swipe-moving='drawer'] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked]),.ink-tools[data-mode='tools']) {
   will-change: transform;

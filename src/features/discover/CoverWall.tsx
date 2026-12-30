@@ -1,13 +1,14 @@
 import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import DiscoverIntro from './DiscoverIntro'
+import { useNativeAndroidTabletLandscape } from '@/lib/handheld'
 
-const panQuery = '(hover: hover) and (pointer: fine) and (min-width: 900px) and (min-height: 520px) and (prefers-reduced-motion: no-preference)'
+const wallQuery = '(min-width: 900px) and (min-height: 520px) and (prefers-reduced-motion: no-preference)'
 const unit = (n: number) => Math.max(0, Math.min(1, n))
 
-/** Move the entire bookshelf in one compositor transform. The page keeps its own scroll. */
-function followPointer(view: HTMLElement, plane: HTMLElement) {
-  const media = window.matchMedia(panQuery)
+/** The tablet uses native two-axis scrolling, with the same initial crop as the mouse wall. */
+function positionWall(view: HTMLElement, plane: HTMLElement, tablet: boolean) {
+  const media = window.matchMedia(tablet ? wallQuery : '(hover: hover) and (pointer: fine) and ' + wallQuery)
   let x = .5, y = .5, targetX = .5, targetY = .5
   let travelX = 0, travelY = 0, frame = 0, previous = 0
   function paint() {
@@ -33,6 +34,7 @@ function followPointer(view: HTMLElement, plane: HTMLElement) {
     if (!frame) frame = requestAnimationFrame(tick)
   }
   function measure() {
+    view.toggleAttribute('data-pan', media.matches)
     if (!media.matches) {
       cancelAnimationFrame(frame)
       previous = frame = 0
@@ -42,7 +44,11 @@ function followPointer(view: HTMLElement, plane: HTMLElement) {
     }
     travelX = Math.max(0, plane.offsetWidth - view.clientWidth)
     travelY = Math.max(0, plane.offsetHeight - view.clientHeight)
-    paint()
+    if (tablet) {
+      const scroller = plane.parentElement!
+      scroller.scrollLeft = travelX / 2
+      scroller.scrollTop = travelY / 2
+    } else paint()
   }
   function move(event: PointerEvent) {
     if (!media.matches || event.pointerType === 'touch') return
@@ -64,9 +70,11 @@ function followPointer(view: HTMLElement, plane: HTMLElement) {
   observer?.observe(view)
   observer?.observe(plane)
   media.addEventListener('change', measure)
-  view.addEventListener('pointermove', move, { passive: true })
-  view.addEventListener('pointerleave', center)
-  plane.addEventListener('focusin', focus)
+  if (!tablet) {
+    view.addEventListener('pointermove', move, { passive: true })
+    view.addEventListener('pointerleave', center)
+    plane.addEventListener('focusin', focus)
+  }
   measure()
   return () => {
     observer?.disconnect()
@@ -76,6 +84,7 @@ function followPointer(view: HTMLElement, plane: HTMLElement) {
     view.removeEventListener('pointerleave', center)
     plane.removeEventListener('focusin', focus)
     plane.style.removeProperty('transform')
+    view.removeAttribute('data-pan')
   }
 }
 
@@ -88,16 +97,19 @@ export default function CoverWall({ children, onBrowse, showcase, columns, rows 
 }) {
   const wall = useRef<HTMLElement>(null)
   const books = useRef<HTMLDivElement>(null)
+  const tablet = useNativeAndroidTabletLandscape()
   useLayoutEffect(() => {
-    if (showcase && wall.current && books.current && typeof window.matchMedia === 'function') return followPointer(wall.current, books.current)
-  }, [showcase])
+    if (showcase && wall.current && books.current && typeof window.matchMedia === 'function') return positionWall(wall.current, books.current, tablet)
+  }, [showcase, tablet])
 
   return (
     <section ref={wall} className={showcase ? 'discover-gallery is-showcase' : 'discover-gallery'} aria-label="发现好书">
       {showcase && <DiscoverIntro />}
-      <div ref={books} className="discover-gallery-books"
-        style={showcase ? { '--columns': columns, '--rows': rows } as CSSProperties : undefined}>
-        {children}
+      <div className={tablet ? 'discover-wall-touch' : 'contents'}>
+        <div ref={books} className="discover-gallery-books"
+          style={showcase ? { '--columns': columns, '--rows': rows } as CSSProperties : undefined}>
+          {children}
+        </div>
       </div>
       {showcase && <button className="wall-more" type="button" onClick={onBrowse}>查看全部<ChevronRight size={15} /></button>}
     </section>

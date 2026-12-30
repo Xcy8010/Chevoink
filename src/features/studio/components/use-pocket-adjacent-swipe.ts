@@ -4,6 +4,23 @@ import { isNativeApp } from '@/lib/native-app'
 
 export type PocketPage = 'assistant' | 'editor' | 'ink' | 'tools'
 export type PocketSwipeDirection = -1 | 1
+
+// Keep the actual entrance handle. Reading getAnimations() on every tap or
+// drag can force a style update of the whole workspace before its first frame.
+const entrances = new WeakMap<Element, Animation>()
+export function cancelPocketEntrance(host: Element) {
+  entrances.get(host)?.cancel()
+  entrances.delete(host)
+}
+export function animatePocketEntrance(node: Element | null, from: Keyframe, to: Keyframe, duration: number) {
+  if (!node || matchMedia('(prefers-reduced-motion:reduce)').matches || document.documentElement.dataset.studioReducedMotion === 'true') return
+  const host = node.closest('[data-pocket-adjacent]') ?? node
+  cancelPocketEntrance(host)
+  const effect = node.animate([from, to], { id: 'pocket', duration, easing: 'cubic-bezier(.2,.82,.28,1)' })
+  entrances.set(host, effect)
+  const clear = () => { if (entrances.get(host) === effect) entrances.delete(host) }
+  effect.finished.then(clear, clear)
+}
 const ignored = 'input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=slider],pre,code,[data-studio-ignore-swipe],.ink-deck,.ink-glide,.react-flow,.studio-mobile-drawer-search,.ink-search,.photo-room,.rx-scroll,.rx-panel,.rx-tools,.rx-badges,.pop,.drawer,[data-sorting=true]'
 
 /** Keep the new gesture native-only even if a narrow landscape tablet still

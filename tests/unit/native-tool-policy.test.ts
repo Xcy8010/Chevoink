@@ -142,6 +142,19 @@ it('rechecks a session revocation on the next call without retaining earlier wri
   expect(next.toolAuthority.some(item => item.name === 'chapter_read')).toBe(true)
 })
 
+it('removes the original dossier grant on a network-denied task despite a permissive session', async () => {
+  const action = 'research_dossier_build'
+  const session = { userId: 'owner', novelId: 'novel', toolPolicy: { network: 'allow' }, sandboxMode: 'workspace' }
+  db.agentSession.findFirst.mockResolvedValue(session)
+  const saved = { ...configuration, toolAuthority: [{ ...grant, name: action, permission: 'allow' }] } as Parameters<typeof readEffectiveNativeTooling>[2]
+  const effective = (original: typeof task) => readEffectiveNativeTooling(db as unknown as RuntimeTx, lease, saved, original)
+  expect((await effective(task)).toolAuthority.some(item => item.name === action)).toBe(true)
+  const restricted = await effective({ ...task, networkAccess: 'denied' })
+  expect(restricted.toolAuthority.some(item => item.name === action)).toBe(false)
+  expect(restricted.tools.some(item => item.function.name === action)).toBe(false)
+  expect(restricted.tools.some(item => item.function.name === 'research_dossier_get')).toBe(true)
+})
+
 it('honors live account rules without granting a denied session action', async () => {
   db.agentPersonalization.findUnique.mockResolvedValue({ toolRules: [
     { toolName: 'chapter_read', permission: 'deny' }, { toolName: 'volume_create', permission: 'ask' },

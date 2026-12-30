@@ -11,11 +11,15 @@ function SiteAccount(props: Omit<React.ComponentProps<typeof RailAccount>, 'cred
   return <RailAccount {...props} credits={credits} />
 }
 
-export default function SiteRail({ account, children }: {
+export default function SiteRail({ account, children, tabletExpanded, onTabletExpand }: {
   account: ReactNode
   children: ReactNode
+  tabletExpanded?: boolean
+  onTabletExpand: (expanded: boolean) => void
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const [siteExpanded, setSiteExpanded] = useState(false)
+  const expanded = tabletExpanded ?? siteExpanded
+  const setExpanded = tabletExpanded === undefined ? setSiteExpanded : onTabletExpand
   const [panel, setPanel] = useState<Panel | null>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
   const id = useId()

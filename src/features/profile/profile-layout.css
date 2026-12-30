@@ -162,6 +162,7 @@
 }
 @media (min-width: 1024px) {
   .profile-detail-header { align-items: flex-start; flex-direction: column; }
+  [data-native-tablet-landscape] .profile-detail-header { top: max(6rem, var(--app-header-height)); }
 }
 
 

@@ -95,6 +95,10 @@ export async function assertDossierPredecessor(tx: RuntimeTx, userId: string, wo
   if (!await tx.novel.findFirst({ where: { id: work.novelId, authorId: userId } })) return runtimeError('RUNTIME_SCOPE_MISMATCH', '原研究作品不可用。')
   const latest = await tx.researchDossier.findFirst({ where: { userId, novelId: work.novelId }, orderBy: { version: 'desc' } })
   if (runtimeJson({ predecessor: dossierPredecessor(latest) }).hash !== runtimeJson({ predecessor: work.predecessor }).hash) return runtimeError('RESEARCH_SOURCE_CHANGED', '研究档案已变化，原请求和费用保留，未自动重新研究。')
+  // A paused cache hit can expire without a row change. Never turn it into a new search.
+  if (work.kind === 'reuse' && (latest?.status !== 'ready' || latest.expiresAt <= new Date())) {
+    return runtimeError('RESEARCH_SOURCE_CHANGED', '原研究档案已失效，本次未复用，也未重新联网。')
+  }
   if (dossierCacheKey(work.args) !== work.cacheKey) return runtimeError('RUNTIME_RECEIPT_INVALID', '原研究缓存身份不一致。')
   return latest
 }

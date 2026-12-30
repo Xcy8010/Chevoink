@@ -5,17 +5,38 @@ vi.mock('../../api/lib/agent/research-dossier.js', () => ({
   buildResearchDossier: vi.fn(), getLatestResearchDossier: vi.fn(),
   getLatestFirstThreePrototype: vi.fn(), buildFirstThreePrototype: vi.fn(),
 }))
-import { buildResearchDossier, getLatestFirstThreePrototype, buildFirstThreePrototype } from '../../api/lib/agent/research-dossier.js'
-import { researchDossierBuildTool, firstThreePrototypeGetTool, firstThreePrototypeBuildTool } from '../../api/lib/agent/tools/research-dossier-tools.js'
+import { buildResearchDossier, getLatestResearchDossier, getLatestFirstThreePrototype, buildFirstThreePrototype } from '../../api/lib/agent/research-dossier.js'
+import { researchDossierBuildTool, researchDossierGetTool, firstThreePrototypeGetTool, firstThreePrototypeBuildTool } from '../../api/lib/agent/tools/research-dossier-tools.js'
 import { OPERATION_KNOWLEDGE } from '../../api/lib/agent/knowledge/operation.js'
 
 const ctx = { userId: 'author', novelId: 'novel', runId: 'run', signal: new AbortController().signal } as ToolContext
 const dossier = { id: 'dossier', version: 2, searchCount: 1, sources: [{ title: '合成来源' }], expiresAt: '2026-11-05T00:00:00Z',
-  readerPromise: '职业细节准确', abandonmentRisks: ['信息误读'], differentiation: ['行动细节'], languageRisks: [] }
+  readerPromise: '职业细节准确', abandonmentRisks: ['信息误读'], differentiation: ['行动细节'], languageRisks: [], rejectedIdeas: [] }
 
 beforeEach(() => { vi.resetAllMocks() })
 
 describe('research results retain the current request scope', () => {
+  it.each(['stale', 'draft', 'failed'] as const)('does not call a %s dossier a cache hit', async status => {
+    vi.mocked(getLatestResearchDossier).mockResolvedValueOnce({ ...dossier, status, factCards: [], reused: false } as never)
+    const result = await researchDossierGetTool.execute(ctx, {})
+    expect(result.output).not.toContain('已复用')
+    expect(result.display).toMatchObject({ reused: false })
+    expect(result.summary).not.toContain('复用')
+  })
+
+  it('keeps the incomplete synthesis visible when building and reading the draft', async () => {
+    const draft = { ...dossier, status: 'draft', factCards: [], reused: false }
+    vi.mocked(buildResearchDossier).mockResolvedValueOnce(draft as never)
+    vi.mocked(getLatestResearchDossier).mockResolvedValueOnce(draft as never)
+    const args = researchDossierBuildTool.parameters.parse({ triggerReason: 'new_book', triggerSignals: ['本次任务需要核对资料'],
+      topic: '合成职业事实', genre: '现实', targetAudience: '成年读者', queries: ['合成研究查询'] })
+    const built = await researchDossierBuildTool.execute(ctx, args)
+    expect(built.output).toContain('综合未完成')
+    expect(built.summary).not.toContain('建立')
+    const read = await researchDossierGetTool.execute({ ...ctx, transaction: {} as NonNullable<ToolContext['transaction']> }, {})
+    expect(JSON.parse(read.output)).toMatchObject({ status: 'draft', factCards: [], limitation: expect.stringContaining('综合未完成') })
+  })
+
   it.each(['new_book', 'factual_risk', 'new_arc', 'author_request'] as const)('reports actual %s research without starting a new planning pipeline', async triggerReason => {
     vi.mocked(buildResearchDossier).mockResolvedValueOnce(dossier as never)
     const args = researchDossierBuildTool.parameters.parse({ triggerReason, triggerSignals: ['本次任务需要核对资料'],

@@ -38,12 +38,14 @@
   /* Native status bars overlap the wide WebView. Match the header's measured
      top inset once; the offline banner already reserves it in the flex flow.
      Move the rail's bounds, so its anchored floating cards also stay safe. */
-  html[data-native-edge-to-edge] [data-app-shell]:not([data-site-offline]) .site-rail.studio-desktop-rail {
+  html[data-native-edge-to-edge] [data-app-shell]:not([data-site-offline]) .site-rail.studio-desktop-rail,
+  [data-app-shell][data-native-tablet-landscape] .site-rail.studio-desktop-rail {
     margin-block-start: var(--site-rail-top, var(--safe-top));
   }
   /* The reserved space remains the same rail surface, not the adjacent page.
      Extend the rail and its divider visually without moving any controls. */
-  html[data-native-edge-to-edge] [data-app-shell]:not([data-site-offline]) .site-rail.studio-desktop-rail::before {
+  html[data-native-edge-to-edge] [data-app-shell]:not([data-site-offline]) .site-rail.studio-desktop-rail::before,
+  [data-app-shell][data-native-tablet-landscape] :is(.site-rail,.tablet-workspace-rail).studio-desktop-rail::before {
     content: '';
     position: absolute;
     inset-inline: 0 -1px;
@@ -57,17 +59,34 @@
      floor is layout spacing, never an invented system inset. */
   [data-app-shell][data-native-tablet-landscape] {
     --tablet-command-row: 36px;
+    --site-rail-top: var(--tablet-command-row);
   }
-  html[data-native-edge-to-edge] [data-app-shell][data-native-tablet-landscape]:not([data-site-offline]) .site-rail.studio-desktop-rail {
-    --site-rail-top: max(var(--tablet-command-row), var(--safe-top));
+  html[data-native-edge-to-edge] [data-app-shell][data-native-tablet-landscape]:not([data-site-offline]) {
+    --site-rail-top: max(var(--tablet-command-row), var(--tablet-rail-inset, var(--safe-top)));
+  }
+  /* Do not hide the live tablet navigation in between the lazy fallback
+     and the workspace ref, or while Studio displays a recoverable error. */
+  [data-app-shell][data-native-tablet-landscape][data-studio-route] .site-rail.studio-desktop-rail { display: flex; }
+  /* Keep the command row beside the rail. Its safe-area padding changes
+     asynchronously as Android hands the status bar to Studio. */
+  .studio-desktop-shell[data-native-tablet-landscape] {
+    position: relative;
+    padding-inline-start: var(--studio-rail-width);
+  }
+  .studio-desktop-shell[data-native-tablet-landscape] .tablet-workspace-rail {
+    position: absolute;
+    inset-block: var(--site-rail-top) 0;
+    inset-inline-start: 0;
+    width: var(--studio-rail-width);
+    min-width: 0;
   }
   [data-app-shell]:has(.site-rail) .site-reveal-header { left: 52px; }
   .site-rail .studio-rail-navigation > button:first-child { margin-bottom: 4px; background: transparent; }
   [data-app-shell][data-native-tablet-landscape] .site-rail .studio-rail-navigation > button:first-child { margin-bottom: 0; }
   .site-rail .studio-rail-navigation > button:first-child:hover { background: var(--studio-selection); }
   .site-rail { min-width: 0; --rail-motion: 200ms cubic-bezier(.22,1,.36,1); }
-  .site-rail :is(.studio-rail-navigation, .studio-rail-account) { width: 100%; }
-  .site-rail .studio-rail-button {
+  :is(.site-rail, .tablet-workspace-rail) :is(.studio-rail-navigation, .studio-rail-account) { width: 100%; }
+  :is(.site-rail, .tablet-workspace-rail) .studio-rail-button {
     display: flex;
     width: calc(100% - 15px);
     min-width: 0;
@@ -77,15 +96,18 @@
     padding-left: 9px;
     font-size: 14px;
   }
-  .site-rail .studio-rail-button > :first-child { flex: none; }
-  .site-rail .studio-rail-account .studio-rail-button { padding-left: 4px; gap: 7px; }
+  :is(.site-rail, .tablet-workspace-rail) .studio-rail-button > :first-child { flex: none; }
+  :is(.site-rail, .tablet-workspace-rail) .studio-rail-account .studio-rail-button { padding-left: 4px; gap: 7px; }
   .site-rail .studio-rail-account > button:not(.studio-avatar-button, .studio-credit-button) { padding-left: 9px; }
-  .site-rail .studio-rail-divider { width: calc(100% - 27px); }
-  .site-rail .rail-caption { display: block; opacity: 0; transform: translateX(-4px); pointer-events: none; }
-  .site-rail[data-expanded=true] .rail-caption { opacity: 1; transform: none; }
-  .site-rail.studio-desktop-rail[data-expanded=true] { --studio-rail-width: 212px; }
+  :is(.site-rail, .tablet-workspace-rail) .studio-rail-divider { width: calc(100% - 27px); }
+  :is(.site-rail, .tablet-workspace-rail) .rail-caption { display: block; opacity: 0; transform: translateX(-4px); pointer-events: none; }
+  .site-rail[data-expanded=true] .rail-caption,
+  [data-tablet-rail-expanded] .tablet-workspace-rail .rail-caption { opacity: 1; transform: none; }
+  .site-rail.studio-desktop-rail[data-expanded=true],
+  [data-tablet-rail-expanded] .studio-desktop-shell { --studio-rail-width: 212px; }
   [data-app-shell]:has(.site-rail[data-expanded=true]) .site-reveal-header { left: 212px; }
-  .site-rail[data-expanded=true] .rail-message-dot { top: 15px; right: 12px; }
+  .site-rail[data-expanded=true] .rail-message-dot,
+  [data-tablet-rail-expanded] .tablet-workspace-rail :is(.rail-message-dot, .studio-more-unread) { top: 15px; right: 12px; }
 }
 @media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
   html:not([data-studio-reduced-motion=true]) .site-rail { transition: flex-basis var(--rail-motion); }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, type PointerEvent } from 'react'
 import type { MobileView } from '../types'
-import { gesturePath, inkSwipeBlocked, blockedPocketPath, type PocketPage, type PocketSwipeDirection } from './use-pocket-adjacent-swipe'
+import { cancelPocketEntrance, gesturePath, inkSwipeBlocked, blockedPocketPath, type PocketPage, type PocketSwipeDirection } from './use-pocket-adjacent-swipe'
 
 type Surface = 'drawer' | 'tabs' | 'siblings'
 type PrimaryView = 'assistant' | 'editor'
@@ -9,7 +9,7 @@ type Pocket = { enabled: boolean; page: PocketPage; blocked: boolean; change: (p
 type SwipeTarget = { element: HTMLElement; start: number; distance: number; lift: number }
 type Swipe = {
   id: number; x: number; y: number; left: number; width: number; tabsWidth: number; tabExtent: number
-  view: PocketPage; drawerOpen: boolean; reducedMotion: boolean; surface?: Surface
+  view: PocketPage; drawerOpen: boolean; reducedMotion: boolean; pixelRatio: number; surface?: Surface
   shell: HTMLDivElement; startTarget: HTMLElement; adjacent?: { left: PocketPage; right: PocketPage }
   extent: number; originProgress: number; progress: number; lastX: number; lastTime: number; velocity: number
   targets?: SwipeTarget[]
@@ -60,18 +60,23 @@ export function useStudioMobileSwipe(
   function paint(active: Swipe) {
     if (swipe.current !== active) return
     for (const { element, start, distance, lift } of active.targets ?? []) {
-      element.style.transform = `translate3d(${start + distance * active.progress}px, ${lift * active.progress}px, 0)`
+      // Preserve the physical touch sample for release. Snap only the painted
+      // page planes so text isn't filtered at fractional device pixels.
+      const x = start + distance * active.progress
+      const painted = active.pixelRatio && distance === -active.extent ? Math.round(x * active.pixelRatio) / active.pixelRatio : x
+      element.style.transform = `translate3d(${painted}px, ${lift * active.progress}px, 0)`
     }
   }
   function captureTargets(element: HTMLDivElement, active: Swipe) {
     const drawer = active.surface === 'drawer'
     const extent = active.extent
     if (active.surface === 'siblings') {
-      const left = group(active.adjacent!.left)
-      return [element.querySelector<HTMLElement>('.studio-mobile-motion-main'),
-        active.shell.querySelector<HTMLElement>('#ink-studio-outlet'),
-        active.shell.querySelector<HTMLElement>('.ink-tools[data-mode=tools]')].flatMap((target, index) => target ?
-        [{ element: target, start: (index - left) * extent, distance: -extent, lift: 0 }] : [])
+      const ink = active.shell.querySelector<HTMLElement>('#ink-studio-outlet')
+      const pair = active.adjacent!.left === 'editor'
+        ? [element.querySelector<HTMLElement>('.studio-mobile-motion-main'), ink]
+        : [ink, active.shell.querySelector<HTMLElement>('.ink-tools[data-mode=tools]')]
+      return pair.flatMap((target, index) => target ?
+        [{ element: target, start: index * extent, distance: -extent, lift: 0 }] : [])
     }
     if (drawer && !primary(active.view)) {
       const pane = active.view === 'ink' ? active.shell.querySelector<HTMLElement>('#ink-studio-outlet')
@@ -143,10 +148,11 @@ export function useStudioMobileSwipe(
     const selection = window.getSelection()
     if (selection && !selection.isCollapsed) return
     const rect = element.getBoundingClientRect()
+    const tabExtent = element.querySelector('.studio-mobile-tab-pages')?.clientWidth || rect.width
     swipe.current = {
       id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, width: rect.width,
-      tabsWidth: element.querySelector('[data-studio-tab-body]')?.clientWidth || element.querySelector('.studio-mobile-tab-pages')?.clientWidth || rect.width,
-      tabExtent: element.querySelector('.studio-mobile-tab-pages')?.clientWidth || rect.width,
+      tabsWidth: element.querySelector('[data-studio-tab-body]')?.clientWidth || tabExtent,
+      tabExtent, pixelRatio: pocket?.enabled ? window.devicePixelRatio : 0,
       view: current, drawerOpen: opened, shell, startTarget: path[0] ?? element,
       reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
       extent: rect.width, originProgress: 0, progress: 0, lastX: event.clientX, lastTime: event.timeStamp, velocity: 0,
@@ -182,7 +188,7 @@ export function useStudioMobileSwipe(
       } else { reset(element); return }
       const drawer = active.surface === 'drawer'
       active.targets = captureTargets(element, active)
-      if (active.surface === "siblings") for (const target of active.targets) target.element.getAnimations().filter(animation => animation.id === "pocket").forEach(animation => animation.cancel())
+      if (destinations.current.pocket?.enabled) cancelPocketEntrance(active.shell)
       active.originProgress = Number(drawer ? active.drawerOpen : active.surface === 'siblings' ? active.view === active.adjacent!.right : active.view === 'editor')
       // Read the interpolated transform only when interrupting an in-flight settle.
       if (!active.reducedMotion && performance.now() < settlingUntil.current[active.surface]) {
@@ -196,7 +202,9 @@ export function useStudioMobileSwipe(
       }
       event.currentTarget.setPointerCapture(event.pointerId)
       window.clearTimeout(settle.current)
-      mark(element, active, 'data-swipe-moving', active.surface)
+      // Ink ↔ More never exposes the primary deck. Keep its inner pages
+      // undisturbed instead of preparing an editor reveal on every swipe.
+      mark(element, active, 'data-swipe-moving', active.adjacent?.left === 'ink' ? 'tools' : active.surface)
       mark(element, active, 'data-swipe-dragging', active.surface)
     }
     const deltaTime = event.timeStamp - active.lastTime
@@ -219,7 +227,7 @@ export function useStudioMobileSwipe(
     // Android can coalesce the last motion sample into pointerup itself.
     // Use the physical endpoint for the decision; never jump the painted
     // plane to that sample before the compositor settles from its last frame.
-    if (active.surface === "siblings" || active.surface === "drawer" && !primary(active.view)) {
+    if (active.surface === 'siblings' || active.surface === 'drawer' && !primary(active.view) || active.surface === 'tabs' && destinations.current.pocket?.enabled) {
       const dx = event.clientX - active.x
       active.progress = clamp(active.originProgress + (active.surface === "drawer" ? dx : -dx) / active.extent)
     }
@@ -241,6 +249,7 @@ export function useStudioMobileSwipe(
     }
     const commit = () => {
       releaseFrame.current = undefined
+      if (!active.reducedMotion && active.shell.dataset.swipeDestination !== next) return
       if (next === 'drawer-open' || next === 'drawer-closed') destinations.current.onDrawer(next === 'drawer-open')
       else if (active.surface === 'siblings') destinations.current.pocket?.change(next, group(next) > group(active.view) ? 1 : -1)
       else if (primary(next)) destinations.current.onView(next)
