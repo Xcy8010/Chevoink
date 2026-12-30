@@ -30,7 +30,7 @@ export function claimReceipt(hold: Hold, now: number): Check | undefined {
   const delay = [600_000, 3_600_000][gateway.checks++]
   gateway.next = delay ? now + delay : undefined
   return { request: hold.request, id: gateway.id, model: hold.tariff.model,
-    routeRevision: hold.tariff.routeRevision, dispatchedAt: hold.dispatchedAt }
+    routeRevision: hold.tariff.routeRevision, dispatchedAt: hold.dispatchedAt, ...(hold.stream && { stream: true }) }
 }
 
 export async function recoverOriginal(store: InkStore, model: InkModel, owner: string, { request, ...query }: Check, now: () => number) {
@@ -41,7 +41,7 @@ export async function recoverOriginal(store: InkStore, model: InkModel, owner: s
     if (!row || row.slot.proof) return false
     const { hold, slot } = row
     if (hold.phase !== 'unresolved' ||
-      hold.gateway?.id !== query.id || hold.dispatchedAt !== query.dispatchedAt ||
+      hold.gateway?.id !== query.id || hold.dispatchedAt !== query.dispatchedAt || hold.stream !== query.stream ||
       hold.tariff.routeRevision !== query.routeRevision || hold.tariff.model !== query.model) return false
     const observed = { request, receipt: 'yunshu:' + query.id, receivedAt: now() }
     if (proof.kind === 'refunded') {

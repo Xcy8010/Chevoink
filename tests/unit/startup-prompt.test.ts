@@ -107,3 +107,24 @@ describe('startup notification priority', () => {
     expect(createStartupPrompt(null, false, () => {}).claim('announcement')).toBe(true)
   })
 })
+
+it.each([false, true])('prioritizes a verified mandatory Android offer arriving after the automatic deadline (already showed=%s)', async previouslyShown => {
+  vi.stubGlobal('navigator', { userAgent: 'Android ChevoinkApp/1.0.21' })
+  try {
+    const required: UpdateOffer = { platform: 'android', manifest: {
+      latestVersionName: '1.0.22',
+      url: 'https://chevoink.chevolink.com/download/chevoink-v1.0.22.apk',
+      mandatory: true,
+    } }
+    const prompt = createStartupPrompt(() => new Promise(resolve => setTimeout(() => resolve(required), 5000)), previouslyShown, () => {})
+    prompt.start()
+    await vi.advanceTimersByTimeAsync(3000)
+    if (!previouslyShown) expect(prompt.claim('announcement')).toBe(true)
+    expect(prompt.beginManualUpdate()).toBe(true)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(prompt.store.getState()).toEqual({ phase: 'update', available: required })
+    expect(prompt.beginManualUpdate()).toBe(false)
+    expect(prompt.claim('update')).toBe(true)
+    expect(prompt.claim('announcement')).toBe(false)
+  } finally { vi.unstubAllGlobals() }
+})

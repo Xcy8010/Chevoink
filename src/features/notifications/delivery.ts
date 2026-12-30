@@ -1,10 +1,12 @@
 import { audible, notifications, readSettings, type NoticeKind } from './preferences'
 import { createSoundPlayer } from './sound'
 import { readDeviceSelection } from '@/lib/auth-token'
+import type { ForegroundNoticeItem } from './ForegroundNotice'
 
-export type Notice = { kind: NoticeKind; id: string; session?: string }
+export type Notice = { kind: NoticeKind; id: string; session?: string; foreground?: ForegroundNoticeItem }
 type View = { ink: boolean; session: string | null; settings: boolean }
 const view: View = { ink: false, session: null, settings: false }
+let taskLoaded = false
 const isFocused = () => document.visibilityState === 'visible' && document.hasFocus()
 
 export function watching(current: View, event: Notice) {
@@ -12,13 +14,16 @@ export function watching(current: View, event: Notice) {
   return event.kind === 'ink' ? current.ink : !!event.session && current.session === event.session
 }
 
-export function setTaskView(session: string | null, settings: boolean) {
+export function setTaskView(session: string | null, settings: boolean, loaded = true) {
   view.session = session
   view.settings = settings
+  taskLoaded = loaded
+  window.dispatchEvent(new Event('chevoink:task-view'))
 }
 export function setInkView(open: boolean) { view.ink = open }
+export function visibleTaskSession() { return isFocused() && !view.settings && taskLoaded ? view.session : null }
 
-type Receipt = { id: string; at: number; audio?: Pick<Notice, 'kind' | 'session'> }
+type Receipt = { id: string; at: number; audio?: Pick<Notice, 'kind' | 'session'>; visual?: true }
 const receipts = (owner: string) => 'chevoink:studio:notice-receipts:' + owner
 const timely = (at: number) => Number.isSafeInteger(at) && Date.now() >= at && Date.now() - at <= 5000
 // Claim an event once across windows. Keep only short-lived opaque IDs, never text.
@@ -49,8 +54,21 @@ function takeAudio(owner: string, id: string, at: number): Notice | undefined {
   } catch { return }
 }
 
+/** A hidden tab may claim the audio first. The foreground tab can consume
+ * only the matching receipt, never text sent over a broadcast channel. */
+function takeVisual(owner: string, id: string) {
+  try {
+    const key = receipts(owner)
+    const items: Receipt[] = JSON.parse(localStorage.getItem(key) ?? '[]')
+    const item = items.find(row => row.id === id && row.visual && timely(row.at))
+    if (!item) return false
+    delete item.visual
+    localStorage.setItem(key, JSON.stringify(items))
+    return true
+  } catch { return false }
+}
 let active: ReturnType<typeof bind> | undefined
-function bind(owner: string, device: string | null) {
+function bind(owner: string, device: string | null, foreground?: (item: ForegroundNoticeItem) => void) {
   const sound = createSoundPlayer()
   const seen = new Map<string, number>()
   const timers = new Set<number>()
@@ -117,7 +135,12 @@ function bind(owner: string, device: string | null) {
   function send(event: Notice) {
     if (!current()) return
     const now = Date.now()
-    if (seen.has(event.id) && now - seen.get(event.id)! < 120_000) return
+    if (seen.has(event.id) && now - seen.get(event.id)! < 120_000) {
+      if (event.foreground && isFocused()) exclusive(() => {
+        if (current() && takeVisual(owner, event.id) && !visible(event) && readSettings(owner).alerts[event.kind]) foreground?.(event.foreground!)
+      })
+      return
+    }
     const here = visible(event)
     if (here) channel?.postMessage({ viewed: event.id })
     else if (!isFocused()) channel?.postMessage({ check: { id: event.id, kind: event.kind, session: event.session } })
@@ -130,13 +153,19 @@ function bind(owner: string, device: string | null) {
       if (!watched && channel && audible(settings, event.kind) && !(primed && sound.unlocked())) {
         receipt.audio = { kind: event.kind, session: event.session }
       }
-      if (!claim(owner, receipt) || watched || !settings.alerts[event.kind]) return
+      if (!watched && event.foreground && !isFocused() && settings.alerts[event.kind]) receipt.visual = true
+      if (!claim(owner, receipt)) {
+        if (event.foreground && isFocused() && takeVisual(owner, event.id) && !watched && settings.alerts[event.kind]) foreground?.(event.foreground)
+        return
+      }
+      if (watched || !settings.alerts[event.kind]) return
       if (receipt.audio) {
         channel?.postMessage({ sound: event.id, at: now })
         later(1100, () => relay(event.id, now, true))
       } else play(event, now)
+      if (event.foreground && isFocused()) foreground?.(event.foreground)
       // Ink already has its own device notification delivery and permission flow.
-      if (event.kind !== 'ink' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      if (!isFocused() && event.kind !== 'ink' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         try {
           const notice = new Notification('启创墨域', { body: notifications[event.kind].name, silent: true, tag: event.id })
           notice.onclick = () => { notice.close(); if (current()) window.focus() }
@@ -157,9 +186,9 @@ function bind(owner: string, device: string | null) {
   return { owner, send, close }
 }
 
-export function bindNotifications(owner: string, device: string | null = readDeviceSelection()?.id ?? null) {
+export function bindNotifications(owner: string, device: string | null = readDeviceSelection()?.id ?? null, foreground?: (item: ForegroundNoticeItem) => void) {
   active?.close()
-  const binding = bind(owner, device)
+  const binding = bind(owner, device, foreground)
   active = binding
   return () => {
     if (active === binding) active = undefined

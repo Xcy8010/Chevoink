@@ -45,7 +45,7 @@ export type Account = Funding & {
   // The latest author-facing choice is the only one that can publish a cover.
   // Automatic notices may arrive before its answer, including on other devices.
   coverQuestionId?: string
-  inbox?: Pick<InkInbox, 'received' | 'seen'>
+  inbox?: Pick<InkInbox, 'received' | 'seen'> & { lastDelivery?: { sequence: number; at: string; id: string; side: 'ack' | 'ink' } }
   drawing?: PictureProof & { request: string; preparing?: true; replacement?: string; direction?: import('../../../shared/contracts/ink-assistant.js').InkDirection }
   quietOnce?: { start: number; end: number }
   silence: InkSilence

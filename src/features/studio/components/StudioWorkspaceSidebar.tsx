@@ -27,6 +27,7 @@ import { deleteAgentSession, fetchAgentSessions, fetchSessionsRunStatus, forkAge
 import StudioSidebarHeader from './StudioSidebarHeader'
 import { readWorkspaceSidebarWidth, WORKSPACE_SIDEBAR_MIN as MIN_WIDTH, WORKSPACE_SIDEBAR_MAX as MAX_WIDTH } from '../workspace-sidebar-size'
 import { useAgentStore } from '../agent/agentStore'
+import { useAgentUnreadSessions } from '@/features/notifications/agent-unread'
 import { selectAgentActivityRunActive, selectAgentGoalView } from '../agent/goal-selectors'
 import { formatTaskRelativeTime } from '../lib/relative-time'
 import type { AgentTaskSidebarItem } from './AgentTaskSidebar'
@@ -276,6 +277,8 @@ export default function StudioWorkspaceSidebar(props: Props) {
   // 任务状态信号：本地 SSE 实时层（agentStore）+ 服务端 run-status 轮询兑底，
   // 覆盖切走窗口/跨作品/折叠期间的任务完成、待确认、异常中止与运行中提示
   const sessionSignals = useAgentStore((state) => state.sessionSignals)
+  const unreadOwner = useShellStore(state => state.authStatus === 'authenticated' ? state.sessionUser?.id : null)
+  const unreadSessions = useAgentUnreadSessions(unreadOwner)
   const runningSessionIds = useAgentStore((state) => state.runningSessionIds)
   const agentPhase = useAgentStore((state) => state.phase)
   const authorEnded = useAgentStore((state) => state.authorEnded)
@@ -588,15 +591,15 @@ export default function StudioWorkspaceSidebar(props: Props) {
       : runningSessionIds.has(task.id)
     // 异常中止持续显示（含当前任务窗口内），直到作者发新提示词或任务恢复运行
     const aborted = signal?.kind === 'failed' || livePhase === 'failed' || livePhase === 'cancelled' && !authorEnded
-    // 状态指示器优先级：待作者选择（黄）> 运行中（转圈）> 异常中止（红）> 已完成（绿，仅未读且不在该窗口内）
+    // 状态指示器优先级：待作者选择（黄）> 运行中（转圈）> 异常中止（红）> 未读结果（蓝，真实读取后清除）
     const indicator = awaiting
       ? <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />
       : spinning
         ? <LoaderCircle className="h-3 w-3 animate-spin text-[var(--text-tertiary)]" aria-hidden="true" />
         : aborted
           ? <span className="h-1.5 w-1.5 rounded-full bg-rose-500" aria-hidden="true" />
-          : signal?.kind === 'done' && !active
-            ? <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+          : unreadSessions.has(task.id)
+            ? <span className="studio-new-message-dot" aria-hidden="true" />
             : null
     const title = task.title || '新任务'
     const contextTarget = { kind: 'task' as const, id: task.id, novelId: task.novelId, title, pinned: Boolean(task.pinnedAt), temporary: task.temporary }
@@ -618,6 +621,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
             selected ? 'bg-[var(--surface-muted)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
           )}
           aria-current={selected ? 'page' : undefined}
+          aria-description={!awaiting && !spinning && !aborted && unreadSessions.has(task.id) ? '有未读任务结果' : undefined}
           aria-label={location === 'recent' ? [title, novelTitles.get(task.novelId), '最近任务'].filter(Boolean).join('，') : undefined}
         >
           {location === 'timeline' ? <span className="min-w-0 flex-1">

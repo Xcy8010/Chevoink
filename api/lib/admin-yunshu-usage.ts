@@ -581,10 +581,10 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
         && !/quota|balance|insufficient|billing|credit|context.length|invalid.request|authentication|permission|policy|rate.limit|limit.exceeded|额度|余额|欠费/i.test(JSON.stringify(stream))
     } catch { return false }
   }
-  // Server-only lookup for an original non-streaming call. Never send
+  // Server-only lookup for an original Ink call. Never send
   // author text, infer identity from model/time, or modify a gateway account.
-  async function nonStreamingReceipt(input: { id: string; model: string; routeRevision: string; dispatchedAt: number }) {
-    const { id, model, routeRevision, dispatchedAt } = input
+  async function nonStreamingReceipt(input: { id: string; model: string; routeRevision: string; dispatchedAt: number; stream?: true }) {
+    const { id, model, routeRevision, dispatchedAt, stream } = input
     if (!/^[0-9]{23}[0-9A-Za-z]{16}$/.test(id) || !model || !routeRevision ||
       !Number.isSafeInteger(dispatchedAt) || dispatchedAt < 1 || retryAt > deps.now()) return null
     try {
@@ -607,7 +607,7 @@ export function createAdminYunshuUsageService(overrides: Partial<Dependencies> =
         !ids.has(row.token_id) || row.model_name !== model || ![2, 6].includes(row.type))) return null
       const charges = data.items.filter(row => row.type === 2)
       const charge = charges[0]
-      if (charges.length !== 1 || charge.is_stream !== false || charge.quota == null || charge.quota < 0 ||
+      if (charges.length !== 1 || charge.is_stream !== (stream === true) || charge.quota == null || charge.quota < 0 ||
         charge.created_at * 1000 < dispatchedAt - 3000 || charge.created_at * 1000 > dispatchedAt + 65000) return null
       const refund = data.items.find(row => row.type === 6)
       if (refund && (refund.quota !== charge.quota || refund.created_at < charge.created_at ||

@@ -11,6 +11,7 @@ import { useNavigate } from 'react-router-dom'
 
 import FeedbackDialog from '@/features/feedback/components/FeedbackDialog'
 import { cn } from '@/lib/utils'
+import { isNativeAndroidTablet } from '@/lib/handheld'
 import { DesktopCaptionHost } from '@/lib/desktop-caption'
 import type { FeedbackKind, Novel } from '../../../../shared/contracts/index.js'
 import { DesktopHistory } from '@/components/layout/DesktopNavigation'
@@ -24,6 +25,8 @@ type Props = {
   onChat?: () => void
   workspaceSidebarOpen?: boolean
   onWorkspaceSidebarToggle?: () => void
+  sidebarToggleInRail?: boolean
+  onNativeTabletActiveChange?: (active: boolean) => void
   workspaceControls?: boolean
   switchingWork?: boolean
   surfaceOpen?: boolean
@@ -95,6 +98,7 @@ export default function StudioCommandBar(props: Props) {
   }, [openMenu])
   const navigate = useNavigate()
   const bindings = useShortcuts()
+  const showShortcutHints = !isNativeAndroidTablet()
   const hide = useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
   const hidePicker = useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
   const hoverKey = useRef<StudioMenuKey|null>(null)
@@ -123,7 +127,7 @@ export default function StudioCommandBar(props: Props) {
     setOpenMenu(null)
   }
   const triggerClass = (active: boolean) => cn('inline-flex h-8 items-center justify-center rounded-[8px] px-2 text-sm font-medium transition-colors', active ? 'bg-[var(--surface-muted)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]')
-  const hint = (id:Command) => bindings.key(id) && <span aria-hidden="true" className="ml-auto whitespace-nowrap pl-3 text-xs text-[var(--text-secondary)]">{shortcutLabel(bindings.key(id))}</span>
+  const hint = (id:Command) => showShortcutHints && bindings.key(id) && <span aria-hidden="true" className="ml-auto whitespace-nowrap pl-3 text-xs text-[var(--text-secondary)]">{shortcutLabel(bindings.key(id))}</span>
   const pickerButton = (kind: NovelPicker, label: string) => (
     <button type="button" data-picker={kind}
       onPointerEnter={event=>{
@@ -246,15 +250,15 @@ export default function StudioCommandBar(props: Props) {
 
   const bar = (
     <div ref={element => { if (element) element.inert = Boolean(props.switchingWork) }} data-studio-command-bar={props.perspective} className="flex h-[52px] shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-default)] px-3">
-      {props.onWorkspaceSidebarToggle ? <button
+      {props.onWorkspaceSidebarToggle && !props.sidebarToggleInRail ? <button
         type="button"
         disabled={props.surfaceOpen}
         onClick={props.onWorkspaceSidebarToggle}
         className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
         aria-label={props.workspaceSidebarOpen ? '折叠左侧栏' : '展开左侧栏'}
-        title={[props.workspaceSidebarOpen ? '折叠左侧栏' : '展开左侧栏',shortcutLabel(bindings.key('sidebar'))].filter(Boolean).join('  ')}
+        title={[props.workspaceSidebarOpen ? '折叠左侧栏' : '展开左侧栏',showShortcutHints && shortcutLabel(bindings.key('sidebar'))].filter(Boolean).join('  ')}
       >{props.workspaceSidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}</button> : null}
-      <DesktopHistory onDismiss={props.onDismissTransient} blocked={props.historyBlocked} />
+      <DesktopHistory onDismiss={props.onDismissTransient} blocked={props.historyBlocked} showShortcutHints={showShortcutHints} />
       <div className="h-4 w-px shrink-0 bg-[var(--border-subtle)]" />
       {/* 任务标题与其「更多」按钮已移至 Agent 面板顶栏：它只作用于当前任务，与顶栏全局菜单无关 */}
       <div ref={menuRef} {...studioInert(Boolean(props.surfaceOpen))} onKeyDown={event => {
@@ -278,7 +282,7 @@ export default function StudioCommandBar(props: Props) {
               hoverKey.current=key
               if(openMenu!==key){setPicker(null);setOpenMenu(key)}
             }} onPointerLeave={event=>{if(event.pointerType==='mouse')leave()}}>
-              <button type="button" data-menu={key} title={key==='help'?undefined:shortcutLabel(bindings.key(`${key}Menu`)) || undefined} onClick={() => toggleMenu(key)} className={triggerClass(openMenu === key)} aria-expanded={openMenu === key}>{label}</button>
+              <button type="button" data-menu={key} title={!showShortcutHints||key==='help'?undefined:shortcutLabel(bindings.key(`${key}Menu`)) || undefined} onClick={() => toggleMenu(key)} className={triggerClass(openMenu === key)} aria-expanded={openMenu === key}>{label}</button>
               {renderDropdown(key, 'w-64', renderStudioMenuBody(key))}
             </div>
           ))}
@@ -291,7 +295,7 @@ export default function StudioCommandBar(props: Props) {
       {!props.surfaceOpen && props.workspaceControls !== false ? <div className="w-fit min-w-0 max-w-[220px] shrink-0">
         <WorkspaceNovelSwitcher compactTrigger currentNovelId={props.currentNovelId} currentNovelTitle={props.novelTitle} novels={props.novelOptions} busy={props.switchingNovel} loading={props.novelsLoading} onSelectNovel={props.onSelectNovel} onCreateNovel={props.onCreateNovel} />
       </div> : null}
-      {!captionHost && <TabletStudioStatus />}
+      {!captionHost && <TabletStudioStatus onActiveChange={props.onNativeTabletActiveChange} />}
     </div>
   )
   return <>{captionHost ? createPortal(bar, captionHost) : <header data-surface-open={props.surfaceOpen || undefined} className="studio-web-caption" aria-label="创作区菜单栏"><div className="desktop-commands">{bar}</div></header>}

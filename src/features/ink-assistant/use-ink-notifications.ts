@@ -4,20 +4,23 @@ import { quietNow } from '../../../shared/ink-quiet'
 import { bindNotifications, notify, setInkView } from '@/features/notifications/delivery'
 import { audible, readSettings } from '@/features/notifications/preferences'
 import type { InkIdentity } from './ink-client'
+import type { ForegroundNoticeItem } from '@/features/notifications/ForegroundNotice'
 
 export function newInkNotice(previous: InkIdentity | undefined, next: InkIdentity, now: number) {
-  return !!previous?.profile && !!next.profile && previous.epoch === next.epoch &&
+  const delivery = next.lastDelivery
+  const at = Date.parse(delivery?.at ?? '')
+  return !!delivery && delivery.sequence === next.inbox.received && Number.isFinite(at) && now >= at && now - at <= 15_000 && !!previous?.profile && !!next.profile && previous.epoch === next.epoch &&
     next.inbox.received > previous.inbox.received && next.inbox.received > next.inbox.seen &&
     !quietNow(next.silence ?? null, now, false, next.quietOnce)
 }
 
-export function useInkNotifications(owner: string | null, identity: InkIdentity | undefined, open: boolean, device?: string | null) {
+export function useInkNotifications(owner: string | null, identity: InkIdentity | undefined, open: boolean, device?: string | null, foreground?: (item: ForegroundNoticeItem) => void) {
   const client = useQueryClient()
   const last = useRef<InkIdentity>()
   useLayoutEffect(() => {
     last.current = undefined
-    if (owner) return bindNotifications(owner, device)
-  }, [owner, device])
+    if (owner) return bindNotifications(owner, device, foreground)
+  }, [owner, device, foreground])
   useLayoutEffect(() => {
     setInkView(open)
     return () => setInkView(false)
@@ -27,9 +30,18 @@ export function useInkNotifications(owner: string | null, identity: InkIdentity 
     const previous = last.current
     if (previous && (previous.epoch > identity.epoch ||
       previous.epoch === identity.epoch && previous.inbox.received > identity.inbox.received)) return
+    if (previous?.epoch === identity.epoch && identity.inbox.received > previous.inbox.received &&
+      identity.inbox.received > identity.inbox.seen && identity.lastDelivery?.sequence !== identity.inbox.received) return
     last.current = identity
     if (newInkNotice(previous, identity, Date.now())) {
-      notify(owner, { kind: 'ink', id: 'ink:' + identity.epoch + ':' + identity.inbox.received })
+      const id = 'ink:' + identity.epoch + ':' + identity.inbox.received
+      const delivery = identity.lastDelivery!
+      notify(owner, { kind: 'ink', id, foreground: {
+        id, kind: delivery.kind === 'reminder' ? 'reminder' : 'message', avatar: identity.profile?.look === 'fish' ? 'fish' : 'ink',
+        source: identity.profile!.name, title: delivery.kind === 'reminder' ? '提醒' : delivery.kind === 'result' ? '任务进展' : '新消息',
+        body: delivery.body ?? '你收到了一条新的消息，点击查看。',
+        at: Date.parse(delivery.at), route: '/studio?assistant=ink',
+      } })
     }
   }, [identity, owner, device])
 

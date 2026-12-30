@@ -41,6 +41,19 @@ it('uses the bottom surface independently of the header, and releases it on exit
     expect(resolve()).toEqual({ backgroundColor: '#212121', dark: true, studio: true })
     glass.style.backgroundColor = '#f8f8f8'
     expect(resolve()).toEqual({ backgroundColor: '#f8f8f8', dark: false, studio: true })
+    const shadow = glass.attachShadow({ mode: 'open' })
+    const page = document.createElement('section')
+    page.style.backgroundColor = '#282828'
+    shadow.append(page)
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, innerWidth, innerHeight))
+    Object.defineProperty(shadow, 'elementsFromPoint', { configurable: true, value: () => [page, glass] })
+    expect(resolve()).toEqual({ backgroundColor: '#282828', dark: true, studio: true })
+    // JSDOM does not invalidate its computed-style cache for shadow nodes.
+    // Feed the changed painted style, rather than pretending the page vanished.
+    const style = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => element === page ? page.style : style(element, pseudo))
+    page.style.opacity = '0'
+    expect(resolve()).toEqual({ backgroundColor: '#f8f8f8', dark: false, studio: true })
     host.remove()
     expect(resolve()).toBeNull()
     ui.unmount()

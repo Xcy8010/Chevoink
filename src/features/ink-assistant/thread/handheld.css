@@ -73,10 +73,17 @@
 
 :host([data-studio-pocket]):host([data-docked]) .sheet.wide[data-ink-phone] .drawer{
     inset:0;width:100%;height:100%;min-width:0;max-width:none;
-    padding:max(0px,var(--safe-top,0px)) max(0px,env(safe-area-inset-right)) max(16px,var(--sheet-spare,0px)) max(0px,env(safe-area-inset-left));
+    padding:max(0px,var(--safe-top,0px)) max(0px,var(--safe-right,0px)) max(16px,var(--sheet-spare,0px)) max(0px,var(--safe-left,0px));
     pointer-events:auto;background:var(--ink-paper,#000);border:0;box-shadow:none;
+    transition:background-color .24s ease;
   }
 
+/* The inset bands are still the full-height inspector's own surface.
+   During a detail visit, paint them using the same panel color, not a
+   separate copy of the theme or a second set of insets. */
+:host([data-studio-pocket]):host([data-docked]) .sheet.wide[data-ink-phone] .drawer:has(.event-stage[data-detail]){
+    background:var(--event-detail-surface,var(--float));
+  }
 :host([data-studio-pocket]) .sheet.wide[data-ink-phone] .drawer #fold{
     display:flex;align-items:center;justify-content:center;position:absolute;z-index:4;
     top:max(15px,var(--safe-top,0px));left:var(--gap-x,22px);right:auto;

@@ -10,6 +10,7 @@ import AnnouncementBell from '../../src/features/site-content/AnnouncementBell'
 import { useShellStore } from '../../src/store/useShellStore'
 import { mockAnimationSupport } from '../helpers/test-native-dialog'
 import UpdatePrompt from '../../src/features/site-content/UpdatePrompt'
+import * as nativeApp from '../../src/lib/native-app'
 import StartupUpdatePrompt from '../../src/features/site-content/StartupUpdatePrompt'
 import StartupPromptProvider from '../../src/features/site-content/StartupPromptProvider'
 import { createBrowserStartupPrompt, STARTUP_PROMPT_KEY } from '../../src/features/site-content/startup-prompt'
@@ -315,11 +316,11 @@ it('displays the Android update instead of the home announcement and lets the us
   const fetchUpdate = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
     latestVersionName: '1.0.20',
     url: 'https://chevoink.chevolink.com/download/chevoink-v1.0.20.apk',
-    mandatory: true,
+    mandatory: false,
   }) })
   vi.stubGlobal('fetch', fetchUpdate)
   mount(<><SiteAnnouncements scope="home" /><StartupUpdatePrompt /></>)
-  const update = await screen.findByRole('dialog', { name: '重要更新 1.0.20' })
+  const update = await screen.findByRole('dialog', { name: '发现新版本 1.0.20' })
   expect(screen.getAllByRole('dialog')).toEqual([update])
   expect(fetchUpdate).toHaveBeenCalledTimes(1)
   fireEvent.click(within(update).getByRole('button', { name: '稍后再说' }))
@@ -378,4 +379,116 @@ it('cycles Tab inside the centered dialog without reaching background controls',
   expect(document.activeElement).toBe(first)
   fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })
   expect(document.activeElement).toBe(last)
+})
+
+const mandatoryManifest = {
+  latestVersionName: '1.0.22',
+  url: 'https://chevoink.chevolink.com/download/chevoink-v1.0.22.apk',
+  mandatory: true,
+  notes: '新功能',
+}
+
+it('enforces a verified Android update over an existing editor despite consumed startup budget, and preserves retry after download', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android ChevoinkApp/1.0.21')
+  sessionStorage.setItem(STARTUP_PROMPT_KEY, '1')
+  let resolveManifest!: (value: unknown) => void
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { resolveManifest = resolve })))
+  let back!: () => void
+  const remove = vi.fn()
+  const addListener = vi.fn(async (_event: string, callback: () => void) => { back = callback; return { remove } })
+  vi.stubGlobal('Capacitor', { Plugins: { App: { addListener } } })
+  const download = vi.spyOn(nativeApp, 'openExternalUrl').mockImplementationOnce(() => { throw Error('browser unavailable') }).mockImplementation(() => {})
+  const view = render(<><dialog open aria-label="已有编辑器"><input aria-label="正在输入" defaultValue="保留草稿"/></dialog>
+    <StartupPromptProvider><StartupUpdatePrompt /></StartupPromptProvider></>)
+  const existing = screen.getByRole('textbox', { name: '正在输入' })
+  existing.focus()
+  await waitFor(() => expect(resolveManifest).toBeDefined())
+  expect(screen.queryByRole('dialog', { name: '重要更新 1.0.22' })).toBeNull()
+  await act(async () => resolveManifest({ ok: true, json: async () => mandatoryManifest }))
+  const update = await screen.findByRole('dialog', { name: '重要更新 1.0.22' })
+  const action = within(update).getByRole('button', { name: '立即更新' })
+  expect(within(update).getAllByRole('button')).toEqual([action])
+  expect(within(update).getByAltText('启创墨域 Chevoink 版本更新')).toBeTruthy()
+  expect(within(update).getByText('需要更新启创墨域。当前版本已不再支持，请安装最新版后继续使用。')).toBeTruthy()
+  expect(within(update).queryByText('新功能')).toBeNull()
+  expect(download).not.toHaveBeenCalled()
+  await waitFor(() => expect(addListener).toHaveBeenCalledWith('backButton', expect.any(Function)))
+  const cancel = new Event('cancel', { cancelable: true })
+  fireEvent(update, cancel); expect(cancel.defaultPrevented).toBe(true)
+  fireEvent.keyDown(action, { key: 'Escape' })
+  fireEvent.click(update, { clientX: -1, clientY: -1 })
+  act(() => back())
+  expect(update.getAttribute('open')).not.toBeNull()
+  expect(update.dataset.phase).toBe('open')
+  fireEvent.click(action)
+  expect(download).toHaveBeenCalledExactlyOnceWith(mandatoryManifest.url)
+  expect(within(update).getByRole('alert').textContent).toContain('暂时无法打开下载')
+  expect((action as HTMLButtonElement).disabled).toBe(false)
+  fireEvent.click(action)
+  expect(download).toHaveBeenCalledTimes(2)
+  window.dispatchEvent(new Event('focus'))
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(update.getAttribute('open')).not.toBeNull()
+  expect(update.dataset.phase).toBe('open')
+  expect((existing as HTMLInputElement).value).toBe('保留草稿')
+  view.unmount()
+  await waitFor(() => expect(remove).toHaveBeenCalledTimes(1))
+})
+
+it('allows an unavailable manifest to recover on the native online event without a lock before verification', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android ChevoinkApp/1.0.21')
+  const fetchUpdate = vi.fn().mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce({ ok: true, json: async () => mandatoryManifest })
+  vi.stubGlobal('fetch', fetchUpdate)
+  mount(<StartupUpdatePrompt />)
+  await waitFor(() => expect(fetchUpdate).toHaveBeenCalledTimes(1))
+  await act(async () => {})
+  expect(screen.queryByRole('dialog')).toBeNull()
+  act(() => window.dispatchEvent(new Event('online')))
+  expect(await screen.findByRole('dialog', { name: '重要更新 1.0.22' })).toBeTruthy()
+  expect(fetchUpdate).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  ['installed current version', 'Android ChevoinkApp/1.0.22', mandatoryManifest, true],
+  ['ordinary Android browser', 'Android Chrome/143.0.0.0', mandatoryManifest, false],
+  ['untrusted package URL', 'Android ChevoinkApp/1.0.21', { ...mandatoryManifest, url: 'https://example.test/wrong.apk' }, true],
+])('never locks %s using mandatory manifest data without a verified newer native package', async (_scenario, ua, manifest, check) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua as string)
+  const fetchUpdate = vi.fn().mockResolvedValue({ ok: true, json: async () => manifest })
+  vi.stubGlobal('fetch', fetchUpdate)
+  mount(<StartupUpdatePrompt />)
+  if (check) await waitFor(() => expect(fetchUpdate).toHaveBeenCalledTimes(1))
+  await act(async () => {})
+  expect(screen.queryByRole('dialog')).toBeNull()
+  if (!check) expect(fetchUpdate).not.toHaveBeenCalled()
+})
+
+it('refreshes only on a real native foreground transition and does not revive optional prompts or repeat a confirmed mandatory check', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android ChevoinkApp/1.0.21')
+  let hidden = false
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+  const response = (manifest: typeof mandatoryManifest) => ({ ok: true, json: async () => manifest })
+  const fetchUpdate = vi.fn()
+    .mockResolvedValueOnce(response({ ...mandatoryManifest, latestVersionName: '1.0.21', url: 'https://chevoink.chevolink.com/download/chevoink-v1.0.21.apk' }))
+    .mockResolvedValueOnce(response({ ...mandatoryManifest, mandatory: false }))
+    .mockResolvedValueOnce(response(mandatoryManifest))
+  vi.stubGlobal('fetch', fetchUpdate)
+  mount(<StartupUpdatePrompt />)
+  await waitFor(() => expect(fetchUpdate).toHaveBeenCalledTimes(1))
+  await act(async () => {})
+  const visibility = (value: boolean) => act(() => { hidden = value; document.dispatchEvent(new Event('visibilitychange')) })
+  visibility(false)
+  expect(fetchUpdate).toHaveBeenCalledTimes(1)
+  visibility(true); visibility(false)
+  await waitFor(() => expect(fetchUpdate).toHaveBeenCalledTimes(2))
+  await act(async () => {})
+  expect(screen.queryByRole('dialog')).toBeNull()
+  visibility(false)
+  expect(fetchUpdate).toHaveBeenCalledTimes(2)
+  visibility(true); visibility(false)
+  expect(await screen.findByRole('dialog', { name: '重要更新 1.0.22' })).toBeTruthy()
+  visibility(true); visibility(false)
+  await act(async () => {})
+  expect(fetchUpdate).toHaveBeenCalledTimes(3)
+  expect(screen.getByRole('dialog', { name: '重要更新 1.0.22' })).toBeTruthy()
 })

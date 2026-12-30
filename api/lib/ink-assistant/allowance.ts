@@ -33,6 +33,7 @@ export type Hold = {
   disputed?: { receipt: string; usage: Metering; receivedAt: number }
   phase?: 'prepared' | 'dispatched' | 'unresolved'
   dispatchedAt?: number
+  stream?: true
   gateway?: { id: string; checks: number; next?: number }
 }
 export type ReceiptSlot = {

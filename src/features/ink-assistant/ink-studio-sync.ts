@@ -1,7 +1,8 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import type { InkReply } from '../../../shared/contracts/ink-assistant'
+import { wakeAgentNotice } from '@/features/notifications/use-agent-notifications'
 
-type Hint = { id: string; novelId?: string; sessionId?: string; library?: true; created?: true; messages?: true }
+type Hint = { id: string; novelId?: string; sessionId?: string; runId?: string; throughSeq?: number; library?: true; created?: true; messages?: true }
 const id = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,64}$/u.test(value)
 const channels = new WeakMap<QueryClient, ReturnType<typeof connect>>()
 const visible = () => document.visibilityState !== 'hidden' && navigator.onLine !== false
@@ -14,8 +15,9 @@ function parse(raw: unknown): Hint | undefined {
     if (!data || !id(data.id) || data.novelId !== undefined && !id(data.novelId) ||
       data.sessionId !== undefined && !id(data.sessionId) || data.library !== undefined && data.library !== true ||
       data.messages !== undefined && data.messages !== true ||
+      data.runId !== undefined && (!id(data.runId) || !id(data.sessionId) || !Number.isSafeInteger(data.throughSeq) || data.throughSeq < 1) ||
       data.created !== undefined && (data.created !== true || !data.novelId || !data.library)) return
-    return { id: data.id, novelId: data.novelId, sessionId: data.sessionId, library: data.library, created: data.created, messages: data.messages }
+    return { id: data.id, novelId: data.novelId, sessionId: data.sessionId, runId: data.runId, throughSeq: data.throughSeq, library: data.library, created: data.created, messages: data.messages }
   } catch { return }
 }
 
@@ -93,7 +95,7 @@ function connect(client: QueryClient, owner: string) {
     // Creation wakes the same authoritative list as a manual new book. Its
     // empty local composer is projected from that list, never from an SSE id.
     if (data.library || data.created) pending.books.add(data.novelId ?? all)
-    if (data.sessionId) pending.sessions.add(data.sessionId)
+    if (data.sessionId) { pending.sessions.add(data.sessionId); wakeAgentNotice(data.runId && data.throughSeq ? { sessionId: data.sessionId, runId: data.runId, throughSeq: data.throughSeq } : undefined) }
     if (send) {
       try { channel?.postMessage(JSON.stringify(data)) } catch { /* SSE and foreground reconciliation still work. */ }
     }

@@ -30,6 +30,26 @@ export function getPlatformCapabilities(): PlatformCapabilities {
   }
 }
 
+/** Temporary native back ownership for a mandatory top-layer update even away
+ * from Studio. The Capacitor listener suppresses its default WebView.goBack;
+ * removal restores the existing platform behavior. */
+export function subscribeNativeAppBack(onBack: () => void): () => void {
+  let disposed = false
+  let listener: NativeListener | undefined
+  if (isNativeApp()) {
+    void (async () => {
+      try {
+        listener = await appPlugin()?.addListener?.('backButton', () => { if (!disposed) onBack() })
+        if (disposed) await listener?.remove?.()
+      } catch { /* Older bridges may leave browser modal behavior in charge. */ }
+    })()
+  }
+  return () => {
+    disposed = true
+    if (listener) void listener.remove?.()
+  }
+}
+
 export function subscribeNativeAppActivity(onActivity: (active: boolean) => void): () => void {
   let disposed = false
   let listener: NativeListener | undefined

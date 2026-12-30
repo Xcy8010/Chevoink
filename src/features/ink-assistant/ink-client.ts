@@ -4,7 +4,9 @@ import type { InkApplied, InkReceived } from '../../../shared/contracts/ink-assi
 import { deviceRequestId } from '@/features/studio/agent/device-runtime-support'
 import type { InkAction, InkCommand, InkHistoryCheck, InkHistoryDelta, InkInbox, InkMemories, InkReaction, InkReply, InkTag, InkView } from '../../../shared/contracts/ink-assistant'
 
-export type InkIdentity = Omit<InkView, 'turns' | 'silence'> & Partial<Pick<InkView, 'silence'>>
+export type InkIdentity = Omit<InkView, 'turns' | 'silence'> & Partial<Pick<InkView, 'silence'>> & {
+  lastDelivery?: { sequence: number; at: string; kind: 'ack' | 'message' | 'reminder' | 'result' | 'attention'; body?: string }
+}
 type NoticeMode = 'off' | 'page' | 'push'
 export type InkNoticeSetting = { mode: NoticeMode; publicKey: string | null; owner: string; binding: string }
 export type InkNotice = { kind: 'agreed' | 'attention' | 'both' | 'result'; result?: true }

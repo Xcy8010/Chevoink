@@ -16,7 +16,7 @@ async function readAndroidManifest(signal?: AbortSignal): Promise<VersionManifes
 }
 
 /** Only label an APK with a version when the official versioned URL agrees. */
-function verifiedAndroidDownload(manifest: VersionManifest): { version: string; url: string } {
+export function verifiedAndroidDownload(manifest: VersionManifest): { version: string; url: string } {
   const version = manifest?.latestVersionName
   if (typeof version !== 'string' || !/^\d+(?:\.\d+){2,3}$/.test(version)
     || manifest.url !== `https://chevoink.chevolink.com/download/chevoink-v${version}.apk`) {
@@ -39,6 +39,18 @@ export function compareVersion(a: string, b: string): number {
     if (diff !== 0) return diff
   }
   return 0
+}
+
+/** A mandatory flag is meaningful only for an installed, older native Android
+ * package and the exact verified official installer. Never lock on unknown or
+ * malformed manifest data (including string-valued mandatory flags). */
+export function requiresAndroidUpdate(manifest: VersionManifest): boolean {
+  if (manifest?.mandatory !== true || !isNativeApp() || !/Android/i.test(navigator.userAgent)) return false
+  const installed = getNativeAppVersion()
+  if (!installed) return false
+  try {
+    return compareVersion(verifiedAndroidDownload(manifest).version, installed) > 0
+  } catch { return false }
 }
 
 export type UpdateCheckResult =

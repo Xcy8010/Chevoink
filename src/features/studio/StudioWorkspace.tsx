@@ -1,6 +1,8 @@
+import { useNativeAndroidTabletLandscape } from '@/lib/handheld'
 import { usePocketNavigation } from './use-pocket-navigation'
 import { PocketTools, PhoneTabs } from './PocketTools'
 import { useTaskNotifications } from './agent/task-notifications'
+import { useAgentUnread } from '@/features/notifications/agent-unread'
 import type { ViewerRange } from './components/ViewerLines'
 import type { AgentModelSelection } from '../../../shared/contracts/agent-model-assignments.js'
 import { takeGuestDraft } from './guest-composer-draft'
@@ -166,6 +168,7 @@ function MobileNovelActionHandoff({ run }: { run: () => void }) {
 
 export default function StudioWorkspace() {
   const desktopLayout = useDesktopStudioLayout()
+  const nativeTabletLandscape = useNativeAndroidTabletLandscape()
   const { novelId } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
@@ -307,6 +310,8 @@ export default function StudioWorkspace() {
     ideSidebarTab: savedIdeTab, setIdeSidebarTab, ideAgentOpen, setIdeAgentOpen,
     panelWidths, beginPanelResize,
   } = useWorkspaceLayout(activeNovelId)
+  const sidebarExpanded = workspacePerspective === 'ide' ? ideTreeOpen : workspaceSidebarOpen
+  const toggleWorkspaceSidebar = () => workspacePerspective === 'ide' ? setIdeTreeOpen(value => !value) : setWorkspaceSidebarOpen(value => !value)
   const workInspectorTab = phoneRequired && (savedWorkTab === 'context' || savedWorkTab === 'memory') ? 'work' : savedWorkTab
   const ideSidebarTab = phoneRequired && (savedIdeTab === 'context' || savedIdeTab === 'memory') ? 'work' : savedIdeTab
   const settingsTrigger = useRef<HTMLButtonElement | null>(null)
@@ -337,7 +342,9 @@ export default function StudioWorkspace() {
   const clearToolNavigationRequest = useAgentStore((state) => state.clearToolNavigationRequest)
   const memorySpotlight = useAgentStore((state) => state.memorySpotlight)
   const [mobileMoreOpen, setMobileMoreOpen] = useAccountField('drawer', false)
-  const pocket=usePocketNavigation({owner:taskScopeOwner,view:mobileView, select:selectMobileView, ink, drawer:mobileMoreOpen,menu:setMobileMoreOpen,settings:studioSettingsOpen})
+  const unreadOwner = useShellStore(state => state.authStatus === 'authenticated' ? state.sessionUser?.id : null)
+  const agentUnread = useAgentUnread(unreadOwner)
+  const pocket=usePocketNavigation({owner:taskScopeOwner,agentUnread,view:mobileView, select:selectMobileView, ink, drawer:mobileMoreOpen,menu:setMobileMoreOpen,settings:studioSettingsOpen})
   const setPhoneSettingsIndex = pocket.setIndex
   useLayoutEffect(() => {
     if (studioSettingsOpen && accountResume?.preferences) setPhoneSettingsIndex(true)
@@ -5498,7 +5505,7 @@ export default function StudioWorkspace() {
           </StudioMobileNavigation>
         </div>}
 
-        {desktopLayout && <div className="studio-desktop-shell flex min-h-0 flex-1 flex-col">
+        {desktopLayout && <div className="studio-desktop-shell flex min-h-0 flex-1 flex-col" data-native-tablet-landscape={nativeTabletLandscape || undefined}>
           <StudioCommandBar
             onSettings={() => openStudioSettings()}
             onChat={agentRunState.active ? undefined : handleCreateAgentTaskWindow}
@@ -5508,8 +5515,9 @@ export default function StudioWorkspace() {
             onDismissTransient={visibleDeleteNovel ? () => setDeleteNovelTarget(null) : workspaceDialog ? () => setWorkspaceDialog(null) : undefined}
             historyBlocked={workspaceDialogBusy || deleteNovelMutation.isPending}
             workspaceControls={workspacePerspective === 'ide'}
-            workspaceSidebarOpen={workspacePerspective === 'ide' ? ideTreeOpen : workspaceSidebarOpen}
-            onWorkspaceSidebarToggle={() => workspacePerspective === 'ide' ? setIdeTreeOpen((value) => !value) : setWorkspaceSidebarOpen((value) => !value)}
+            workspaceSidebarOpen={sidebarExpanded}
+            onWorkspaceSidebarToggle={toggleWorkspaceSidebar}
+            sidebarToggleInRail={nativeTabletLandscape}
             perspective={workspacePerspective}
             perspectiveSwitchEnabled={featureFlags.dualWorkspace}
             onPerspectiveChange={selectWorkspacePerspective}
@@ -5540,7 +5548,10 @@ export default function StudioWorkspace() {
           />
           {chapterCopiesPanel}
           <div className="flex min-h-0 flex-1">
-            <StudioDesktopRail onOpenSettings={(section, trigger) => {
+            <StudioDesktopRail sidebarToggle={nativeTabletLandscape ? {
+              open: sidebarExpanded, onToggle: toggleWorkspaceSidebar,
+              disabled: Boolean(switchingWork || studioSurface || workspaceDialog || visibleDeleteNovel),
+            } : undefined} onOpenSettings={(section, trigger) => {
               settingsTrigger.current = trigger
               openStudioSettings(section)
             }} onInvite={() => openStudioSurface({ kind: 'invite' })}

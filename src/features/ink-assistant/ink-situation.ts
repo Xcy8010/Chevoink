@@ -2,12 +2,14 @@ import type { InkSituation } from '../../../shared/contracts/ink-assistant'
 import type { InkIdentity } from './ink-client'
 import type { InkSessionState } from './ink-context'
 
-export function latestIdentity(prior: InkIdentity | undefined, next: InkIdentity) {
+export function latestIdentity(prior: InkIdentity | undefined, next: InkIdentity, projected = false) {
   if (!prior || prior.epoch !== next.epoch) return prior && prior.epoch > next.epoch ? prior : next
   const state = prior.version > next.version ? prior : next
-  if (state.inbox.received >= Math.max(prior.inbox.received, next.inbox.received) &&
+  const delivery = projected || prior.version > next.version ? prior.lastDelivery : next.lastDelivery
+  const lastDelivery = delivery && delivery.sequence > Math.max(prior.inbox.seen, next.inbox.seen) ? delivery : undefined
+  if (state.lastDelivery === lastDelivery && state.inbox.received >= Math.max(prior.inbox.received, next.inbox.received) &&
       state.inbox.seen >= Math.max(prior.inbox.seen, next.inbox.seen)) return state
-  return { ...state, inbox: { ...state.inbox, received: Math.max(prior.inbox.received, next.inbox.received),
+  return { ...state, lastDelivery, inbox: { ...state.inbox, received: Math.max(prior.inbox.received, next.inbox.received),
     seen: Math.max(prior.inbox.seen, next.inbox.seen) } }
 }
 

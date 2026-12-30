@@ -51,6 +51,7 @@ export const inkReceived = z.strictObject({
 })
 export type InkReceived = z.infer<typeof inkReceived>
 export type InkInbox = { epoch: number; received: number; seen: number }
+export type InkDeliveryNotice = { sequence: number; at: string; kind: 'ack' | 'message' | 'reminder' | 'result' | 'attention'; body?: string }
 export const inkReaction = z.strictObject({ epoch: version, target: source, revision: version, emoji: emoji.nullable() })
 export type InkReaction = z.infer<typeof inkReaction>
 export type InkTag = { revision: number; emoji: string | null; question?: string }
@@ -188,6 +189,8 @@ export type InkTurn = {
   withdrawing?: true
   replyTo?: InkSource
   resultOf?: string
+  /** Independent model delivery; its originating user turn, when visible on this page. */
+  modelMessageOf?: string
   answeredBy?: string
   activity?: InkActivity
   reactions?: Partial<Record<InkSource['side'], InkTag>>

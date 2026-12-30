@@ -13,6 +13,12 @@ export function visibleAnswer(turn: InkTurn) {
   return !!(turn.acknowledgement || !turn.pending && (turn.reply.text.trim() || turn.reply.component || turn.reply.links?.length))
 }
 
+export function hasVisibleAnswer(turns: InkTurn[], turn: InkTurn) {
+  return visibleAnswer(turn) || turns.some(row => !userTurn(row) && visibleAnswer(row) &&
+    (row.id === turn.answeredBy || row.resultOf === turn.id || row.modelMessageOf === turn.id) &&
+    (!turn.resentAt || Date.parse(row.replyAt ?? row.at) >= Date.parse(turn.resentAt)))
+}
+
 function acceptsReceipt(turn: InkTurn) {
   const { reply, pending, withdrawing } = turn
   if (withdrawing || reply.failure || reply.component?.kind === 'task' && reply.component.status === 'withdrawn') return false
@@ -38,13 +44,11 @@ export function receiptFor(turns: InkTurn[], latest: string | null, phone: boole
   if (!latest || lastUser(turns) !== latest) return
   const turn = turns.find(row => row.id === latest)
   if (!turn || !acceptsReceipt(turn) || deliveredAt && deliveredAt !== (turn.resentAt ?? turn.at)) return
-  if (!phone && (visibleAnswer(turn) || turns.some(row =>
-    (row.id === turn.answeredBy || row.resultOf === latest) && !userTurn(row) && visibleAnswer(row)))) return
   if (turn.modelReadAt && Number.isFinite(Date.parse(turn.modelReadAt)) &&
       (!turn.resentAt || Date.parse(turn.modelReadAt) >= Date.parse(turn.resentAt))) {
     return { id: latest, at: turn.modelReadAt, label: '已读' }
   }
-  if (deliveredAt) return { id: latest, at: deliveredAt, label: '已送达' }
+  if (deliveredAt && (phone || !hasVisibleAnswer(turns, turn))) return { id: latest, at: deliveredAt, label: '已送达' }
 }
 
 export function timeOf(turn: InkTurn, side: InkSource['side']) {

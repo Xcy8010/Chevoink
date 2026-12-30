@@ -53,6 +53,7 @@ Before substantive development and before any actual commit, push or merge, foll
 - Show truthful argument-preparation/execution/cancelling activity and clear it on termination. Do not leave loading cursors in old text.
 - Show a preparation card from the first tool-argument frame and upgrade it in place by callId. Preparation is neither authorized execution nor a saved workspace change. Keep only bounded latest previews for reconnects, not a persisted copy of every body snapshot; clear previews at step boundaries, pauses and results.
 - Narrow icon-only controls retain accessible labels, tooltips and keyboard focus. Respect reduced motion.
+- Every new page, full-screen panel and overlay must accommodate top and bottom safe areas: use actual WindowInsets in native shells and the shared project CSS safe-area variables (such as `--safe-top` and `--safe-bottom`) on the Web. Extend backgrounds naturally into system bars to match the actual surface, keep touch controls, keyboards and bottom gestures unobstructed, and never hard-code device bar heights or consume the same inset twice. Verify phone/tablet portrait and landscape, light/dark themes, and keyboard opening and dismissal.
 - Cover Work/IDE/mobile, narrow widths, collapsed combinations, drag, scroll, focus, cancellation and queues. DOM tests are not real-browser/device performance acceptance.
 
 ## 4. Agent execution, recovery and cancellation

@@ -26,6 +26,7 @@ import {
 import { storeAgentAttachment } from '../lib/agent-attachment-storage.js'
 import { parseAgentStartRequest } from '../lib/agent/start-request-validation.js'
 import { requireSessionUserId } from '../lib/auth-session.js'
+import { agentNoticeQuery, listAgentNotifications } from '../lib/agent/notification-feed.js'
 import { getStoredExport } from '../lib/export-store.js'
 import { getDurableExport } from '../lib/agent/runtime-export-download.js'
 import { hasActiveRunInSession } from '../lib/agent/active-runs.js'
@@ -323,6 +324,16 @@ router.post('/sessions/search', async (req: Request, res: Response): Promise<voi
   } catch (error) {
     sendRouteError(res, requestId, error)
   }
+})
+
+router.get('/notifications', async (req: Request, res: Response): Promise<void> => {
+  const requestId = createRequestId()
+  res.setHeader('Cache-Control', 'private, no-store')
+  try {
+    const userId = requireSessionUserId(req)
+    const query = parseBody(agentNoticeQuery, req.query, '请检查通知读取位置。')
+    res.status(200).json(buildSuccess(requestId, await listAgentNotifications(userId, query)))
+  } catch (error) { sendRouteError(res, requestId, error) }
 })
 
 router.get('/sessions/run-status', async (req: Request, res: Response): Promise<void> => {

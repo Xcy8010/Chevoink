@@ -2,11 +2,11 @@
    confirmation that the system status bar is hidden. */
 .studio-tablet-status {
   margin-inline-start: auto;
-  margin-inline-end: max(6px, var(--safe-right,0px));
+  padding-inline: 12px max(15px, var(--safe-right,0px));
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 12px;
+  gap: 10px;
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
@@ -14,9 +14,18 @@
   line-height: 1;
   white-space: nowrap;
 }
-.studio-tablet-status svg { width: 16px; height: 16px; stroke-width: 1.7; }
-.studio-tablet-battery { display: inline-flex; align-items: center; gap: 5px; }
-.studio-tablet-battery svg { width: 19px; height: 17px; }
+.studio-tablet-status time { letter-spacing: .12px; }
+.studio-tablet-status svg { width: 17px; height: 17px; flex: none; }
+.studio-tablet-battery { display: inline-flex; align-items: center; gap: 4px; }
+.studio-tablet-battery svg { width: 25px; height: 15px; }
+.studio-tablet-battery span { font-size: 11px; }
+.studio-tablet-charge {
+  fill: currentColor;
+  stroke: var(--studio-sidebar-bg, var(--app-bg));
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
 
 /* Native geometry reports only the part of the top inset still overlapping
    the WebView. A fitted old shell reports zero, and a hidden bar may leave
@@ -24,7 +33,7 @@
 html[data-studio-android] .studio-desktop-shell .studio-web-caption {
   --tablet-caption-top: max(0px, var(--safe-top, 0px));
   padding-block-start: var(--tablet-caption-top);
-  height: calc(36px + var(--tablet-caption-top));
+  height: calc(var(--tablet-command-row, 36px) + var(--tablet-caption-top));
 }
 html[data-studio-android] body:has(.studio-desktop-shell .studio-web-caption) .studio-settings-page {
   top: calc(36px + max(0px, var(--safe-top, 0px)));

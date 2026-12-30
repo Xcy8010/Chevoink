@@ -208,3 +208,40 @@ it('names the new work from the selected manuscript or export archive', () => {
   expect(importNovelTitle('长街夜雨.v2.MD')).toBe('长街夜雨.v2')
   expect(importNovelTitle('长'.repeat(100) + '.doc')).toHaveLength(80)
 })
+
+
+it.each([
+  ['Android tablet landscape', 'Android ChevoinkApp/1.0.21', 1280, 800, true],
+  ['Android tablet portrait', 'Android ChevoinkApp/1.0.21', 800, 1280, true],
+  ['Android native phone', 'Android ChevoinkApp/1.0.21', 390, 844, false],
+  ['Android tablet browser', 'Android Chrome/143.0.0.0', 1280, 800, false],
+  ['Windows desktop', 'Windows ChevoinkDesktop/1.0.21', 1440, 900, false],
+] as const)('only omits displayed menu chords on native tablets (%s), while keeping keyboard and touch actions', (_case, ua, width, height, hidden) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua)
+  vi.spyOn(window.screen, 'width', 'get').mockReturnValue(width)
+  vi.spyOn(window.screen, 'height', 'get').mockReturnValue(height)
+  const onOpenMeta = vi.fn(), onImport = vi.fn(), onWorkspaceSidebarToggle = vi.fn(), onDismissTransient = vi.fn()
+  const { container } = render(<MemoryRouter><StudioCommandBar {...commandProps}
+    onOpenMeta={onOpenMeta} onImport={onImport} onWorkspaceSidebarToggle={onWorkspaceSidebarToggle}
+    onDismissTransient={onDismissTransient} /></MemoryRouter>)
+  const menu = screen.getByRole('button', { name: '作品' })
+  expect(menu.getAttribute('title')).toBe(hidden ? null : 'Alt+W')
+  expect(screen.getByRole('button', { name: '展开左侧栏' }).getAttribute('title')?.includes('Ctrl+B')).toBe(!hidden)
+  expect(container.querySelectorAll('.desktop-history-tip kbd')).toHaveLength(hidden ? 0 : 2)
+  expect(screen.getByRole('button', { name: '后退' }).getAttribute('aria-keyshortcuts')).toBe('Control+[')
+  fireEvent.keyDown(window, { key: 'w', altKey: true })
+  expect(menu.getAttribute('aria-expanded')).toBe('true')
+  expect(screen.getByRole('button', { name: '新建作品' }).textContent?.includes('Ctrl+Alt+Shift+N')).toBe(!hidden)
+  const importButton = screen.getByRole('button', { name: '一键导入' })
+  fireEvent.click(importButton)
+  const current = screen.getByRole('button', { name: '在当前作品内导入' })
+  expect(current.textContent?.includes('Ctrl+Alt+I')).toBe(!hidden)
+  fireEvent.click(current)
+  expect(onImport).toHaveBeenCalledExactlyOnceWith('current')
+  fireEvent.keyDown(window, { key: 'm', ctrlKey: true, altKey: true })
+  expect(onOpenMeta).toHaveBeenCalledTimes(1)
+  fireEvent.keyDown(window, { key: 'b', ctrlKey: true })
+  expect(onWorkspaceSidebarToggle).toHaveBeenCalledTimes(1)
+  fireEvent.keyDown(window, { key: '[', ctrlKey: true })
+  expect(onDismissTransient).toHaveBeenCalledTimes(1)
+})

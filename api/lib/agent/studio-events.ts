@@ -1,6 +1,6 @@
 import type { AgentStreamEvent } from '../../../shared/contracts/agent-events.js'
 
-export type StudioChange = { novelId?: string; sessionId?: string; library?: true; created?: true }
+export type StudioChange = { novelId?: string; sessionId?: string; library?: true; created?: true; runId?: string; throughSeq?: number }
 export type StudioSession = { userId: string; novelId: string; sessionId: string }
 type Listener = (userId: string, change: StudioChange) => void
 
@@ -28,10 +28,11 @@ function firstReceipt(owner: string, change: StudioChange, receipt: string) {
 export function studioCommitted(owner: string, change: StudioChange, receipt?: string) {
   if (!listeners.size || !owner || !change.novelId || !identifier.test(change.novelId)
     || change.sessionId !== undefined && !identifier.test(change.sessionId)) return
-  const { novelId, sessionId, library, created } = change
+  const { novelId, sessionId, library, created, runId, throughSeq } = change
   if (receipt && !firstReceipt(owner, change, receipt)) return
   const hint = { novelId, ...(sessionId && { sessionId }), ...(library === true && { library }),
-    ...(created === true && library === true && { created }) }
+     ...(created === true && library === true && { created }),
+    ...(runId && identifier.test(runId) && Number.isSafeInteger(throughSeq) && throughSeq! > 0 && { runId, throughSeq }) }
   for (const listener of listeners) {
     try { listener(owner, hint) } catch { /* A disconnected subscriber cannot undo the commit. */ }
   }
@@ -59,11 +60,14 @@ export function studioEventsCommitted(scope: StudioSession | undefined, events: 
   if (!listeners.size || !scope) return
   let changed = false
   let library = false
+  let activity: { runId: string; throughSeq: number } | undefined
   for (const event of events) {
     if (event.type === 'tool.result') {
       if (!event.ok) continue
       if (libraryTools.has(event.toolName) || !durable && bookTools.has(event.toolName)) library = true
       else if (durable || event.toolName !== 'session_rename') continue
+    } else if (event.type === 'text.final') {
+      if (event.asReasoning || !event.text.trim()) continue
     } else if (event.type === 'run.finished') {
       if (event.deletedNovelId === scope.novelId) library = true
     } else if (event.type === 'tool.call') {
@@ -74,7 +78,12 @@ export function studioEventsCommitted(scope: StudioSession | undefined, events: 
       (event.type !== 'run.started' || durable)) continue
     const source = sources?.get(event.seq)
     const key = source ? 'outbox:' + source : 'event:' + event.runId + ':' + event.seq
-    if (firstReceipt(scope.userId, scope, key)) changed = true
+    if (firstReceipt(scope.userId, scope, key)) {
+      changed = true
+      if (event.type === 'text.final' || event.type === 'run.finished' || event.type === 'permission.ask' ||
+          event.type === 'run.question_wait' || event.type === 'tool.call' && event.toolName === 'ask_user')
+        activity = { runId: event.runId, throughSeq: event.seq }
+    }
   }
-  if (changed) studioCommitted(scope.userId, { novelId: scope.novelId, sessionId: scope.sessionId, ...(library && { library: true }) })
+  if (changed) studioCommitted(scope.userId, { novelId: scope.novelId, sessionId: scope.sessionId, ...(library && { library: true }), ...activity })
 }

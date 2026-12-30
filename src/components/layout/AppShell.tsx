@@ -14,7 +14,7 @@ import { BookOpen, Compass, FileText, LoaderCircle, LogOut, MessageSquareMore, S
 import { requestJson } from '@/app/api-client'
 import { useToast } from '@/components/ui/toast-context'
 import { MessageUnreadContext } from './message-unread-context'
-import { usePocketViewport } from '@/lib/handheld'
+import { useNativeAndroidTabletLandscape, usePocketViewport } from '@/lib/handheld'
 import { useDesktopStudioLayout } from '@/features/studio/components/use-workspace-layout'
 import { StudioRailContext } from './studio-rail-context'
 import SiteRail from './SiteRail'
@@ -110,6 +110,7 @@ export default function AppShell({ title, description, children }: AppShellProps
   const [headerFocus, setHeaderFocus] = useState<'search' | 'controls' | null>(null)
   const desktopStudio = useDesktopStudioLayout()
   const studioPocket = usePocketViewport()
+  const nativeTabletLandscape = useNativeAndroidTabletLandscape()
   useLayoutEffect(() => {
     const root = document.documentElement
     // Narrow web clients preserve their previous media-sized pocket styles.
@@ -329,6 +330,8 @@ export default function AppShell({ title, description, children }: AppShellProps
     <div
       data-app-shell
       data-studio-route={isStudioRoute || undefined}
+      data-native-tablet-landscape={nativeTabletLandscape || undefined}
+      data-site-offline={!online || undefined}
       // 壳高随软键盘收缩（iOS 等不缩小布局视口的浏览器），消息输入栏、评论框等随之被顶到键盘上方
       className="flex h-[calc(100dvh-var(--keyboard-inset,0px))] flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]"
       data-site-header-hidden={headerHidden}

@@ -116,7 +116,7 @@ export default function SettingsPage() {
   const [privacySubmittingKey, setPrivacySubmittingKey] = useState<keyof PrivacySettings | null>(null)
   /** 检测更新：仅 APP 壳内使用 */
   const [updateChecking, setUpdateChecking] = useState(false)
-  const { available: startupUpdate, beginManualUpdate } = useStartupPrompt()
+  const { available: startupUpdate, beginManualUpdate, requestMandatoryUpdate } = useStartupPrompt()
   const [manualUpdate, setAvailableUpdate] = useState<VersionManifest | null>()
   const availableUpdate = manualUpdate !== undefined ? manualUpdate : startupUpdate?.platform === 'android' ? startupUpdate.manifest : null
   const updateInvoker = useRef<HTMLButtonElement | null>(null)
@@ -212,7 +212,7 @@ export default function SettingsPage() {
 
       if (result.status === 'update') {
         setAvailableUpdate(result.manifest)
-        setOpenDialog({ kind: 'update' })
+        if (!requestMandatoryUpdate(result.manifest)) setOpenDialog({ kind: 'update' })
       } else {
         setAvailableUpdate(null)
         toast.success('当前已是最新版本')

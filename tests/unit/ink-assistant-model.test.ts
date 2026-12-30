@@ -131,3 +131,61 @@ it.each(['original', 'late', 'legacy'])('keeps protected writing instructions ou
   expect(bodies.join('')).not.toContain(secret)
   expect(review).not.toHaveProperty('review')
 })
+
+it('stores an actual streamed model read in the original pending turn before final provider usage; never debits on its first event', async () => {
+  const f = fixture()
+  await f.adopt()
+  const db = { aiModelConfig: { findFirst: async () => ({
+    modelName: f.state.tariff!.model, baseUrl: 'https://yunshu.chevolink.com/v1', apiKeyCiphertext: 'fixture', provider: 'fixture',
+  }) } }
+  f.model.prepare.mockImplementationOnce(draft => managedInkModel(db as never).prepare(draft))
+  let control!: ReadableStreamDefaultController<Uint8Array>
+  const network = new ReadableStream<Uint8Array>({ start(c) { control = c } })
+  const response = new Response(network, { headers: { 'content-type': 'text/event-stream', 'X-Oneapi-Request-Id': id } })
+  Object.defineProperty(response, 'url', { value: url })
+  request.mockReset().mockResolvedValueOnce({ response, close: vi.fn(async () => {}) })
+  const input = command({ kind: 'chat', text: '你好，小墨' })
+  const promise = f.service.execute('a', input)
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+  expect(request.mock.calls[0][2]).toMatchObject({ stream: true, stream_options: { include_usage: true } })
+  expect((await f.boot().view('a')).turns.at(-1)).toMatchObject({ id: input.id, pending: true })
+  expect((await f.view()).turns.at(-1)?.modelReadAt).toBeUndefined()
+  const encoder = new TextEncoder()
+  const send = (data: unknown) => control.enqueue(encoder.encode('data: ' + JSON.stringify(data) + '\n\n'))
+  send({ id: 'actual-model-id', choices: [{ delta: { role: 'assistant' } }] })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect((await f.view()).turns.at(-1)?.modelReadAt).toBeUndefined()
+  f.state.now += 1000
+  send({ id: 'actual-model-id', choices: [{ delta: { content: '你好' } }] })
+  await vi.waitFor(async () => expect((await f.boot().view('a')).turns.at(-1)?.modelReadAt).toBe(new Date(f.state.now).toISOString()))
+  const read = (await f.view()).turns.at(-1)!
+  expect(read).toMatchObject({ id: input.id, pending: true, modelReadAt: new Date(f.state.now).toISOString() })
+  expect(f.store.read().charges).toHaveLength(0)
+  expect(f.store.read().account.budget.hold).toMatchObject({ stream: true, request: input.id })
+  f.state.now += 1000
+  send({ id: 'actual-model-id', choices: [{ delta: { content: '呀。' }, finish_reason: 'stop' }] })
+  send({ id: 'actual-model-id', choices: [], usage: { prompt_tokens: 11, completion_tokens: 7 } })
+  control.enqueue(encoder.encode('data: [DONE]\n\n'))
+  expect(await promise).toMatchObject({ text: '你好呀。' })
+  expect((await f.view()).turns.at(-1)).toMatchObject({ id: input.id, modelReadAt: read.modelReadAt, reply: { text: '你好呀。' } })
+  expect(f.store.read().charges).toHaveLength(1)
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('falls back once to known non-streaming only after a complete unsupported-stream refusal', async () => {
+  const f = fixture()
+  await f.adopt()
+  const db = { aiModelConfig: { findFirst: async () => ({
+    modelName: f.state.tariff!.model, baseUrl: 'https://yunshu.chevolink.com/v1', apiKeyCiphertext: 'fixture', provider: 'fixture',
+  }) } }
+  f.model.prepare.mockImplementation(draft => managedInkModel(db as never).prepare(draft))
+  const close = vi.fn(async () => {})
+  const denied = new Response(JSON.stringify({ error: { message: 'Unsupported parameter: stream_options', param: 'stream_options' } }), { status: 400 })
+  const accepted = new Response(JSON.stringify({ id: 'one-receipt', usage: { prompt_tokens: 10, completion_tokens: 5 },
+    choices: [{ finish_reason: 'stop', message: { content: '您好。' } }] }), { status: 200 })
+  request.mockReset().mockResolvedValueOnce({ response: denied, close }).mockResolvedValueOnce({ response: accepted, close })
+  expect((await f.say('你好')).text).toBe('您好。')
+  expect(request.mock.calls.map(call => call[2].stream)).toEqual([true, false])
+  expect(f.store.read().charges).toHaveLength(1)
+  expect((await f.view()).turns.at(-1)?.modelReadAt).toBeTruthy()
+})

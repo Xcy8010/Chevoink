@@ -27,6 +27,9 @@ describe('structured assistant conversation delivery', () => {
     const early = await f.boot().view('a')
     const message = early.turns.at(-1)!
     expect(message.reply.text).toBe('嗯，我先看看你这个构思。')
+    expect(message.modelMessageOf).toBe(first.id)
+    expect(message.replyTo).toBeUndefined()
+    expect(message.resultOf).toBeUndefined()
     expect(early.turns.find(row => row.id === first.id)?.pending).toBeTruthy()
     expect(early.unread.at(-1)?.key).toBe(message.id + ':ink')
     await f.boot().seen('a', { epoch: early.epoch, through: early.inbox.received })

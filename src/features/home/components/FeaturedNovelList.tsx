@@ -16,7 +16,7 @@ export default function FeaturedNovelList({ novels }: { novels: NovelCard[] }) {
           更多<ChevronRight size={14} />
         </Link>
       </div>
-      <div className="rail-scroll flex gap-5 pb-2 md:grid md:grid-cols-2 md:gap-x-10 md:gap-y-7">
+      <div className="home-featured-grid rail-scroll flex gap-5 pb-2 md:grid md:grid-cols-2 md:gap-x-10 md:gap-y-7">
         {novels.map(novel => (
           <Link key={novel.id} to={`/novel/${novel.id}`} className="group flex w-[85%] min-w-0 shrink-0 snap-start gap-4 md:w-full md:gap-5">
             <div className="w-[84px] shrink-0 motion-safe:transition-transform motion-safe:group-hover:-translate-y-1 md:w-[104px]">

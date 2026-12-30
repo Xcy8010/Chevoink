@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from 'react'
 import BannerCarousel from '@/features/home/components/BannerCarousel'
 import CategoryNav from '@/features/home/components/CategoryNav'
 import CategoryNovelSection from '@/features/home/components/CategoryNovelSection'
@@ -7,8 +8,9 @@ import HotPostsRail from '@/features/home/components/HotPostsRail'
 import LatestUpdatesList from '@/features/home/components/LatestUpdatesList'
 import RankingBoard from '@/features/home/components/RankingBoard'
 import type { HomeData } from '@/features/home/useHomeData'
+import './home-tablet.css'
 
-/** 平板端首页：单列扁平排版，书封网格 + 双列榜单 */
+/** 平板首页：按实际内容宽度适配，保留一个数据和交互树。 */
 export default function HomeTabletLayout({
   data,
   activeCategory,
@@ -18,9 +20,19 @@ export default function HomeTabletLayout({
   activeCategory: string
   onSelectCategory: (category: string) => void
 }) {
+  const page = useRef<HTMLDivElement>(null)
+  const [wideRanking, setWideRanking] = useState(false)
+  useLayoutEffect(() => {
+    const node = page.current!
+    const update = () => setWideRanking(node.clientWidth >= 800)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
   return (
-    <div className="animate-fade-in-up space-y-8">
-      <div className="space-y-4">
+    <div ref={page} className="home-tablet animate-fade-in-up" data-home-tablet>
+      <div className="home-tablet-hero">
         <BannerCarousel novels={data.bannerNovels} />
         <CategoryNav categories={data.categories} activeCategory={activeCategory} onSelect={onSelectCategory} />
       </div>
@@ -34,10 +46,12 @@ export default function HomeTabletLayout({
         fresh={data.rankingNew}
         finished={data.rankingFinished}
         visibleCount={5}
-        variant="columns"
+        variant={wideRanking ? 'columns' : 'tabs'}
       />
-      <LatestUpdatesList novels={data.latestUpdated} maxItems={8} />
-      <HotPostsRail posts={data.hotPosts} />
+      <div className="home-tablet-news" data-paired={Boolean(data.latestUpdated.length && data.hotPosts.length)}>
+        <LatestUpdatesList novels={data.latestUpdated} maxItems={8} />
+        <HotPostsRail posts={data.hotPosts} />
+      </div>
     </div>
   )
 }

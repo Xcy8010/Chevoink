@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react'
 import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 
-import { checkAppUpdate, type VersionManifest } from '@/lib/app-update'
+import { checkAppUpdate, requiresAndroidUpdate, type VersionManifest } from '@/lib/app-update'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { checkDesktopUpdate, getDesktopInfo, type DesktopUpdate } from '@/lib/desktop-update'
 import { isNativeApp } from '@/lib/native-app'
@@ -33,6 +33,8 @@ export function createStartupPrompt(
     available: null,
   }))
   let started = false
+  let failed = false
+  let checking = false
   let manualUpdateRequested = false
   let automaticUpdateOpen = false
 
@@ -44,8 +46,20 @@ export function createStartupPrompt(
     return true
   }
 
+  function requestMandatoryUpdate(manifest: VersionManifest) {
+    if (!requiresAndroidUpdate(manifest)) return false
+    const available: UpdateOffer = { platform: 'android', manifest }
+    // A verified mandatory update is not counted as an optional startup notice.
+    // A manual check or a slow response must not silently consume it.
+    store.setState(automaticUpdateOpen
+      ? { available }
+      : { available, phase: 'update' })
+    return true
+  }
+
   function beginManualUpdate() {
-    if (automaticUpdateOpen) return false
+    const current = store.getState().available
+    if (automaticUpdateOpen || current?.platform === 'android' && requiresAndroidUpdate(current.manifest)) return false
     manualUpdateRequested = true
     if (store.getState().phase === 'update') store.setState({ phase: 'announcement' })
     return true
@@ -56,24 +70,45 @@ export function createStartupPrompt(
   }
 
   function start() {
-    if (!check || started) return
+    if (!check || started || checking) return
     started = true
+    failed = false
+    checking = true
     const deadline = performance.now() + UPDATE_WAIT_MS
     const allowAnnouncement = () => {
       if (store.getState().phase === 'checking') store.setState({ phase: 'announcement' })
     }
     const timer = setTimeout(allowAnnouncement, UPDATE_WAIT_MS)
     void Promise.resolve().then(check).then(available => {
+      if (available?.platform === 'android' && requestMandatoryUpdate(available.manifest)) return
       const phase = store.getState().phase
       if (phase === 'checking') {
         store.setState({ available, phase: available && !manualUpdateRequested && performance.now() < deadline ? 'update' : 'announcement' })
       } else if (available) {
         store.setState({ available })
       }
-    }).catch(allowAnnouncement).finally(() => clearTimeout(timer))
+    }).catch(() => { failed = true; allowAnnouncement() }).finally(() => { checking = false; clearTimeout(timer) })
   }
 
-  return { store, claim, start, beginManualUpdate, closeAutomaticUpdate }
+  function retryFailedCheck() {
+    if (!failed || checking) return
+    started = false
+    start()
+  }
+
+  // One check per genuine foreground transition; never revive an already
+  // consumed optional startup prompt or recheck a known mandatory offer.
+  function refreshMandatoryUpdate() {
+    const current = store.getState().available
+    if (!check || checking || current?.platform === 'android' && requiresAndroidUpdate(current.manifest)) return
+    if (failed) { retryFailedCheck(); return }
+    checking = true
+    void Promise.resolve().then(check).then(available => {
+      if (available?.platform === 'android') requestMandatoryUpdate(available.manifest)
+    }).catch(() => { failed = true }).finally(() => { checking = false })
+  }
+
+  return { store, claim, start, beginManualUpdate, closeAutomaticUpdate, requestMandatoryUpdate, retryFailedCheck, refreshMandatoryUpdate }
 }
 
 export function createBrowserStartupPrompt() {
@@ -141,10 +176,10 @@ export function createBrowserStartupPrompt() {
 }
 
 export const StartupPromptContext = createContext<ReturnType<typeof createStartupPrompt> | null>(null)
-const outsideProvider = { ...createStartupPrompt(null, false, () => {}), claim: () => true }
+const outsideProvider = { ...createStartupPrompt(null, false, () => {}), claim: () => true, requestMandatoryUpdate: () => false }
 
 export function useStartupPrompt() {
   const prompt = useContext(StartupPromptContext) ?? outsideProvider
   const state = useStore(prompt.store)
-  return { ...state, claim: prompt.claim, beginManualUpdate: prompt.beginManualUpdate, closeAutomaticUpdate: prompt.closeAutomaticUpdate }
+  return { ...state, claim: prompt.claim, beginManualUpdate: prompt.beginManualUpdate, closeAutomaticUpdate: prompt.closeAutomaticUpdate, requestMandatoryUpdate: prompt.requestMandatoryUpdate }
 }

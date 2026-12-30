@@ -2,6 +2,7 @@ import { StudioPresence } from '@/features/studio/components/StudioPresence'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Check, ChevronDown, Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { isNativeAndroidTablet } from '@/lib/handheld'
 
 type Perspective = 'work' | 'ide'
 type MenuProps = {
@@ -66,7 +67,7 @@ export default function StudioSidebarHeader({ actions, onSearch, ...mode }: Menu
   return <div className="flex h-12 shrink-0 items-center gap-1 px-3" data-studio-sidebar-header>
     <div className="min-w-0 flex-1"><StudioPerspectiveMenu {...mode} /></div>
     {actions}
-    <button type="button" onClick={onSearch} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]" aria-label="搜索作品与任务" title="搜索（Ctrl+K）">
+    <button type="button" onClick={onSearch} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]" aria-label="搜索作品与任务" title={isNativeAndroidTablet() ? "搜索" : "搜索（Ctrl+K）"}>
       <Search aria-hidden="true" className="h-4 w-4" />
     </button>
   </div>

@@ -4,6 +4,9 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useAppNavigationType } from '@/app/navigation-type'
 import { agentMarkUrl } from '@/lib/brand-assets'
 import { MessageUnreadContext } from './message-unread-context'
+import { useShellStore } from '@/store/useShellStore'
+import { useInk } from '@/features/ink-assistant/ink-context'
+import { useAgentUnread } from '@/features/notifications/agent-unread'
 
 const desktopDestinations = [
   { to: '/', name: '首页', icon: House },
@@ -24,6 +27,10 @@ export function DesktopDestinationLinks({ compact = false, messagesOnly = false,
   onSelect?: () => void
 }) {
   const unread = useContext(MessageUnreadContext)
+  const owner = useShellStore(state => state.authStatus === 'authenticated' ? state.sessionUser?.id : null)
+  const ink = useInk()
+  const agentUnread = useAgentUnread(owner)
+  const studioUnread = agentUnread || Boolean(owner && ink?.owner === owner && ink.unread > 0)
   const destinations = compact
     ? desktopDestinations.filter(item => item.to !== '/settings' && (item.to === '/messages') === messagesOnly)
     : desktopDestinations
@@ -31,18 +38,19 @@ export function DesktopDestinationLinks({ compact = false, messagesOnly = false,
     <NavLink key={to} to={to} end={to === '/'} onClick={onSelect}
       className={compact ? 'studio-rail-button' : undefined}
       title={compact && !onSelect ? name : undefined} aria-label={compact ? name : undefined}
-      aria-description={unread && to === '/messages' ? `有 ${unread} 条未读消息` : undefined}>
+      aria-description={unread && to === '/messages' ? `有 ${unread} 条未读消息` : compact && to === '/studio' && studioUnread ? '创作区有未读消息' : undefined}>
       <Icon />{compact ? <span className="rail-caption">{name}</span> : name}
-      {compact && to === '/messages' && unread > 0 && <span className="rail-message-dot" aria-hidden="true" />}
+      {compact && (to === '/messages' && unread > 0 || to === '/studio' && studioUnread) && <span className="rail-message-dot" aria-hidden="true" />}
     </NavLink>
   )}</>
 }
 
-function HistoryButton({ direction, disabled, mac, onClick }: {
+function HistoryButton({ direction, disabled, mac, onClick, showShortcutHints }: {
   direction: 'back' | 'forward'
   disabled: boolean
   mac: boolean
   onClick: () => void
+  showShortcutHints: boolean
 }) {
   const id = useId()
   const back = direction === 'back'
@@ -52,11 +60,11 @@ function HistoryButton({ direction, disabled, mac, onClick }: {
   return <span className="desktop-history-action">
     <button type="button" disabled={disabled} aria-label={label} aria-describedby={id}
       aria-keyshortcuts={`${mac ? 'Meta' : 'Control'}+${key}`} onClick={onClick}><Icon /></button>
-    <span className="desktop-history-tip" id={id} role="tooltip">{label} <kbd>{mac ? '⌘' : 'Ctrl+'}{key}</kbd></span>
+    <span className="desktop-history-tip" id={id} role="tooltip">{label} {showShortcutHints && <kbd>{mac ? '⌘' : 'Ctrl+'}{key}</kbd>}</span>
   </span>
 }
 
-export function DesktopHistory({ onDismiss, blocked = false }: { onDismiss?: () => void; blocked?: boolean } = {}) {
+export function DesktopHistory({ onDismiss, blocked = false, showShortcutHints = true }: { onDismiss?: () => void; blocked?: boolean; showShortcutHints?: boolean } = {}) {
   const action = useAppNavigationType()
   const navigate = useNavigate()
   const index = window.history.state?.idx ?? 0
@@ -84,8 +92,8 @@ export function DesktopHistory({ onDismiss, blocked = false }: { onDismiss?: () 
 
   return (
     <div className="desktop-history">
-      <HistoryButton direction="back" disabled={!back} mac={mac} onClick={onDismiss ?? (() => navigate(-1))} />
-      <HistoryButton direction="forward" disabled={!forward} mac={mac} onClick={() => navigate(1)} />
+      <HistoryButton direction="back" disabled={!back} mac={mac} showShortcutHints={showShortcutHints} onClick={onDismiss ?? (() => navigate(-1))} />
+      <HistoryButton direction="forward" disabled={!forward} mac={mac} showShortcutHints={showShortcutHints} onClick={() => navigate(1)} />
     </div>
   )
 }

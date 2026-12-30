@@ -1,9 +1,11 @@
 /* A modal top layer spans the Studio chrome and keeps the chat's scroll anchor. */
 dialog.photo-room{
  --pv-control:#2c2c2e;--pv-text:#f4f4f5;--pv-dim:#bcbcbf;--pv-hover:#424244;
+ --photo-safe-top:max(0px,calc(var(--safe-top,0px) - var(--photo-viewport-top-loss,0px)));
+ --photo-safe-bottom:max(0px,calc(max(var(--bottom-bar-inset,0px),var(--keyboard-inset,0px)) - var(--photo-viewport-bottom-loss,0px)));
  position:fixed;inset:0;margin:0;border:0;background:transparent;box-shadow:none;
  width:100%;height:100%;max-width:none;max-height:none;overflow:hidden;
- padding:0 8px max(20px,env(safe-area-inset-bottom));color:var(--pv-text);
+ padding:0 max(8px,var(--safe-right,0px)) max(20px,var(--photo-safe-bottom)) max(8px,var(--safe-left,0px));color:var(--pv-text);
  pointer-events:auto;isolation:isolate;color-scheme:dark;user-select:none;overscroll-behavior:none;
  font:500 14px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;text-align:left;
  -webkit-app-region:no-drag;font-synthesis-weight:none;text-shadow:none;
@@ -17,7 +19,7 @@ dialog.photo-room{
 .photo-room button{border:0;margin:0;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;white-space:nowrap;gap:6px;cursor:pointer;background:transparent;padding:0}
 .photo-room button:disabled{opacity:.42;cursor:default}
 .photo-room button:focus-visible{outline:2px solid #c7d7ef;outline-offset:2px}
-.photo-room .photo-header{position:relative;z-index:6;width:100%;display:flex;gap:5px;align-items:center;padding:max(7px,env(safe-area-inset-top)) max(0px,env(safe-area-inset-right)) 15px max(0px,env(safe-area-inset-left))}
+.photo-room .photo-header{position:relative;z-index:6;width:100%;display:flex;gap:5px;align-items:center;padding:max(7px,var(--photo-safe-top)) 0 15px}
 .photo-room .photo-btn,.photo-room .photo-primary{width:34px;height:34px;flex:none;padding:0;border-radius:999px;background:var(--pv-control)}
 .photo-room .photo-library,.photo-room .photo-zoom{padding:0 11px 0 12px;width:auto;gap:7px}
 .photo-room .photo-library{margin-right:auto}
@@ -40,7 +42,7 @@ dialog.photo-room{
 .photo-room .photo-grip{cursor:grab;touch-action:none;color:var(--pv-dim);height:32px;width:21px}
 .photo-room .photo-grip:active{cursor:grabbing}
 .photo-room .photo-grip svg{height:17px;width:17px}
-.photo-room .photo-revisions{position:absolute;z-index:4;right:14px;bottom:calc(max(20px,env(safe-area-inset-bottom)) + 64px);border-radius:18px;display:flex;background:var(--pv-control)}
+.photo-room .photo-revisions{position:absolute;z-index:4;right:max(14px,var(--safe-right,0px));bottom:calc(max(20px,var(--photo-safe-bottom)) + 64px);border-radius:18px;display:flex;background:var(--pv-control)}
 .photo-room .photo-input{position:relative;display:flex;align-items:flex-end;gap:4px;width:min(736px,100%);margin:0;min-height:44px;padding:7px 8px 7px 6px;border-radius:24px;background:#353535;color:white;border:1px solid #ffffff18}
 .photo-room .photo-input:focus-within{border-color:#ffffff3b}
 .photo-room .photo-input textarea{font-size:14px;line-height:21px;padding:3px 1px;color:#f5f5f5;min-height:28px;max-height:116px;flex:1;resize:none;scrollbar-width:thin;border:0;outline:none;box-shadow:none;min-width:0;background:none;user-select:text}
@@ -53,7 +55,7 @@ dialog.photo-room{
 .photo-room .photo-ref{position:relative;display:block;height:28px;width:28px}
 .photo-ref img{width:28px;height:28px;object-fit:cover;border-radius:6px}
 .photo-room .photo-ref svg{position:absolute;top:-4px;right:-3px;background:#161616ee;z-index:1;width:13px;height:13px;border-radius:50%}
-.photo-room .photo-pop{position:absolute;z-index:10;display:grid;gap:3px;padding:5px;min-width:128px;max-width:min(340px,calc(100% - 16px));max-height:min(450px,calc(100% - 64px));overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border-radius:15px;background:#29292b;border:1px solid #ffffff14;box-shadow:0 8px 32px #0003;animation:photo-pop .16s ease-out both}
+.photo-room .photo-pop{position:absolute;z-index:10;display:grid;gap:3px;padding:5px;min-width:128px;max-width:min(340px,calc(100% - max(8px,var(--safe-left,0px)) - max(8px,var(--safe-right,0px))));max-height:min(450px,calc(100% - max(64px,calc(var(--photo-safe-top) + var(--photo-safe-bottom) + 16px))));overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border-radius:15px;background:#29292b;border:1px solid #ffffff14;box-shadow:0 8px 32px #0003;animation:photo-pop .16s ease-out both}
 .photo-room .photo-option{padding:8px 11px;justify-content:start;border-radius:10px;min-width:0;gap:8px}
 .photo-option svg{width:15px;height:15px;margin-left:auto}
 .photo-option img{width:43px;height:34px;object-fit:cover;border-radius:6px}
@@ -68,16 +70,16 @@ dialog.photo-room{
 .photo-room .photo-pop input[type=number]{width:114px;margin-top:4px}
 .photo-fit-options{justify-content:space-between}
 .photo-room .photo-primary{width:auto;padding:0 12px;color:#181818;background:#efefef}
-.photo-notice{position:absolute;z-index:11;top:max(60px,env(safe-area-inset-top));padding:9px 15px;border-radius:18px;color:white;background:#29292bf5;max-width:90%;font-size:13px;pointer-events:none}
+.photo-notice{position:absolute;z-index:11;top:max(60px,var(--photo-safe-top));padding:9px 15px;border-radius:18px;color:white;background:#29292bf5;max-width:90%;font-size:13px;pointer-events:none}
 .picture,.attached .photo-thumb,.photo-file{cursor:zoom-in}
 .photo-thumb{border-radius:8px;overflow:hidden}
 @keyframes photo-open{from{opacity:0}to{opacity:1}}
 @keyframes photo-close{from{opacity:1}to{opacity:0}}
 @keyframes photo-pop{from{opacity:0;transform:translateY(3px) scale(.985)}to{opacity:1;transform:none}}
 @media(max-width:710px),(pointer:coarse){
- dialog.photo-room{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+ dialog.photo-room{padding-bottom:max(10px,var(--photo-safe-bottom))}
  .photo-room .photo-tools{gap:3px;margin:10px 0 12px;padding:4px 6px}
- .photo-room .photo-revisions{bottom:auto;top:max(54px,calc(42px + env(safe-area-inset-top)));right:8px}
+ .photo-room .photo-revisions{bottom:auto;top:max(54px,calc(42px + var(--photo-safe-top)));right:max(8px,var(--safe-right,0px))}
  .photo-room .photo-grip{width:14px}
  .photo-room .photo-tool{gap:3px;display:flex;flex-direction:column;font-size:11px;line-height:1.2;min-width:39px;padding:5px 6px}
  .photo-room .photo-tool svg{height:17px;width:17px}
@@ -91,11 +93,11 @@ dialog.photo-room{
  .photo-room .photo-tool{padding-inline:4px}
 }
 @media(max-height:480px){
- dialog.photo-room{padding-bottom:4px}
- .photo-room .photo-header{padding-block:4px}
+ dialog.photo-room{padding-bottom:max(4px,var(--photo-safe-bottom))}
+ .photo-room .photo-header{padding-block:max(4px,var(--photo-safe-top)) 4px}
  .photo-room .photo-tools{margin:4px auto;min-height:33px;padding-block:2px}
  .photo-room .photo-tool{flex-direction:row}
- .photo-room .photo-revisions{bottom:auto;top:50px}
+ .photo-room .photo-revisions{bottom:auto;top:max(50px,calc(46px + var(--photo-safe-top)))}
 }
 @media(prefers-reduced-motion:reduce){
  .photo-room::backdrop,.photo-room.leaving::backdrop,.photo-room .photo-pop{animation:none}

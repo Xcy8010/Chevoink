@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type PropsWithChildren } from 'react
 import { createPortal } from 'react-dom'
 import { isPhoneViewport, subscribeStudioViewport } from '@/lib/handheld'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
+import { isNativeApp, restoreNativeSystemBarsToTheme } from '@/lib/native-app'
 
 // Keep the chat's typography and button resets local. Install the rules
 // with the first visible frame, including when a cached video is ready.
@@ -21,6 +22,39 @@ export function InkShadow({ id, css, docked, children }: PropsWithChildren<{ id:
     sync()
     return () => { observer.disconnect(); release() }
   }, [])
+  // Only docked Android surfaces can own a native screen edge. Observe the
+  // actual sheet/inspector/page state, not the streaming message subtree.
+  useLayoutEffect(() => {
+    if (!root || !docked || !isNativeApp() || !/Android/i.test(navigator.userAgent)) return
+    let frame = 0
+    const refresh = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; restoreNativeSystemBarsToTheme() })
+    }
+    const observer = new MutationObserver(records => {
+      if (records.some(record => record.target === root)) bind()
+      refresh()
+    })
+    function bind() {
+      observer.disconnect()
+      observer.observe(root!, { childList: true })
+      for (const surface of root!.querySelectorAll('.sheet,.drawer,.event-stage')) {
+        observer.observe(surface, { attributes: true, attributeFilter: ['class', 'data-detail', 'data-ink-phone', 'aria-hidden', 'hidden'] })
+      }
+    }
+    const settled = (event: Event) => {
+      if (event.target instanceof Element && event.target.matches('.sheet,.drawer,.event-stage,.event-detail,.event-home,.photo-room,dialog')) refresh()
+    }
+    const events = ['transitionend', 'animationend', 'toggle', 'close']
+    bind()
+    events.forEach(event => root.addEventListener(event, settled, true))
+    refresh()
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      events.forEach(event => root.removeEventListener(event, settled, true))
+      queueMicrotask(() => restoreNativeSystemBarsToTheme())
+    }
+  }, [root, docked])
   return <div id={id} ref={host} data-ink-ui={isWindowsDesktopApp() ? 'windows' : 'studio'} data-docked={docked ? '' : undefined}>
     {/* Keep sizing rules installed through child layout cleanups that read
         the departing portrait. React removes portal siblings in tree order. */}

@@ -1,19 +1,13 @@
 import { useLayoutEffect, useRef } from 'react'
-import { isDarkColor, isNativeApp, normalizeSystemSurfaceColor, registerNativeSystemSurface, restoreNativeSystemBarsToTheme } from '@/lib/native-app'
+import { isNativeApp, readNativeSystemEdge, registerNativeSystemSurface, restoreNativeSystemBarsToTheme } from '@/lib/native-app'
 import './android-surface.css'
 
 // A drawer or sheet can meet the navigation bar without changing the header.
 // Keep the actual surface visible through Android's transparent bar.
 function bottomSurface() {
-  if (!document.querySelector('[data-studio-route]') || !document.elementsFromPoint) return null
-  const layers = document.elementsFromPoint(innerWidth / 2, innerHeight - 1)
-  for (const layer of layers) {
-    const style = getComputedStyle(layer)
-    if (style.opacity === '0') continue
-    const backgroundColor = normalizeSystemSurfaceColor(style.backgroundColor)
-    if (backgroundColor) return { backgroundColor, dark: isDarkColor(backgroundColor), studio: true as const }
-  }
-  return null
+  if (!document.querySelector('[data-studio-route]')) return null
+  const surface = readNativeSystemEdge('bottom')
+  return surface && { ...surface, studio: true as const }
 }
 
 export function useAndroidStudioSurface(route: string, page: string, drawer: boolean, settings: boolean) {

@@ -130,7 +130,7 @@ export default function CategoryNovelSection({ category }: CategoryNovelSectionP
       </div>
 
       {query.isLoading ? (
-        <div className="grid grid-cols-3 gap-x-4 gap-y-6 sm:grid-cols-4 xl:grid-cols-6">
+        <div className="home-category-grid grid grid-cols-3 gap-x-4 gap-y-6 sm:grid-cols-4 xl:grid-cols-6">
           {Array.from({ length: 6 }).map((_, index) => (
             <div key={index} className="space-y-2">
               <Skeleton className="aspect-[3/4] w-full rounded-[var(--radius-md)]" />
@@ -148,7 +148,7 @@ export default function CategoryNovelSection({ category }: CategoryNovelSectionP
           还没有「{category}」标签的作品，换个分类看看吧。
         </p>
       ) : (
-        <div className="grid grid-cols-3 gap-x-4 gap-y-6 sm:grid-cols-4 xl:grid-cols-6">
+        <div className="home-category-grid grid grid-cols-3 gap-x-4 gap-y-6 sm:grid-cols-4 xl:grid-cols-6">
           {novels.map((novel) => (
             <Link key={novel.id} to={`/novel/${novel.id}`} className="group block min-w-0">
               <NovelCover novel={novel} className="transition-transform duration-[var(--duration-normal)] group-hover:-translate-y-0.5" />

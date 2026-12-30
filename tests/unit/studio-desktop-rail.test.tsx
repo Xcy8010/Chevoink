@@ -34,11 +34,31 @@ function CurrentPath() {
   return <span aria-label="当前页面">{useLocation().pathname}</span>
 }
 
-function fixture(ide?: ComponentProps<typeof StudioDesktopRail>['ide']) {
+function fixture(ide?: ComponentProps<typeof StudioDesktopRail>['ide'], sidebarToggle?: ComponentProps<typeof StudioDesktopRail>['sidebarToggle']) {
   const open = vi.fn()
-  render(<MemoryRouter initialEntries={['/studio/example']}><StudioDesktopRail ide={ide} onOpenSettings={open} onInvite={vi.fn()} /><CurrentPath /></MemoryRouter>)
+  render(<MemoryRouter initialEntries={['/studio/example']}><StudioDesktopRail ide={ide} sidebarToggle={sidebarToggle} onOpenSettings={open} onInvite={vi.fn()} /><CurrentPath /></MemoryRouter>)
   return { open, usage: screen.getByRole('button', { name: '查看剩余额度' }), profile: screen.getByRole('button', { name: /^个人菜单/ }) }
 }
+it('places the actual tablet sidebar toggle first and removes the duplicate IDE toggle', async () => {
+  const toggle = vi.fn(), oldToggle = vi.fn()
+  fixture({ tab: 'work', open: true, onSelect: vi.fn(), onToggle: oldToggle }, { open: true, disabled: false, onToggle: toggle })
+  const rail = screen.getByRole('navigation', { name: 'Editor 工作区导航' })
+  const button = within(rail).getByRole('button', { name: '折叠左侧栏' })
+  expect(rail.firstElementChild).toBe(button)
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  expect(within(rail).queryByRole('button', { name: '收起左侧面板' })).toBeNull()
+  await userEvent.click(button)
+  await userEvent.keyboard('{Enter}')
+  expect(toggle).toHaveBeenCalledTimes(2)
+  expect(oldToggle).not.toHaveBeenCalled()
+})
+it('keeps a blocked tablet sidebar control unavailable and ordinary desktop without an extra control', () => {
+  fixture(undefined, { open: false, disabled: true, onToggle: vi.fn() })
+  expect(screen.getByRole('button', { name: '展开左侧栏' })).toHaveProperty('disabled', true)
+  cleanup()
+  fixture()
+  expect(screen.queryByRole('button', { name: /展开左侧栏|折叠左侧栏/ })).toBeNull()
+})
 it('shows the daily percentage on hover and focus without exact wallet totals', () => {
   const { open, usage, profile } = fixture()
   expect(usage.nextElementSibling).toBe(profile)

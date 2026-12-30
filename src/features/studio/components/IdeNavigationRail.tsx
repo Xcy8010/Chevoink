@@ -16,6 +16,7 @@ export type IdeRailProps = {
   onSelect: (tab: WorkInspectorTab) => void
   onToggle: () => void
   more?: boolean
+  hideToggle?: boolean
 }
 
 const navigationItems = [
@@ -27,10 +28,10 @@ const navigationItems = [
 ]
 
 /** Work and changes stay one click away, additional tools share the rail's More card. */
-export default function IdeNavigationRail({ tab, open, onSelect, onToggle, more = false }: IdeRailProps) {
+export default function IdeNavigationRail({ tab, open, onSelect, onToggle, more = false, hideToggle = false }: IdeRailProps) {
   const items = navigationItems.filter(item => (item.key === 'work' || item.key === 'changes') !== more)
   return <>
-    {!more && <button type="button" onClick={onToggle} className="studio-rail-button"
+    {!more && !hideToggle && <button type="button" onClick={onToggle} className="studio-rail-button"
       aria-label={open ? '收起左侧面板' : '展开左侧面板'}>
       {open ? <PanelLeftClose /> : <PanelLeftOpen />}
     </button>}

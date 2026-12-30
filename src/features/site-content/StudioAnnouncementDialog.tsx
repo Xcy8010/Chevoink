@@ -18,6 +18,7 @@ type Props = {
   invoker?: HTMLButtonElement | null
   onExitStart?: (viewHistory: boolean) => void
   allowReminderOptOut?: boolean
+  dismissible?: boolean
   onDismiss: (stopReminding: boolean) => void
   onHistory?: () => void
 }
@@ -32,7 +33,7 @@ function inkCalendarNumber(value: number) {
   return tens + (ones ? inkDigits[ones] : '')
 }
 
-export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt, onShown, onBeforeShow, actions, onDismiss, onHistory, onExitStart, invoker, allowReminderOptOut }: Props) {
+export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt, onShown, onBeforeShow, actions, onDismiss, onHistory, onExitStart, invoker, allowReminderOptOut, dismissible = true }: Props) {
   const updateDialog = coverTitle === '版本更新'
   const dialog = useRef<HTMLDialogElement>(null)
   const { desktop, layer } = useDesktopNoticeLayer()
@@ -76,7 +77,7 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
       const active = document.activeElement
       const editing = beforeShow.current && active instanceof HTMLElement
         && (active.isContentEditable || active.matches('textarea, input:not([type=checkbox]):not([type=radio]), [role="textbox"]'))
-      if (otherDialog || startupPending || editing || (beforeShow.current && document.hidden)) {
+      if ((dismissible && (otherDialog || editing)) || startupPending || (beforeShow.current && document.hidden)) {
         if (!observer) {
           observer = new MutationObserver(resume)
           observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden', 'aria-modal', 'inert'] })
@@ -119,10 +120,10 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
       const target = origin?.isConnected && origin !== document.body ? origin : document.querySelector<HTMLElement>('[data-studio-content-focus]')
       target?.focus({ preventScroll: true })
     }
-  }, [desktop, invoker, updateDialog])
+  }, [desktop, invoker, updateDialog, dismissible])
 
   function close(viewHistory = false, optOut = false) {
-    if (destination.current) return
+    if (!dismissible || destination.current) return
     destination.current = viewHistory ? 'history' : 'close'
     confirmedOptOut.current = optOut
     onExitStart?.(viewHistory)
@@ -151,7 +152,7 @@ export default function StudioAnnouncementDialog({ item, coverTitle, publishedAt
         <p>{item.body}</p>
       </section>
       <footer className={actions ? 'studio-announcement-actions' : undefined}>
-        {actions ? <>{actions}<button type="button" className="studio-announcement-history" onClick={() => close()}>稍后再说</button></> : <>
+        {actions ? <>{actions}{dismissible && <button type="button" className="studio-announcement-history" onClick={() => close()}>稍后再说</button>}</> : <>
         {allowReminderOptOut && <label className="studio-announcement-opt-out">
           <input type="checkbox" className="size-4 shrink-0 accent-[var(--surface-contrast)]"
             checked={stopReminding} onChange={event => setStopReminding(event.target.checked)} />

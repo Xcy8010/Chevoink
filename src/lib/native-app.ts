@@ -296,9 +296,48 @@ export function readNativeSystemSurface(element: HTMLElement): NativeSystemSurfa
   return backgroundColor ? { backgroundColor, dark: isDarkColor(backgroundColor) } : null
 }
 
+/** Sample the actually painted viewport edge, descending into open shadow roots.
+ * Never use a shadow host's underlying page color in place of its visible sheet.
+ * Transparent/translucent layers yield to the first opaque surface. */
+export function readNativeSystemEdge(edge: SystemSurfaceEdge, shadowOnly = false): NativeSystemSurfaceAppearance | null {
+  if (!document.elementsFromPoint) return null
+  const x = innerWidth / 2, y = edge === 'top' ? 0 : innerHeight - 1
+  function painted(root: Document | ShadowRoot): { color: string; shadow: boolean } | null {
+    if (!root.elementsFromPoint) return null
+    for (const layer of root.elementsFromPoint(x, y)) {
+      // Some WebViews return retargeted light-DOM ancestors from a shadow query.
+      if (root !== document && layer.getRootNode() !== root) continue
+      const style = getComputedStyle(layer)
+      if (Number(style.opacity || '1') < 1 || style.visibility === 'hidden' || style.display === 'none') continue
+      if (layer.shadowRoot) {
+        const inner = painted(layer.shadowRoot)
+        if (inner) return inner
+      }
+      const color = normalizeSystemSurfaceColor(style.backgroundColor)
+      if (!color) continue
+      if (root !== document) {
+        // A modal's retargeted backdrop is not its page surface.
+        const rect = layer.getBoundingClientRect()
+        if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue
+      }
+      return { color, shadow: root !== document }
+    }
+    return null
+  }
+  const visible = painted(document)
+  if (!visible || shadowOnly && !visible.shadow) return null
+  return { backgroundColor: visible.color, dark: isDarkColor(visible.color) }
+}
+
 function currentSystemSurface(includeBottom = true): NativeSystemSurfaceAppearance | null {
-  let top: NativeSystemSurfaceAppearance | null = null
-  let bottom: NativeSystemSurfaceAppearance | null = null
+  // Native-only sampling in the queued write. A docked shadow sheet can cover
+  // the registered Studio header/footer; ordinary pages and the reader retain
+  // their explicit owners. The synchronous browser meta path stays cheap.
+  const shadowSheet = includeBottom && isNativeApp() && document.documentElement.hasAttribute('data-studio-android') &&
+    document.querySelector('[data-ink-ui][data-docked]')
+  let top: NativeSystemSurfaceAppearance | null = shadowSheet ? readNativeSystemEdge('top', true) : null
+  const lowerShadow = shadowSheet ? readNativeSystemEdge('bottom', true) : null
+  let bottom: NativeSystemSurfaceAppearance | null = lowerShadow ? { ...lowerShadow, studio: true } : null
   for (const { edge, resolve } of Array.from(systemSurfaces.values()).reverse()) {
     if (edge === 'top') top ??= resolve()
     else if (includeBottom) bottom ??= resolve()

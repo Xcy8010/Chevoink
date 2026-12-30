@@ -159,10 +159,10 @@ export type InkStudioChange = StudioChange
 // neither author text nor a title, user id or task result crosses this stream.
 export function notifyInkStudioCommitted(userId: string, change: InkStudioChange) {
   if (!devices.has(userId)) return
-  const { novelId, sessionId, library, created } = change
+  const { novelId, sessionId, library, created, runId, throughSeq } = change
   if (!novelId && !library) return
-  const payload = JSON.stringify({ id: randomUUID(), novelId, sessionId, library, created })
-  notifyPrivate(userId, 'event: ink-studio\ndata: ' + payload + '\n\n', JSON.stringify([novelId, sessionId, library, created]))
+  const payload = JSON.stringify({ id: randomUUID(), novelId, sessionId, library, created, runId, throughSeq })
+  notifyPrivate(userId, 'event: ink-studio\ndata: ' + payload + '\n\n', JSON.stringify([novelId, sessionId, library, created, runId]))
 }
 
 export function closeConfigurationStreams() {

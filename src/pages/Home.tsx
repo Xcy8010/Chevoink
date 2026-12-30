@@ -1,5 +1,6 @@
 import { SiteAnnouncements, SiteInformation } from '@/features/site-content/public'
 import { useState } from 'react'
+import { isNativeApp } from '@/lib/native-app'
 
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
 import { HomeSkeleton } from '@/components/ui/Skeleton'
@@ -20,13 +21,15 @@ export default function Home() {
 }
 
 function HomeContent() {
-  const { device } = useDevice()
+  const { device, isTouch } = useDevice()
+  // A wide native touch window is still a tablet, not a desktop mouse UI.
+  const tablet = device === 'tablet' || device === 'desktop' && isTouch && isNativeApp()
   const { data, isLoading, isError, isFetching, refetch } = useHomeData()
   // 分类筛选：点击导航标签后在首页底部展示同标签作品，不跳发现页
   const [activeCategory, setActiveCategory] = useState('')
 
   if (isLoading) {
-    return <HomeSkeleton />
+    return <HomeSkeleton tablet={tablet} />
   }
 
   if (isError && !data) {
@@ -64,7 +67,7 @@ function HomeContent() {
     return <>{refreshNotice}<HomeMobileLayout data={data} activeCategory={activeCategory} onSelectCategory={setActiveCategory} /></>
   }
 
-  if (device === 'tablet') {
+  if (tablet) {
     return <>{refreshNotice}<HomeTabletLayout data={data} activeCategory={activeCategory} onSelectCategory={setActiveCategory} /></>
   }
 

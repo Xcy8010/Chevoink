@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useNativeSystemSurface } from '@/lib/useNativeSystemSurface'
 import { exitNativeImmersive, normalizeSystemSurfaceColor, registerNativeSystemSurface, restoreNativeSystemBarsToTheme, syncNativeSystemBars } from '@/lib/native-app'
 import { useNativeReaderImmersive } from '@/features/reader/useNativeReaderImmersive'
+import { InkShadow } from '@/features/ink-assistant/InkShadow'
 
 const color = vi.fn(async (_options: { color: string }) => {})
 const style = vi.fn(async (_options: { style: string }) => {})
@@ -95,6 +96,48 @@ describe('current system-bar surface ownership', () => {
       expect(bottom).toHaveBeenCalledOnce()
     } finally { leave() }
   })
+  it('matches the visible docked shadow page at both Android edges and restores the explicit owner on exit', async () => {
+    const appearance = vi.fn(async () => {})
+    Object.assign((window as unknown as { Capacitor: { Plugins: { ImmersiveMode: object } } }).Capacitor.Plugins.ImmersiveMode, { setSystemBarAppearance: appearance })
+    document.documentElement.setAttribute('data-studio-android', '')
+    const explicit = <><Surface background="#000000"/><Surface background="#101010" edge="bottom"/></>
+    const view = render(<>{explicit}<InkShadow id="test-shadow-surface" docked css="">
+      <section className="sheet"><div className="drawer"><div className="event-stage"><div className="event-detail"/></div></div></section>
+    </InkShadow></>)
+    const host = document.getElementById('test-shadow-surface')!
+    try {
+      await waitFor(() => expect(host.shadowRoot?.querySelector('.event-detail')).toBeTruthy())
+      const root = host.shadowRoot!, detail = root.querySelector<HTMLElement>('.event-detail')!, stage = root.querySelector<HTMLElement>('.event-stage')!, drawer = root.querySelector<HTMLElement>('.drawer')!
+      const under = document.querySelector<HTMLElement>('header')!
+      detail.style.backgroundColor = '#282828'
+      drawer.style.backgroundColor = '#000000'
+      const full = () => new DOMRect(0, 0, innerWidth, innerHeight)
+      vi.spyOn(detail, 'getBoundingClientRect').mockImplementation(full)
+      vi.spyOn(drawer, 'getBoundingClientRect').mockImplementation(full)
+      Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => [host, under] })
+      Object.defineProperty(root, 'elementsFromPoint', { configurable: true, value: () => [detail, drawer, host] })
+      await act(async () => { stage.dataset.detail = 'true' })
+      await waitFor(() => expect(appearance).toHaveBeenLastCalledWith({ color: '#282828', dark: true,
+        navigationColor: '#282828', navigationDark: true, studio: true }))
+      await act(async () => { detail.style.backgroundColor = '#ececec'; detail.dispatchEvent(new Event('transitionend', { bubbles: true })) })
+      await waitFor(() => expect(appearance).toHaveBeenLastCalledWith({ color: '#ececec', dark: false,
+        navigationColor: '#ececec', navigationDark: false, studio: true }))
+      // The returned modal is centered, not a background spanning either system bar.
+      vi.spyOn(detail, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 100, innerWidth - 40, innerHeight - 200))
+      await act(async () => { stage.removeAttribute('data-detail') })
+      await waitFor(() => expect(appearance).toHaveBeenLastCalledWith({ color: '#000000', dark: true,
+        navigationColor: '#000000', navigationDark: true, studio: true }))
+      view.rerender(explicit)
+      await waitFor(() => expect(appearance).toHaveBeenLastCalledWith({ color: '#000000', dark: true,
+        navigationColor: '#101010', navigationDark: true }))
+      expect(enter).not.toHaveBeenCalled()
+      expect(exit).not.toHaveBeenCalled()
+    } finally {
+      document.documentElement.removeAttribute('data-studio-android')
+      Reflect.deleteProperty(document, 'elementsFromPoint')
+    }
+  })
+
   it('reapplies identical colors when the studio takes and releases the bottom edge', async () => {
     const appearance = vi.fn(async () => {})
     Object.assign((window as unknown as { Capacitor: { Plugins: { ImmersiveMode: object } } }).Capacitor.Plugins.ImmersiveMode, { setSystemBarAppearance: appearance })

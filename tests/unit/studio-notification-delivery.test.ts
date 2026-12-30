@@ -95,3 +95,26 @@ it('checks the foreground window before playing and cancels delayed audio on sig
   await vi.runAllTimersAsync()
   expect(play).not.toHaveBeenCalled()
 })
+
+it('publishes an actual card without audio activation, suppresses display in the watched conversation, and relays a hidden claim once', async () => {
+  dispose()
+  const visual = vi.fn()
+  dispose = bindNotifications(owner, null, visual)
+  const item = { id: 'agent:visual', kind: 'done', avatar: 'agent', source: '任务', title: '任务完成', body: '正文', at: Date.now() } as const
+  notify(owner, { ...event, foreground: { ...item, id: event.id } })
+  expect(visual).not.toHaveBeenCalled()
+  const next = { kind: 'done', id: item.id, session: 'b', foreground: item } as const
+  focused = false
+  notify(owner, next)
+  expect(play).toHaveBeenCalledTimes(1)
+  expect(visual).not.toHaveBeenCalled()
+  focused = true
+  notify(owner, next)
+  notify(owner, next)
+  expect(visual).toHaveBeenCalledExactlyOnceWith(item)
+  expect(play).toHaveBeenCalledTimes(1)
+  saveSettings(owner, { ...defaults(), volume: 0 })
+  notify(owner, { ...next, id: 'silent', foreground: { ...item, id: 'silent' } })
+  expect(visual).toHaveBeenCalledTimes(2)
+  expect(play).toHaveBeenCalledTimes(1)
+})

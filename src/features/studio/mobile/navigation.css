@@ -43,7 +43,7 @@ html:where([data-studio-pocket]) body .studio-workspace:has(>[data-mobile-page])
  :where(html[data-studio-pocket]) .ink-switches{--section:4;position:absolute;display:grid;isolation:isolate;z-index:89;bottom:0;inset-inline:max(5.8%,var(--safe-left,0px));height:var(--ink-nav);grid-template-columns:repeat(var(--section),1fr);align-items:start;padding-top:10px;background:var(--ink-paper);transition:opacity .18s,transform .25s var(--ink-speed)}
 :where(html[data-studio-pocket]) .ink-tabs button,
  :where(html[data-studio-pocket]) .ink-switches button{display:flex;align-items:center;justify-content:center;gap:15px;position:relative;color:var(--ink-secondary);height:44px;font-size:18px;outline-offset:-2px;transition:color .2s var(--ink-fluid),transform .2s var(--ink-speed)}
-:where(html[data-studio-pocket]) .ink-switches button>span:last-child:not(.ink-unread){min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:where(html[data-studio-pocket]) .ink-switches button>span:last-child:not(.ink-symbol){min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 :where(html[data-studio-pocket]) .ink-tabs button:active,
  :where(html[data-studio-pocket]) .ink-round:active,
  :where(html[data-studio-pocket]) .ink-switches button:active,
@@ -56,7 +56,9 @@ html:where([data-studio-pocket]) body .studio-workspace:has(>[data-mobile-page])
  :where(html[data-studio-pocket]) .ink-switches>i{pointer-events:none;position:absolute;display:grid;place-items:center;z-index:-1;top:10px;left:0;width:calc(100%/var(--section));height:44px;transition:transform .26s var(--ink-speed)}
 :where(html[data-studio-pocket]) .ink-tabs>i::after,
  :where(html[data-studio-pocket]) .ink-switches>i::after{content:"";display:block;width:82%;height:100%;border-radius:26px;background:var(--ink-field)}
-:where(html[data-studio-pocket]) .ink-unread{position:absolute;background:#08aaf4;width:7px;height:7px;top:9px;left:calc(50% + 6px);border-radius:50%}
+/* A new-message dot is not a numeric inbox badge. Anchor it to the icon, not the button or label. */
+.studio-new-message-dot{display:block;inline-size:6px;block-size:6px;flex:none;border-radius:50%;background:#08aaf4;pointer-events:none}
+:where(html[data-studio-pocket]) :is(.ink-tabs,.ink-switches) .ink-symbol>.studio-new-message-dot{position:absolute;inset-block-start:-1px;inset-inline-end:-1px}
 :where(html[data-studio-pocket]) .ink-tools{
   --tile-art:url('./tool-icons.png');--tool-dock:var(--ink-nav);position:absolute;inset:0;z-index:86;padding-bottom:var(--tool-dock);
   display:flex;flex-direction:column;min-height:0;overflow:hidden;color:var(--ink-primary);background:var(--ink-paper);user-select:none;
@@ -119,7 +121,6 @@ html:where([data-studio-pocket]) body .studio-workspace:has(>[data-mobile-page])
 :where(html[data-studio-pocket]) .ink-switches>i{top:0;height:50px;width:100%}
 :where(html[data-studio-pocket]) .ink-switches>i::after{width:100%;height:47px;background:var(--ink-selected)}
 :where(html[data-studio-pocket]) .ink-switches::after{content:"";position:absolute;left:14px;right:14px;bottom:0;height:1px;background:var(--ink-frame)}
-:where(html[data-studio-pocket]) .ink-switches .ink-unread{left:35px;top:11px}
 html:where([data-studio-pocket]) body .studio-mobile-navigation:has([data-quick]){background:none!important}
 :where(html[data-studio-pocket]) #studio-mobile-navigation[data-quick]{width:min(78%,375px);border:0;border-radius:0 24px 24px 0;background:var(--ink-rail);padding-top:max(12px,var(--safe-top,0px));box-shadow:none}
 :where(html[data-studio-pocket]) #studio-mobile-navigation[data-quick] [data-studio-mobile-navigation-scroll]{padding-top:2px}

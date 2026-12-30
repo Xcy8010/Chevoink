@@ -18,4 +18,4 @@ X:<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24
 Ellipsis:<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="4.6" cy="12" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="19.4" cy="12" r="1.65"/></g></svg>,
 ChevronRight:<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 5.3 15.7 12 9 18.7"/></svg>
 }
-export function Mark({name}:{name:string}){return <span className="ink-symbol" aria-hidden="true">{icons[name]}</span>}
+export function Mark({name,unread=false}:{name:string;unread?:boolean}){return <span className="ink-symbol" aria-hidden="true">{icons[name]}{unread&&<span className="studio-new-message-dot"/>}</span>}

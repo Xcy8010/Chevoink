@@ -859,3 +859,81 @@ it('selects active work in the same owner and epoch before paging the journal', 
       expect((await tx.taskRows(Date.now())).map(e => e.turn.id)).toEqual([active])
     })
   }))
+
+it('commits the first streamed model read to the same pending owner turn, notifying the other device before any charge', () =>
+  temporaryJournal(async (tx, local) => {
+    const f = fixture(), notified = vi.fn(), store = postgresInkStore(local, notified)
+    const boot = () => createInkService({ ...f, store, now: () => f.state.now })
+    const service = boot()
+    for (const owner of ['a', 'b']) await service.execute(owner, command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+    const input = command({ kind: 'chat', text: '你好，小墨。' })
+    let reached!: () => void, beginRead!: () => void, markCommitted!: () => void, finish!: () => void
+    const pending = new Promise<void>(resolve => { reached = resolve })
+    const allowRead = new Promise<void>(resolve => { beginRead = resolve })
+    const afterRead = new Promise<void>(resolve => { markCommitted = resolve })
+    const allowFinish = new Promise<void>(resolve => { finish = resolve })
+    Object.assign(f.post, { stream: true })
+    f.post.mockImplementationOnce(async (link, read) => {
+      await link?.('1'.repeat(23) + 'x'.repeat(16))
+      reached()
+      await allowRead
+      await read?.()
+      markCommitted()
+      await allowFinish
+      return receipt('你好。')
+    })
+    const counts = () => tx.$queryRaw`SELECT COUNT(*)::int AS n FROM ink_assistant_charges WHERE owner = 'a'`
+    const response = service.execute('a', input)
+    try {
+      await pending
+      expect((await boot().view('a')).turns.at(-1)?.modelReadAt).toBeUndefined()
+      expect(await counts()).toEqual([{ n: 0 }])
+      const frames = notified.mock.calls.length
+      f.state.now += 1000
+      beginRead()
+      await afterRead
+      expect((await boot().view('a')).turns.at(-1)).toMatchObject({ id: input.id, pending: true, modelReadAt: iso(1000) })
+      expect((await boot().view('b')).turns.every(t => t.id !== input.id)).toBe(true)
+      expect(await counts()).toEqual([{ n: 0 }])
+      expect(notified.mock.calls.slice(frames)).toEqual([['a']])
+      expect(await store.control('a', async journal => journal.account.budget.hold?.stream)).toBe(true)
+      f.state.now += 1000
+    } finally {
+      beginRead()
+      finish()
+      await response
+    }
+    expect((await boot().view('a')).turns.at(-1)).toMatchObject({ id: input.id, modelReadAt: iso(1000), reply: { text: '你好。' } })
+    expect(await counts()).toEqual([{ n: 1 }])
+    expect(f.post).toHaveBeenCalledOnce()
+  }))
+
+it('recovers an interrupted streamed charge from the original persisted transport without replaying the model', () =>
+  temporaryJournal(async (tx, local) => {
+    const f = fixture(), store = postgresInkStore(local)
+    const boot = () => createInkService({ ...f, store, now: () => f.state.now })
+    const service = boot()
+    await service.execute('a', command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+    const input = command({ kind: 'chat', text: '你好。' })
+    const id = '1'.repeat(23) + 'x'.repeat(16)
+    Object.assign(f.post, { stream: true })
+    f.post.mockImplementationOnce(async (link, read) => {
+      await link?.(id)
+      await read?.()
+      throw Error('interrupted after first real model event')
+    })
+    await service.execute('a', input)
+    const hold = await store.control('a', async journal => journal.account.budget.hold!)
+    expect(hold).toMatchObject({ request: input.id, stream: true, phase: 'unresolved', gateway: { id } })
+    const charges = () => tx.$queryRaw`SELECT COUNT(*)::int AS n FROM ink_assistant_charges WHERE owner = 'a'`
+    expect(await charges()).toEqual([{ n: 0 }])
+    f.state.now += 130_000
+    f.model.recover.mockResolvedValue({ id, kind: 'usage', quota: 91, usage: { input: 10, output: 5, read: 0, shortWrite: 0, hourWrite: 0 } })
+    await boot().review('a')
+    await boot().review('a')
+    expect(f.model.recover).toHaveBeenCalledExactlyOnceWith({ id, model: hold.tariff.model,
+      routeRevision: hold.tariff.routeRevision, dispatchedAt: hold.dispatchedAt, stream: true })
+    expect(await charges()).toEqual([{ n: 1 }])
+    expect(f.post).toHaveBeenCalledOnce()
+    expect((await boot().view('a')).turns.at(-1)?.reply).toEqual({ text: '', delivery: 'unanswered' })
+  }))

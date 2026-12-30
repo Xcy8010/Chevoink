@@ -38,7 +38,7 @@ describe('assistant timeline', () => {
     expect(startsGroup(now, new Date(+now + 300001))).toBe(true)
   })
 
-  it('requires a receipt on the latest authorized utterance and a visible corresponding response to retire it', () => {
+  it('retains only the latest genuine model receipt, including after a corresponding reply', () => {
     const item = turn('target')
     expect(receiptFor([item], item.id, true)).toBeUndefined()
     item.modelReadAt = 'invalid'
@@ -47,11 +47,11 @@ describe('assistant timeline', () => {
     item.answeredBy = 'separate'
     const reply = { id: 'separate', at, reply: { text: 'hello' } }
     expect(receiptFor([item], item.id, false)?.at).toBe(at)
-    expect(receiptFor([item, reply], item.id, false)).toBeUndefined()
+    expect(receiptFor([item, reply], item.id, false)?.label).toBe('已读')
     expect(receiptFor([item, reply], item.id, true)?.at).toBe(at)
     expect(receiptFor([item], null, true)).toBeUndefined()
     expect(receiptFor([item, turn('new')], item.id, true)).toBeUndefined()
-    expect(receiptFor([{ ...item, acknowledgement: '收到' }], item.id, false)).toBeUndefined()
+    expect(receiptFor([{ ...item, acknowledgement: '收到' }], item.id, false)?.label).toBe('已读')
     expect(receiptFor([{ ...item, reply: { text: '', delivery: 'not-sent' } }], item.id, true)).toBeUndefined()
   })
 
@@ -67,7 +67,8 @@ describe('assistant timeline', () => {
     list.render([...rows, {id:'answer',resultOf:last.id,at,reply:{text:'答复'}}])
     expect(list.find(last.id)).toBe(bubble)
     expect(bubble?.textContent).toBe(last.id)
-    expect(paper.querySelectorAll('.ink-receipt')).toHaveLength(phone ? 1 : 0)
+    expect(paper.querySelectorAll('.ink-receipt')).toHaveLength(1)
+    expect(paper.querySelector<HTMLElement>('.ink-receipt')?.dataset.read).toBe(last.id + ':user')
     list.render(rows, undefined, { version: 2, nickname: '', latestUserTurnId: null })
     expect(paper.querySelector('.ink-receipt')).toBeNull()
     list.dispose()
@@ -136,7 +137,7 @@ it('reorders an existing history block on resend and keeps only the latest mobil
   list.dispose()
 })
 
-it('never restores a desktop receipt over an already visible fast reply, including on remount', () => {
+it('retains the latest actual desktop receipt beside an already visible fast reply, including on remount', () => {
   vi.useFakeTimers()
   try {
     const box = createInkOutbox('author', 1)
@@ -148,11 +149,11 @@ it('never restores a desktop receipt over an already visible fast reply, includi
       useMessageSequence(box, useSyncExternalStore(box.subscribe, box.read), turns, view))
     const first = mount()
     expect(first.result.current.turns[0].reply.text).toBe('done')
-    expect(receiptFor(first.result.current.turns, 'a', false)).toBeUndefined()
+    expect(receiptFor(first.result.current.turns, 'a', false)?.label).toBe('已读')
     expect(vi.getTimerCount()).toBe(0)
     first.unmount()
     const next = mount()
-    expect(receiptFor(next.result.current.turns, 'a', false)).toBeUndefined()
+    expect(receiptFor(next.result.current.turns, 'a', false)?.label).toBe('已读')
     expect(next.result.current.turns[0].reply.text).toBe('done')
     next.unmount()
   } finally {
@@ -290,8 +291,7 @@ it.each([true, false])('shows real pending read dots and renders the fast delive
       turns: [{ ...turn('chat'), modelReadAt: at, replyAt: at, reply: { text: 'done' } }] }
     hook.rerender(response)
     render(response)
-    if (phone) expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已读')
-    else expect(paper.querySelector('.ink-receipt')).toBeNull()
+    expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已读')
     expect(paper.querySelector('.waiting')).toBeNull()
     expect(paper.textContent).toContain('done')
     expect(vi.getTimerCount()).toBe(0)
@@ -304,6 +304,32 @@ it.each([true, false])('shows real pending read dots and renders the fast delive
   } finally {
     vi.useRealTimers()
   }
+})
+
+it.each([true, false])('stops the latest read dots immediately at its independent first response, without consuming a newer message (phone=%s)', phone => {
+  const { list, paper } = panel(phone)
+  const read = { ...turn('parent'), pending: true, modelReadAt: at }
+  const first = { id: 'first', at, modelMessageOf: read.id, reply: { text: '先回答一段。' } }
+  const next = { ...turn('next'), pending: true }
+  const render = (rows: InkTurn[]) => list.render(rows, undefined, { nickname: '', version: 1, ...admission({ turns: rows }) })
+  render([read])
+  const bubble = list.find(read.id)
+  expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
+  render([read, first])
+  expect(list.find(read.id)).toBe(bubble)
+  expect(paper.querySelector('.waiting')).toBeNull()
+  expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已读')
+  expect(paper.textContent).toContain(first.reply.text)
+  render([read, next, first])
+  expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已送达')
+  expect(paper.querySelector('.waiting')).toBeNull()
+  render([read, { ...next, modelReadAt: at }, first])
+  expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
+  expect(paper.querySelector<HTMLElement>('.ink-receipt')?.dataset.read).toBe('next:user')
+  const resent = { ...read, resentAt: '2026-12-29T02:00:00.000Z', modelReadAt: '2026-12-29T02:00:01.000Z' }
+  render([first, resent])
+  expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
+  list.dispose()
 })
 
 it('starts entry animations for all messages in one real delivery batch without a staggering delay', () => {

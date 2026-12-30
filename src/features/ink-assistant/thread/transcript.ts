@@ -1,4 +1,4 @@
-import { clock, groupLabel, lastTime, lastUser, receiptFor, startsGroup, userTurn, timeOf } from './timeline'
+import { clock, groupLabel, lastTime, lastUser, receiptFor, startsGroup, userTurn, timeOf, hasVisibleAnswer } from './timeline'
 import {labeledMessage} from '../../studio/context-display'
 import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
@@ -247,7 +247,8 @@ export function transcript(paper: HTMLElement, actions: Actions, events: Events)
       const provisional = typeof ephemeral === 'string' ? ephemeral === latest : !!latest && ephemeral?.has(latest)
       const read = !provisional && receiptFor(turns, latest, false, profile?.deliveredAt)?.label === '已读'
       const waiting = considering || turns.some(turn => turn.pending && turn.id !== composing &&
-        (events.activity || turn.activity && turn.activity.kind !== 'thinking' || turn.drawing || !userTurn(turn) || (turn.id === latest && read)))
+        (events.activity || turn.drawing || !userTurn(turn) || !hasVisibleAnswer(turns, turn) &&
+          (turn.activity && turn.activity.kind !== 'thinking' || turn.id === latest && read)))
       if (waiting) {
         if (paper.lastElementChild !== dots) paper.append(dots)
       } else dots.remove()

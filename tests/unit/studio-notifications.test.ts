@@ -86,7 +86,7 @@ describe('notification edges from the actual task store', () => {
     const result = { runId: 'other', runGoalId: null, status: 'completed' as const, finishedAt: new Date().toISOString() }
     reconcileTaskNotifications('owner', { s: result })
     reconcileTaskNotifications('owner', { s: result })
-    expect(notify).toHaveBeenCalledExactlyOnceWith('owner', { session: 's', kind: 'done', id: 'done:other' })
+    expect(notify).not.toHaveBeenCalled() // Only the authenticated journal may deliver a notice.
     expect(state().sessionSignals.s).toBeUndefined()
   })
 })
@@ -94,9 +94,11 @@ describe('notification edges from the actual task store', () => {
 it('only sounds on newly received unread ink replies outside quiet periods', () => {
   const now = Date.parse('2026-12-28T23:00:00Z')
   const old: InkIdentity = { version: 1, epoch: 1, profile: { name: '小墨', look: 'ink' }, inbox: { epoch: 1, received: 5, seen: 4 } }
-  const next = { ...old, inbox: { ...old.inbox, received: 6 } }
+  const next = { ...old, inbox: { ...old.inbox, received: 6 }, lastDelivery: { sequence: 6, at: new Date(now).toISOString(), kind: 'message' as const } }
   expect(newInkNotice(undefined, next, now)).toBe(false)
   expect(newInkNotice(old, next, now)).toBe(true)
+  expect(newInkNotice(old, { ...next, lastDelivery: undefined }, now)).toBe(false)
+  expect(newInkNotice(old, { ...next, lastDelivery: { ...next.lastDelivery, at: new Date(now - 60_000).toISOString() } }, now)).toBe(false)
   expect(newInkNotice(next, next, now)).toBe(false)
   expect(newInkNotice(old, { ...next, epoch: 2 }, now)).toBe(false)
   expect(newInkNotice(old, { ...next, inbox: { ...next.inbox, seen: 6 } }, now)).toBe(false)

@@ -32,6 +32,15 @@ html.dark .studio-task-view-toggle[aria-pressed=true] { background: #172938; col
   user-select: none;
 }
 .studio-web-caption .desktop-commands { flex: 1; }
+/* Confirmed native tablet landscape: the rail begins below the command row
+   and owns the fold control, as on the site's wide shell. Other desktops
+   retain the existing caption cell and control geometry. */
+.studio-desktop-shell[data-native-tablet-landscape] .studio-web-caption::before { content: none; }
+.studio-desktop-shell[data-native-tablet-landscape] .studio-web-caption::after { inset-inline-start: 0; }
+.studio-desktop-shell[data-native-tablet-landscape] .studio-web-caption .desktop-history { margin-inline-start: 0; }
+.studio-desktop-shell[data-native-tablet-landscape] .studio-desktop-rail { padding-block-start: 0; }
+.studio-desktop-shell[data-native-tablet-landscape] .studio-tablet-rail-toggle { background: transparent; }
+.studio-desktop-shell[data-native-tablet-landscape] .studio-tablet-rail-toggle:hover:enabled { background: var(--studio-selection); }
 .studio-web-caption:has(.studio-floating-menu) { z-index: 85; }
 .studio-web-caption [data-studio-command-bar] { flex: 1; }
 .studio-web-caption .desktop-go nav,

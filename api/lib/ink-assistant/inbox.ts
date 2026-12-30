@@ -22,6 +22,13 @@ export function delivered(account: ControlAccount) {
   return ++inbox.received
 }
 
+// Only a visible delivery actually committed to the original mailbox can
+// supply the foreground notice pointer. A later mirror of the same sequence
+// replaces the pointer, not the sequence or its charge.
+function latestDelivery(account: ControlAccount, sequence: number, id: string, side: 'ack' | 'ink', at: string) {
+  if (account.inbox?.received === sequence) account.inbox.lastDelivery = { sequence, id, side, at }
+}
+
 // A late preview must have exactly one authoritative row. Only transfer
 // a newly delivered offer across ordinary chat, never across a newer
 // decision, cancellation, another card, or a missing history boundary.
@@ -89,6 +96,7 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
   inheritAccess(next, [origin])
   if (next.turn.resultOf && reply === origin.turn.reply) await movePreview(tx, origin, next, at)
   await tx.save(next)
+  latestDelivery(tx.account, sequence, id, 'ink', next.turn.at)
   if (notification) await tx.notify?.(id)
   return id
 }
@@ -116,6 +124,7 @@ export async function publish(tx: ControlJournal, record: RecordEntry, finishedA
     if (record.turn.acknowledgement && !record.ackSequence) {
       record.ackSequence = delivered(account)
       record.turn.ackAt = instant
+      latestDelivery(account, record.ackSequence, record.turn.id, 'ack', instant)
     }
     // A visible status card changes in place. Polling it does not deliver
     // another inbox item or replace the first display time with poll time.
@@ -128,6 +137,7 @@ export async function publish(tx: ControlJournal, record: RecordEntry, finishedA
       record.replySequence = delivered(account)
       notify = Boolean(record.notification)
       record.turn.replyAt ??= instant
+      latestDelivery(account, record.replySequence, record.turn.id, 'ink', instant)
       if (finishedAt !== undefined && !record.observation && (userBubble(record.turn) || record.turn.acknowledgement)) {
         const latest = await tx.latestVisibleId()
         if (latest && latest !== record.turn.id) {

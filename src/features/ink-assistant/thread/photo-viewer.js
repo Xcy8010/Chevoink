@@ -97,6 +97,17 @@ export function photoViewer({sheet,images,selected,trigger,onClose,onSend}){
    saved=null
    return true
  }
+ // A full-screen viewer owns the visual viewport. Clamp menus to the
+ // remaining safe edges instead of moving them onto system/IME controls.
+ function placePop(x,y){
+   const style=getComputedStyle(box)
+   const left=Math.max(8,parseFloat(style.paddingLeft)||0)
+   const right=Math.max(8,parseFloat(style.paddingRight)||0)
+   const upper=Math.max(8,parseFloat(getComputedStyle(top).paddingTop)||0)
+   const lower=Math.max(8,parseFloat(style.paddingBottom)||0)
+   pop.style.left=Math.max(left,Math.min(x,box.clientWidth-pop.offsetWidth-right))+'px'
+   pop.style.top=Math.max(upper,Math.min(y,box.clientHeight-pop.offsetHeight-lower))+'px'
+ }
  function reveal(trigger,key,children){
    if(popKey===key){closePop();return}
    closePop()
@@ -107,8 +118,7 @@ export function photoViewer({sheet,images,selected,trigger,onClose,onSend}){
    const w=pop.offsetWidth,h=pop.offsetHeight
    const x=key==='gallery'?r.left:key==='zoom'?r.right-w:r.left+(r.width-w)/2
    const y=key==='gallery'||key==='zoom'?r.bottom+6:r.top-h-7
-   pop.style.left=Math.max(8,Math.min(x,box.clientWidth-w-8))+'px'
-   pop.style.top=Math.max(8,Math.min(y-box.getBoundingClientRect().top,box.clientHeight-h-8))+'px'
+   placePop(x-box.getBoundingClientRect().left,y-box.getBoundingClientRect().top)
    ;(pop.querySelector('input')||pop.querySelector('[aria-current="true"]')||pop.querySelector('button'))?.focus({preventScroll:true})
  }
  function exit(force=false){
@@ -364,13 +374,16 @@ export function photoViewer({sheet,images,selected,trigger,onClose,onSend}){
    if(visual&&visual.scale===1){
      box.style.height=Math.round(visual.height)+'px'
      box.style.top=Math.round(visual.offsetTop)+'px'
+     // The visual viewport may already exclude the IME or part of a safe edge.
+     // Subtract only that consumed space from the shared remaining insets.
+     box.style.setProperty('--photo-viewport-top-loss',Math.max(0,visual.offsetTop)+'px')
+     box.style.setProperty('--photo-viewport-bottom-loss',Math.max(0,innerHeight-visual.height-visual.offsetTop)+'px')
    }
    gestures.dock();gestures.apply()
    if(!popKey)return
    if(popKey!=='comment'&&popKey!=='size'){closePop();return}
    const r=pop.getBoundingClientRect(),room=box.getBoundingClientRect()
-   pop.style.top=Math.max(8,Math.min(r.top-room.top,room.height-r.height-8))+'px'
-   pop.style.left=Math.max(8,Math.min(r.left-room.left,room.width-r.width-8))+'px'
+   placePop(r.left-room.left,r.top-room.top)
  }
  window.addEventListener('resize',viewport)
  visual?.addEventListener('resize',viewport)

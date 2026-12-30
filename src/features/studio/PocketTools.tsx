@@ -41,12 +41,13 @@ function CommunityIcon({name}:{name:string}){
 type Action={key:string;label:string;icon:React.ElementType;disabled?:boolean;danger?:boolean;action:()=>void}
 export function PhoneTabs({nav,drawer=false}:{nav:Pocket;drawer?:boolean}){
  return <nav className={drawer?'ink-switches':'ink-tabs'} aria-label={drawer?'导航快捷入口':'创作视图'}>
-   {tabs.map(([key,label,icon])=><button key={key} type="button" aria-label={key==='ink'?nav.inkName:label}
+   {tabs.map(([key,label,icon])=>{const unread=key==='ink'?nav.unread>0:key==='assistant'&&nav.agentUnread;return <button key={key} type="button" aria-label={key==='ink'?nav.inkName:label}
      aria-current={key===nav.active?'page':undefined} aria-pressed={key===nav.active}
+     aria-description={unread?'有未读消息':undefined}
      onClick={()=>nav.change(key)}>
-     <Mark name={icon+(key===nav.active?'On':'')}/>{key==='ink'&&nav.unread>0&&<span className="ink-unread" aria-label="有未读消息"/>}
+     <Mark name={icon+(key===nav.active?'On':'')} unread={unread}/>
      {drawer&&<span>{key==='ink'?nav.inkName:label}</span>}
-   </button>)}
+   </button>})}
  </nav>
 }
 type Props={nav:Pocket,metadata?:React.ReactNode,canOpen?:(key:string)=>boolean,switchingWork?:boolean,guestInbox?:()=>void,actions:Action[],settings:()=>void,operations:()=>void,voiceSettings:()=>void,title:string,owner?:string}

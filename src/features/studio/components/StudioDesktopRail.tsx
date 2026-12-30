@@ -1,6 +1,7 @@
 import { useShortcuts, shortcutLabel } from '../studio-shortcuts'
+import { isNativeAndroidTablet } from '@/lib/handheld'
 import { useContext, useEffect, useId, useRef, useState } from 'react'
-import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, NotebookText, Settings, Sparkles, UserRound } from 'lucide-react'
+import { Archive, Bell, BookOpen, Bot, CircleUserRound, Crosshair, Ellipsis, Gift, NotebookText, PanelLeftClose, PanelLeftOpen, Settings, Sparkles, UserRound } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 import { AnnouncementInboxControl } from '@/features/site-content/AnnouncementBell'
 import { ReleaseInboxControl } from '@/features/site-content/ReleaseInbox'
@@ -21,11 +22,12 @@ import './studio-desktop-shell.css'
 
 type Props = {
   ide?: IdeRailProps
+  sidebarToggle?: { open: boolean; onToggle: () => void; disabled: boolean }
   onOpenSettings: (section: StudioSettingsSection, trigger: HTMLButtonElement | null) => void
   onInvite: () => void
 }
 
-export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Props) {
+export default function StudioDesktopRail({ ide, sidebarToggle, onOpenSettings, onInvite }: Props) {
   const railRef = useContext(StudioRailContext)
   const credits = useStudioCredits(60_000)
   const autoFollow = useAgentStore(state => state.autoFollow)
@@ -81,7 +83,9 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
     setPanel(panel === next ? null : next)
   }
 
-  const settingsKey = useShortcuts().key('settings')
+  const shortcuts = useShortcuts()
+  const showShortcutHints = !isNativeAndroidTablet()
+  const settingsKey = showShortcutHints ? shortcuts.key('settings') : ''
   function openSettings(section: StudioSettingsSection, trigger = activeTrigger.current) {
     setPanel(null)
     setHint(null)
@@ -106,8 +110,14 @@ export default function StudioDesktopRail({ ide, onOpenSettings, onInvite }: Pro
       {creditHint ? summary ? <span>{percent === null ? quota.menuLabel : quota.label + '剩余 ' + percent + '%'}</span> : balanceStatus : hint.getAttribute('aria-label')}
     </div>}
     <nav className="studio-rail-navigation studio-rail-links" aria-label={ide ? 'Editor 工作区导航' : '桌面工作区导航'}>
+      {sidebarToggle && <button type="button" className="studio-rail-button studio-tablet-rail-toggle"
+        aria-label={sidebarToggle.open ? '折叠左侧栏' : '展开左侧栏'} aria-expanded={sidebarToggle.open}
+        title={[sidebarToggle.open ? '折叠左侧栏' : '展开左侧栏', showShortcutHints && shortcutLabel(shortcuts.key('sidebar'))].filter(Boolean).join('  ')}
+        disabled={sidebarToggle.disabled} onClick={() => { navigateFromRail(); sidebarToggle.onToggle() }}>
+        {sidebarToggle.open ? <PanelLeftClose /> : <PanelLeftOpen />}
+      </button>}
       <DesktopDestinationLinks compact onSelect={navigateFromRail} />
-      {ide && <IdeNavigationRail {...ide} onSelect={tab => { navigateFromRail(); ide.onSelect(tab) }}
+      {ide && <IdeNavigationRail {...ide} hideToggle={Boolean(sidebarToggle)} onSelect={tab => { navigateFromRail(); ide.onSelect(tab) }}
         onToggle={() => { navigateFromRail(); ide.onToggle() }} />}
       <button type="button" className="studio-rail-button" aria-label="更多入口"
         aria-description={inbox.hasUnread && releases.hasUnread ? '有未读站内通知和更新日志' : inbox.hasUnread ? '有未读站内通知' : releases.hasUnread ? '有未读更新日志' : undefined}

@@ -98,10 +98,24 @@ describe('Studio committed changes on the authenticated configuration SSE', () =
     await flushUpdates()
     studioEventsCommitted(scope, batch, true)
     await flushUpdates()
-    expect(tab.events()).toEqual([{ id: expect.any(String), ...hint, library: true }])
+    expect(tab.events()).toEqual([{ id: expect.any(String), ...hint, library: true, runId: 'run', throughSeq: 6 }])
     studioEventsCommitted(scope, [event({ type: 'permission.resolved', callId: 'private-call', approved: true }, 7)], true)
     await flushUpdates()
     expect(tab.events()[1]).toEqual({ id: expect.any(String), ...hint })
+  })
+
+  it('wakes an exact committed author-visible final without transmitting any text or replaying the event', async () => {
+    const tab = connect()
+    const final = event({ type: 'text.final', messageId: 'm', text: '私密正文只在受权GET读取', asReasoning: false }, 10)
+    studioEventsCommitted(scope, [event({ type: 'text.final', messageId: 'm', text: '隐藏思考', asReasoning: true }, 8),
+      event({ type: 'text.final', messageId: 'm', text: '', asReasoning: false }, 9)])
+    await flushUpdates()
+    expect(tab.events()).toEqual([])
+    studioEventsCommitted(scope, [final])
+    studioEventsCommitted(scope, [final])
+    await flushUpdates()
+    expect(tab.events()).toEqual([{ ...hint, id: expect.any(String), runId: 'run', throughSeq: 10 }])
+    expect(JSON.stringify(tab.events())).not.toMatch(/私密正文|隐藏思考/)
   })
 
   it('does not publish a legacy event until the journal write succeeds', async () => {

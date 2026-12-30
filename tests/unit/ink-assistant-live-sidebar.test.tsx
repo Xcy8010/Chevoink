@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import StudioWorkspaceSidebar from '@/features/studio/components/StudioWorkspaceSidebar'
 import type { Novel } from '../../shared/contracts'
+import { useAgentStore } from '@/features/studio/agent/agentStore'
+import { useShellStore } from '@/store/useShellStore'
+import { markAgentSessionRead, rememberAgentNotice } from '@/features/notifications/agent-unread'
 
 const remote = vi.hoisted(() => ({ items: [] as unknown[], draft: false }))
 vi.mock('@tanstack/react-query', () => ({
@@ -65,4 +68,43 @@ it('keeps an authored draft while removing an unused local placeholder beside th
   fireEvent.click(group().getByText('新对话'))
   expect(task).toHaveBeenCalledExactlyOnceWith('local', 'n')
   expect(start).not.toHaveBeenCalled()
+})
+it('consumes the shared owner-scoped unread ledger while retaining live waiting/failure states', async () => {
+  const state = useAgentStore.getState()
+  const before = { runningSessionIds: state.runningSessionIds, sessionSignals: state.sessionSignals, sessionTerminals: state.sessionTerminals, viewedSessionId: state.viewedSessionId }
+  const shell = useShellStore.getState()
+  const owner = 'studio-sidebar-unread-fixture'
+  useShellStore.setState({ authStatus:'authenticated',sessionUser:{id:owner} as NonNullable<typeof shell.sessionUser> })
+  const run = (runId:string,status:'running'|'completed'|'awaiting_approval'|'failed',second:number) => ({
+    runId,runGoalId:null,status,updatedAt:new Date(Date.UTC(2026,11,24,0,0,second)).toISOString(),
+    finishedAt:status==='completed'||status==='failed'?new Date(Date.UTC(2026,11,24,0,0,second)).toISOString():null,
+  })
+  remote.items = ['s','waiting','failed'].map(id=>({id,title:id,novelId:'n',createdAt:'2026-12-02',updatedAt:'2026-12-02'}))
+  useAgentStore.setState({ runningSessionIds:new Set(),sessionSignals:{},sessionTerminals:{},viewedSessionId:null })
+  try {
+    const view=render(<Fixture/>)
+    act(()=>{
+      state.dismissSessionSignal('other')
+      state.syncRemoteRunStatuses({s:run('r1','running',1),waiting:run('r2','running',1),failed:run('r3','running',1)})
+      state.syncRemoteRunStatuses({s:run('r1','completed',2),waiting:run('r2','awaiting_approval',2),failed:run('r3','failed',2)})
+    })
+    const entry=screen.getByRole('button',{name:'s'})
+    expect(entry.querySelector('.studio-new-message-dot')).toBeNull()
+    await act(async()=>{await rememberAgentNotice(owner,{id:'r1-result',session:'s',at:Date.now()},false,()=>true)})
+    expect(entry.querySelector('.studio-new-message-dot')).toBeTruthy()
+    expect(entry.getAttribute('aria-description')).toBe('有未读任务结果')
+    expect(screen.getByRole('button',{name:'waiting'}).querySelector('.bg-amber-400')).toBeTruthy()
+    expect(screen.getByRole('button',{name:'failed'}).querySelector('.bg-rose-500')).toBeTruthy()
+    // A task may be shown both under its book and in recent tasks.
+    const dots = Array.from(view.container.querySelectorAll('.studio-new-message-dot'))
+    expect(dots.length).toBeGreaterThan(0)
+    expect(dots.every(dot=>dot.closest('button')?.getAttribute('aria-description')==='有未读任务结果')).toBe(true)
+    fireEvent.click(entry)
+    expect(task).toHaveBeenCalledWith('s','n')
+    act(()=>state.dismissSessionSignal('s'))
+    expect(entry.querySelector('.studio-new-message-dot')).toBeTruthy()
+    await act(async()=>{await markAgentSessionRead(owner,'s',()=>true)})
+    expect(entry.querySelector('.studio-new-message-dot')).toBeNull()
+    expect(view.container.querySelectorAll('.studio-new-message-dot')).toHaveLength(0)
+  } finally { useAgentStore.setState(before);useShellStore.setState({authStatus:shell.authStatus,sessionUser:shell.sessionUser}) }
 })

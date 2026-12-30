@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { createBrowserStartupPrompt, StartupPromptContext } from './startup-prompt'
+import { isNativeApp } from '@/lib/native-app'
 
 export default function StartupPromptProvider({ children }: { children: ReactNode }) {
   const [prompt] = useState(createBrowserStartupPrompt)
@@ -18,7 +19,22 @@ export default function StartupPromptProvider({ children }: { children: ReactNod
     }
     document.addEventListener('chevoink:before-release-notice', requestReleaseNotice)
     prompt.start()
-    return () => document.removeEventListener('chevoink:before-release-notice', requestReleaseNotice)
+    const reconnect = () => { if (!document.hidden) prompt.retryFailedCheck() }
+    let wasHidden = document.hidden
+    const foreground = () => {
+      const hidden = document.hidden
+      if (wasHidden && !hidden) prompt.refreshMandatoryUpdate()
+      wasHidden = hidden
+    }
+    if (isNativeApp()) {
+      window.addEventListener('online', reconnect)
+      document.addEventListener('visibilitychange', foreground)
+    }
+    return () => {
+      document.removeEventListener('chevoink:before-release-notice', requestReleaseNotice)
+      window.removeEventListener('online', reconnect)
+      document.removeEventListener('visibilitychange', foreground)
+    }
   }, [prompt])
   return <StartupPromptContext.Provider value={prompt}>{children}</StartupPromptContext.Provider>
 }

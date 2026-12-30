@@ -46,7 +46,7 @@ import { confirmedStudioDraft, writingRefs, offerDetail, offerLabel, proposalTex
 import { checkTaskWatch } from './task-watch.js'
 import { taskDraft, verificationRequired, type Status, type StudioState, type StudioAction, type StudioBridge } from './workspace.js'
 import { decodePrivateArt, uploadPath, validPreview } from './private-art.js'
-import { contextFor, inheritAccess, readableSource, readableTurns } from './history.js'
+import { contextFor, inheritAccess, privateReceipt, readableSource, readableTurns } from './history.js'
 import { env } from '../../config/env.js'
 import { pendingReplacement, prepareDrawing, steerDrawing, stopDrawing, settleDrawing, type PictureJob } from './drawing-steer.js'
 import { imageReply, newPicture, type ArtState, type Picture, type Pictures } from './pictures.js'
@@ -1033,7 +1033,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     })
   }
 
-  async function safeToSend(owner: string, command: Pick<InkCommand, 'id' | 'epoch'>, job: Job) {
+  async function safeToSend(owner: string, command: Pick<InkCommand, 'id' | 'epoch'>, job: Job, stream?: true) {
     return store.control(owner, async tx => {
       const entry = await tx.entry(command.id)
       const account = tx.account
@@ -1054,6 +1054,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           || !current || !isDeepStrictEqual(current, hold.tariff) || hold.phase !== 'prepared') return false
         hold.phase = 'dispatched'
         hold.dispatchedAt = now()
+        if (stream) hold.stream = true
+        else delete hold.stream
       }
       if (job.kind === 'draw') {
         const plan = await studio.plan(owner)
@@ -1287,6 +1289,26 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     return verifying
   }
 
+  // A real model stream event can precede the final usage receipt. Persist
+  // only the visible original turn, not tool data, assistant prose or a
+  // fabricated debit. The normal store notification refreshes other devices.
+  async function markModelRead(owner: string, request: string) {
+    await store.control(owner, async tx => {
+      const { account } = tx
+      const row = reservationFor(account, request)
+      if (!row || row.slot.proof || !row.hold.stream || row.hold.phase !== 'dispatched' ||
+          row.hold.dispatchedAt === undefined || row.hold.epoch !== account.epoch ||
+          row.hold.version !== contextRevision(account)) return
+      const entry = await tx.entry(row.hold.turnId ?? request)
+      if (!entry || entry.epoch !== account.epoch || entry.phase !== 'pending' || entry.hidden ||
+          entry.outcome || entry.trace?.kind !== 'chat' || !userBubble(entry.turn) || entry.turn.modelReadAt) return
+      const at = now()
+      firstResponse(entry, at)
+      entry.turn.modelReadAt = new Date(at).toISOString()
+      await tx.save(entry)
+    })
+  }
+
   async function reconcileModel(owner: string, request: string, receipt: ModelReceipt, next?: Next, figures?: Draft['studioFigures'], previous?: string,
     addressProof?: import('./tool-loop.js').ToolRuntime['addressProof'], projection?: Projection, deviceDispatch?: DeviceDispatch,
     echoHint?: string): Promise<InkReply> {
@@ -1314,9 +1336,9 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       slot.proof = { request, receipt: receipt.receipt, usage, receivedAt: now(), ...(next && { continuing: true }), ...(!next && emptyReason(receipt) === 'empty_body' && { completedEmpty: true }) }
       if (entry && entry.epoch === account.epoch) {
         firstResponse(entry, slot.proof.receivedAt)
-        // Both transports are non-streaming. An accepted, metered answer
-        // or native call is the first observable evidence of model receipt.
-        if (entry.trace?.kind === 'chat' && !entry.hidden && userBubble(entry.turn) &&
+        // A complete non-streaming answer remains valid receipt evidence.
+        // Streaming calls may already have marked the same original turn.
+        if (!next?.draft.runtime?.review && entry.trace?.kind === 'chat' && !entry.hidden && userBubble(entry.turn) &&
             hold.epoch === account.epoch && hold.version === contextRevision(account) &&
             hold.dispatchedAt !== undefined && !hold.disputed && (receipt.calls?.length || receipt.answer.trim())) {
           entry.turn.modelReadAt ??= new Date(slot.proof.receivedAt).toISOString()
@@ -1583,29 +1605,40 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     try {
       for (;;) {
         const { request } = job
-        const prepare = () => model.prepare(executionDraft({ ...job.draft, runtime: undefined }, now(), initial.draft.clock))
+        let streaming = !job.draft.runtime?.review
+        const prepare = () => model.prepare(executionDraft({ ...job.draft, runtime: undefined,
+          stream: streaming ? true : undefined }, now(), initial.draft.clock))
         let post = await prepare()
-        if (!post || !await safeToSend(owner, command, job)) return await mark(owner, request, notSent)
+        if (!post || !await safeToSend(owner, command, job, post.stream)) return await mark(owner, request, notSent)
         let receipt: ModelReceipt
         for (let i = 0; ; i++) {
           attempted = true
-          try { receipt = await post(onResponse(store, owner, request)); break }
+          try {
+            receipt = await post(onResponse(store, owner, request), post.stream ? () => markModelRead(owner, request) : undefined)
+            break
+          }
           catch (error) {
             if (!(error instanceof ProviderRefusal)) throw error
             attempted = false
-            if (i || !error.retryMs) return await mark(owner, request, { ...notSent, failure: 'refused' })
+            // Downgrade only for a complete pre-admission rejection of the
+            // streaming parameter. A linked request or a partial stream can
+            // never enter this branch or send a second provider request.
+            const downgrade = !!post.stream && error.unsupportedStream
+            if (i || !error.retryMs && !downgrade) return await mark(owner, request, { ...notSent, failure: 'refused' })
             const retry = await store.control(owner, async tx => {
               const row = reservationFor(tx.account, request)
               if (!row || row.hold.phase !== 'dispatched' || row.slot.proof || row.hold.gateway) return false
               const { hold } = row
               hold.phase = 'prepared'
               delete hold.dispatchedAt
+              delete hold.stream
               return true
             })
             if (!retry) return verifying
-            await new Promise(resolve => setTimeout(resolve, error.retryMs))
+            if (downgrade) streaming = false
+            else await new Promise(resolve => setTimeout(resolve, error.retryMs))
             post = await prepare()
-            if (!post || !await safeToSend(owner, command, job)) return await mark(owner, request, notSent)
+            if (!post || !await safeToSend(owner, command, job, post.stream)) return await mark(owner, request, notSent)
           }
         }
         const echo = receipt.calls?.length ? undefined : toolEcho(receipt.answer, job.draft.messages)
@@ -2117,5 +2150,30 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     })
   }
 
-  return { execute, deviceControl, retry, view, checkHistory, review, inbox: (owner: string) => store.inbox(owner), seen, react, reviewReaction, status, memories, workMemory, due, observe, notification, reconcileModel }
+  async function lastDelivery(owner: string, epoch: number, expectedSequence: number) {
+    return store.history(owner, async ({ account, entries }) => {
+      const delivery = account.inbox?.lastDelivery
+      if (!account.profile || account.epoch !== epoch || !delivery || delivery.sequence !== expectedSequence ||
+          account.inbox?.received !== delivery.sequence || delivery.sequence <= account.inbox.seen) return
+      const [row] = await entries([delivery.id])
+      if (!row || row.epoch !== epoch || row.hidden ||
+          (delivery.side === 'ack' ? row.ackSequence !== expectedSequence : row.replySequence !== expectedSequence || row.answeredBy)) return
+      const kind = delivery.side === 'ack' ? 'ack' : row.notification === 'agreed' ? 'reminder' :
+        row.notification === 'result' ? 'result' : row.notification === 'attention' ? 'attention' : 'message'
+      const { sequence, at } = delivery
+      const info = { sequence, at, kind } as const
+      // The in-app card never repeats private receipts, tool credentials or
+      // another work's now-revoked text. A generic real-notice card can still
+      // point to the private conversation instead.
+      const visible = await readableSource(studio, owner, row)
+      if (!visible) return
+      if (privateReceipt(row) || row.accountContext || row.communityPrivate) return info
+      const value = delivery.side === 'ack' ? visible.acknowledgement : visible.reply.text
+      if (!value?.trim() || containsCredential(value)) return info
+      const characters = Array.from(value.replace(/\s+/gu, ' ').trim())
+      return { ...info, body: characters.slice(0, 180).join('') + (characters.length > 180 ? '…' : '') }
+    })
+  }
+
+  return { execute, deviceControl, retry, view, checkHistory, review, inbox: (owner: string) => store.inbox(owner), seen, react, reviewReaction, status, memories, workMemory, due, observe, notification, lastDelivery, reconcileModel }
 }

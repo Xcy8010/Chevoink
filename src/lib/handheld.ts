@@ -6,6 +6,12 @@ const query = '(max-width:767px)'
 export const isPhoneViewport = () => typeof window !== 'undefined' && (window.matchMedia?.(query).matches ?? window.innerWidth < 768)
 export const isHandheldUI = () => isMobileClientPlatform() || isPhoneViewport()
 
+/** Native Android tablet presentation only; physical screen dimensions remain
+ * stable while the IME resizes the viewport. Match the native 600dp tablet
+ * boundary without disabling its physical keyboard or affecting web menus. */
+export const isNativeAndroidTablet = () => typeof window !== 'undefined' && isNativeApp()
+  && /Android/i.test(navigator.userAgent) && Math.min(window.screen.width, window.screen.height) >= 600
+
 export function subscribePhone(listener: () => void) {
   const media = window.matchMedia?.(query)
   media?.addEventListener?.('change', listener)
@@ -34,6 +40,17 @@ export function subscribeStudioViewport(listener: () => void) {
     window.removeEventListener('orientationchange', listener)
     screenOrientation?.removeEventListener?.('change', listener)
   }
+}
+
+/** A synchronous layout decision, separate from the asynchronous native
+ * status-bar ownership handshake. IME height and transient bars do not
+ * determine which rail receives the fold control. */
+export function isNativeAndroidTabletLandscape() {
+  return isNativeAndroidTablet() && !isStudioPocketViewport()
+}
+
+export function useNativeAndroidTabletLandscape() {
+  return useSyncExternalStore(subscribeStudioViewport, isNativeAndroidTabletLandscape, () => false)
 }
 
 export function usePocketViewport() {

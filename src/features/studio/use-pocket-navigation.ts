@@ -22,13 +22,13 @@ function saveVisit(key:string,state:PocketHistory|null){
  if(visited.size>=16)visited.delete(visited.keys().next().value!)
  visited.set(key,state)
 }
-type Options={owner?:string;view:string;select:(view:'assistant'|'editor')=>void;ink?:Ink|null;drawer:boolean;menu:(open:boolean)=>void;settings:boolean}
+type Options={owner?:string;agentUnread?:boolean;view:string;select:(view:'assistant'|'editor')=>void;ink?:Ink|null;drawer:boolean;menu:(open:boolean)=>void;settings:boolean}
 function animate(node:Element|null,from:Keyframe,to:Keyframe,duration=225){
  if(!node||matchMedia('(prefers-reduced-motion:reduce)').matches||document.documentElement.dataset.studioReducedMotion==='true')return
  node.getAnimations().filter(a=>a.id==='pocket').forEach(a=>a.cancel())
  node.animate([from,to],{id:'pocket',duration,easing:'cubic-bezier(.2,.82,.28,1)'})
 }
-export function usePocketNavigation({owner="guest",view,select,ink,drawer,menu,settings}:Options){
+export function usePocketNavigation({owner="guest",agentUnread=false,view,select,ink,drawer,menu,settings}:Options){
  const phone=usePocketViewport()
  const location=useLocation()
  const historyKey=JSON.stringify([owner,location.key,location.pathname,location.search,location.hash])
@@ -143,7 +143,7 @@ export function usePocketNavigation({owner="guest",view,select,ink,drawer,menu,s
   },
   leave:()=>{setPage(null);fromWriter(null);menu(false);search('')},
   inkName:owner!=='guest'&&ink?.owner===owner?ink.identity?.profile?.name?.trim()||'小墨':'小墨',
-  unread:ink?.unread??0, ink:!!ink?.full,
+  unread:owner!=="guest"&&ink?.owner===owner?ink.unread:0, agentUnread:owner!=="guest"&&agentUnread, ink:!!ink?.full,
  }
 }
 export type Pocket=ReturnType<typeof usePocketNavigation>

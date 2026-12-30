@@ -4,6 +4,7 @@ import { containsCredential } from './disclosure.js'
 import { z } from 'zod'
 import type { OpenAIToolDefinition } from '../ai-service.js'
 import { copyRejection } from './conversation-copy.js'
+import { readInkStream } from './model-stream.js'
 import { productContext, productIdentity, type InkSurface } from './product-context.js'
 import { reader } from './read-scope.js'
 import type { Quote } from './dialogue.js'
@@ -36,17 +37,19 @@ export type Draft = {
   // command, and deterministic per-turn control state for native tools.
   runtime?: import('./tool-loop.js').ToolRuntime
   clock?: ExecutionClock
+  stream?: true
   messages: Message[]; maxOutput: number; tariff: Tariff; ceiling: number; image?: Buffer
   tools?: OpenAIToolDefinition[]
   studioFigures?: Record<string, unknown>
 }
-export type ReceiptQuery = { id: string; model: string; routeRevision: string; dispatchedAt: number }
+export type ReceiptQuery = { id: string; model: string; routeRevision: string; dispatchedAt: number; stream?: true }
 export type OriginalReceipt = { id: string; quota: number } & ({ kind: 'refunded' } | { kind: 'usage'; usage: Metering })
 export type LinkHeaders = (gatewayId: string) => Promise<void>
+export type PreparedInkCall = ((link?: LinkHeaders, received?: () => Promise<void>) => Promise<ModelReceipt>) & { stream?: true }
 export interface InkModel {
   current(): Promise<Tariff | null>
   // Preparation may read credentials. It must not perform network IO.
-  prepare(draft: Draft): Promise<((link?: LinkHeaders) => Promise<ModelReceipt>) | null>
+  prepare(draft: Draft): Promise<PreparedInkCall | null>
   recover?(query: ReceiptQuery): Promise<OriginalReceipt | null>
 }
 
@@ -236,7 +239,7 @@ export function modelReply(payload: unknown, responses: boolean, studioFigures?:
 }
 
 export class ProviderRefusal extends Error {
-  constructor(readonly status: number, readonly retryMs?: number, readonly unsupportedTools = false) { super('Provider refused the request') }
+  constructor(readonly status: number, readonly retryMs?: number, readonly unsupportedTools = false, readonly unsupportedStream = false) { super('Provider refused the request') }
 }
 
 // Inspect a complete provider envelope, never a transport exception. A
@@ -256,7 +259,11 @@ export function providerRejection(status: number, redirect: boolean, body: unkno
   const { error } = refusal.parse(body)
   const unsupported = (status === 400 || status === 422) &&
     /(?:tools?|function.calling).{0,36}(?:unsupported|not supported|not allowed)|(?:unsupported|does not support|unknown parameter).{0,36}(?:tools?|function.calling)/iu.test(error.message)
-  return new ProviderRefusal(status, retry ? Math.max(350, seconds * 1000) : undefined, unsupported)
+  const unsupportedStream = (status === 400 || status === 422) &&
+    /unsupported|not supported|does not support|not allowed|unknown parameter|unrecognized/iu.test(error.message) &&
+    (!!error.param && /^stream(?:_options(?:\.include_usage)?)?$/u.test(error.param) ||
+      /\bstream(?:_options(?:\.include_usage)?)?\b/iu.test(error.message))
+  return new ProviderRefusal(status, retry ? Math.max(350, seconds * 1000) : undefined, unsupported, unsupportedStream)
 }
 
 const where = { ownerUserId: null, displayName: '小墨', enabled: true, archivedAt: null }
@@ -314,16 +321,16 @@ export function managedInkModel(db: PrismaClient, approvedId?: string): InkModel
         body = buildResponsesToolRequest({ model: model.modelName, messages, tools: draft.tools ?? [], maxOutputTokens: maxOutput,
           reasoningEffort: capabilities.reasoningParameterMode === 'omit' ? undefined : effort })
         delete body.include
-        body.stream = false
+        body.stream = !!draft.stream
       } else {
         base.pathname = base.pathname.replace(/\/+$/u, '') + '/chat/completions'
-        body = { model: model.modelName, messages, stream: false, ...(draft.tools?.length && { tools: draft.tools }),
+        body = { model: model.modelName, messages, stream: !!draft.stream, ...(draft.stream && { stream_options: { include_usage: true } }), ...(draft.tools?.length && { tools: draft.tools }),
           [resolveTextOutputTokenParameter(capabilities.outputTokenParameter, route, true)]: maxOutput,
           ...buildProviderReasoningPayload({ ...route, reasoningEffort: effort, reasoningParameterMode: capabilities.reasoningParameterMode,
             thinkingEnabled: capabilities.thinkingEnabled }) }
       }
       const { yunshuResponseId } = await import('../yunshu-request-link.js')
-      return async link => {
+      const send: PreparedInkCall = async (link, received) => {
         const call = await requestPublicProviderJson(native || base.href, key, body, AbortSignal.timeout(60_000))
         // A linked hold cannot be retried. Only defer linking while a complete
         // refusal could still prove that this attempt was never accepted.
@@ -335,6 +342,9 @@ export function managedInkModel(db: PrismaClient, approvedId?: string): InkModel
         }
         try {
           if (!possibleRefusal) await saveGateway()
+          if (call.response.ok && draft.stream && /^text\/event-stream(?:\s*;|$)/iu.test(call.response.headers.get('content-type') ?? '')) {
+            return modelReply(await readInkStream(call.response, Boolean(native), received), Boolean(native), draft.studioFigures)
+          }
           const raw = await readBoundedPublicBody(call.response, 512 * 1024)
           const parsed: unknown = JSON.parse(raw.toString('utf8'))
           if (!call.response.ok) {
@@ -347,6 +357,8 @@ export function managedInkModel(db: PrismaClient, approvedId?: string): InkModel
           throw error
         } finally { await call.close().catch(() => {}) }
       }
+      if (draft.stream) send.stream = true
+      return send
     },
   }
 }

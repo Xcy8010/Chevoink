@@ -136,3 +136,28 @@ describe('lost body after receipt headers', () => {
     expect(f.post).toHaveBeenCalledOnce()
   })
 })
+
+it('requires exact original transport and never treats a stream lookup as a missing non-stream receipt', async () => {
+  const streamed = { ...charge, is_stream: true }
+  expect(await gateway([streamed]).get(input)).toBeNull()
+  expect(await gateway([charge]).get({ ...input, stream: true })).toBeNull()
+  expect(await gateway([streamed]).get({ ...input, stream: true })).toMatchObject({ id, kind: 'usage', usage })
+  expect(await gateway([streamed, refund]).get({ ...input, stream: true })).toMatchObject({ id, kind: 'refunded' })
+  const f = fixture()
+  await f.adopt()
+  Object.assign(f.post, { stream: true })
+  f.post.mockImplementationOnce(async (link, read) => {
+    await link?.(id)
+    await read?.()
+    throw Error('stream interrupted')
+  })
+  await f.say('你好')
+  const hold = f.store.read().account.budget.hold!
+  expect(hold.stream).toBe(true)
+  f.state.now += 130_000
+  f.model.recover.mockResolvedValue({ kind: 'usage', id, usage, quota: 91 })
+  await Promise.all([f.service.review('a'), f.boot().review('a')])
+  expect(f.model.recover).toHaveBeenCalledExactlyOnceWith({ ...input, dispatchedAt: hold.dispatchedAt, stream: true })
+  expect(f.store.read().charges).toHaveLength(1)
+  expect(f.post).toHaveBeenCalledOnce()
+})

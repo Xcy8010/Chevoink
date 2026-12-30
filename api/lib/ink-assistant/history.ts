@@ -110,7 +110,7 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
     if (card?.kind === 'note' && card.scope.kind === 'work') refs.books.add(card.scope.novelId)
   }
   const allow = refs.books.size || refs.sessions.size || refs.chapters.size || refs.assets?.size ? await studio.readable(owner, refs) : null
-  return records.map(row => {
+  const projected: InkTurn[] = records.map(row => {
     const { scope, hidden, observation, delivery } = row
     const turn = { ...row.turn }
     if (row.phase === 'unknown' || row.phase === 'done' && turn.reply.delivery ||
@@ -219,6 +219,17 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
     }
     return work ? { ...turn, activity: work } : turn
   })
+  if (purpose === 'display') {
+    // Both rows already passed ownership and permission projection. Never
+    // expose a link to a masked parent or revive a masked child.
+    const visibleParents = new Set(projected.filter(turn => turn.reply !== inaccessible &&
+      (turn.message || turn.image || turn.attachmentNames?.length)).map(turn => turn.id))
+    projected.forEach((turn, index) => {
+      const parent = records[index].modelMessageOf
+      if (parent && visibleParents.has(parent) && turn.reply !== inaccessible) turn.modelMessageOf = parent
+    })
+  }
+  return projected
 }
 
 // Older derived rows retained the no-archive and account guards but no

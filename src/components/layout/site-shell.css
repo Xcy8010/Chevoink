@@ -35,8 +35,35 @@
 .site-header-actions .site-announcement-bell { border-radius: 9px; }
 @media (min-width: 768px) {
   .site-rail.studio-desktop-rail { display: flex; padding-top: 0; --studio-rail-width: 52px; }
+  /* Native status bars overlap the wide WebView. Match the header's measured
+     top inset once; the offline banner already reserves it in the flex flow.
+     Move the rail's bounds, so its anchored floating cards also stay safe. */
+  html[data-native-edge-to-edge] [data-app-shell]:not([data-site-offline]) .site-rail.studio-desktop-rail {
+    margin-block-start: var(--site-rail-top, var(--safe-top));
+  }
+  /* The reserved space remains the same rail surface, not the adjacent page.
+     Extend the rail and its divider visually without moving any controls. */
+  html[data-native-edge-to-edge] [data-app-shell]:not([data-site-offline]) .site-rail.studio-desktop-rail::before {
+    content: '';
+    position: absolute;
+    inset-inline: 0 -1px;
+    inset-block-start: calc(0px - var(--site-rail-top, var(--safe-top)));
+    block-size: var(--site-rail-top, var(--safe-top));
+    background: inherit;
+    border-inline-end: inherit;
+    pointer-events: none;
+  }
+  /* Tablet site and Studio rails share the command-row visual origin. This
+     floor is layout spacing, never an invented system inset. */
+  [data-app-shell][data-native-tablet-landscape] {
+    --tablet-command-row: 36px;
+  }
+  html[data-native-edge-to-edge] [data-app-shell][data-native-tablet-landscape]:not([data-site-offline]) .site-rail.studio-desktop-rail {
+    --site-rail-top: max(var(--tablet-command-row), var(--safe-top));
+  }
   [data-app-shell]:has(.site-rail) .site-reveal-header { left: 52px; }
   .site-rail .studio-rail-navigation > button:first-child { margin-bottom: 4px; background: transparent; }
+  [data-app-shell][data-native-tablet-landscape] .site-rail .studio-rail-navigation > button:first-child { margin-bottom: 0; }
   .site-rail .studio-rail-navigation > button:first-child:hover { background: var(--studio-selection); }
   .site-rail { min-width: 0; --rail-motion: 200ms cubic-bezier(.22,1,.36,1); }
   .site-rail :is(.studio-rail-navigation, .studio-rail-account) { width: 100%; }

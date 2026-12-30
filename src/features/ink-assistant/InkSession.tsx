@@ -1,6 +1,9 @@
 import { lazyPage } from '@/app/lazy-page'
 import { isHandheldUI } from '@/lib/handheld'
 import { useInkNotifications } from './use-ink-notifications'
+import { useAgentNotifications } from '@/features/notifications/use-agent-notifications'
+import { useForegroundNotice } from '@/features/notifications/use-foreground-notice'
+import { ForegroundNotice } from '@/features/notifications/ForegroundNotice'
 import { useAppliedReceipt } from './use-ink-receipts'
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -56,7 +59,7 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
     if (!owner || feed.current?.owner !== owner) return
     reader.current?.receive(inbox)
     client.setQueryData<InkIdentity>(['ink', owner, 'identity'], prior =>
-      latestIdentity(prior, { inbox, epoch, version, profile, silence, quietOnce, profileTicket }))
+      latestIdentity(prior, { inbox, epoch, version, profile, silence, quietOnce, profileTicket }, true))
   }, [client, owner])
   useLayoutEffect(() => {
     setCount(0)
@@ -134,7 +137,9 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
   useLayoutEffect(() => { if (owner) route.visit() }, [route, owner, search])
   const mini = !!owner && popup?.owner === owner && popup.open && !full && adopted
   const device = useShellStore(state => state.sessionUser?.id === owner ? state.deviceSessionId : null)
-  useInkNotifications(owner, identity.data, full || mini, device)
+  const foreground = useForegroundNotice(owner)
+  useInkNotifications(owner, identity.data, full || mini, device, foreground.publish)
+  useAgentNotifications(owner, device)
   const changeMini = useCallback((open: boolean) => {
     if (!owner) return
     setPopup({ owner, open })
@@ -217,6 +222,8 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
       {!full && (available || mini) && <InkDock key={owner} showPet={available}/>}
       {invited && <InkPetDialog onDismiss={() => setInvited(false)} onAdopt={open}/>}
     </Suspense>
+    {foreground.notice && <ForegroundNotice key={foreground.notice.id} item={foreground.notice} onDismiss={foreground.dismiss}
+      onOpen={item => item.avatar === 'agent' && item.route ? navigate(item.route) : open()}/>}
     {toast && <div role="status" className="pointer-events-none fixed inset-x-0 top-3 z-[230] flex justify-center px-3">
       <span className="rounded-full border border-[var(--border-default)] bg-[var(--surface-muted)] px-4 py-2.5 text-sm text-[var(--text-primary)]">{toast}</span>
     </div>}

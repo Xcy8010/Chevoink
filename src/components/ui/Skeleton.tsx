@@ -73,11 +73,11 @@ export function SkeletonNovelCard({ className }: SkeletonProps) {
 }
 
 /** 首页骨架与实页共用山水画幅和书列尺寸，只有待取回的内容显示流光。 */
-export function HomeSkeleton() {
+export function HomeSkeleton({ tablet = false }: { tablet?: boolean } = {}) {
   const [recentCount] = useState(() => Math.min(5, Object.keys(getAllReadingProgress()).length))
   const heading = 'text-lg font-bold tracking-tight text-[var(--text-primary)] md:text-xl'
   return (
-    <div data-route-loading className="space-y-6 md:space-y-8 xl:space-y-10" aria-busy="true" aria-label="内容加载中">
+    <div data-route-loading className={cn("space-y-6 md:space-y-8 xl:space-y-10", tablet && "home-tablet")} aria-busy="true" aria-label="内容加载中">
       <div className="space-y-3 md:space-y-4" aria-hidden>
         <div className="weekly-shelf">
           <div className="weekly-copy">
@@ -110,7 +110,7 @@ export function HomeSkeleton() {
       )}
       <section aria-hidden className="space-y-4">
         <div className="flex min-h-10 items-center"><h2 className={heading}>精选好书</h2></div>
-        <div className="grid gap-x-10 gap-y-7 pb-2 md:grid-cols-2">
+        <div className="home-featured-grid grid gap-x-10 gap-y-7 pb-2 md:grid-cols-2">
           {['w-2/5', 'w-1/3', 'w-1/2', 'w-1/4'].map((width, index) => (
             <div key={width} className={cn('w-[85%] min-w-0 items-center gap-4 md:flex md:w-full md:gap-5', index ? 'hidden' : 'flex')}>
               <SkeletonCover className="w-[84px] shrink-0 rounded-sm opacity-70 md:w-[104px]" />

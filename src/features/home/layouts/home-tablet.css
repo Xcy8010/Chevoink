@@ -1,0 +1,62 @@
+/* Tablet home only. Use the space remaining after the collapsible site rail,
+   not device orientation or the outer viewport, to choose the content grid. */
+.home-tablet { container: home-tablet / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; min-width: 0; }
+.home-tablet > * { min-width: 0; margin-block: 0; }
+.home-tablet-hero { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.home-tablet-news { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; min-width: 0; }
+.home-tablet :is(.home-tablet-hero, .home-tablet-news) > * { min-width: 0; }
+.home-tablet .home-featured-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px 24px; overflow: visible; scroll-snap-type: none; }
+.home-tablet .home-featured-grid > * { display: flex; width: 100%; min-width: 0; gap: 16px; white-space: normal; }
+.home-tablet .home-featured-grid > * > :first-child { flex: 0 0 104px; width: 104px; }
+.home-tablet .home-featured-grid h3 { font-size: 17px; line-height: 1.4; }
+.home-tablet .home-featured-grid p { font-size: 14px; }
+.home-tablet .home-featured-grid p:last-child { font-size: 13px; }
+.home-tablet .home-category-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 16px; }
+.home-tablet .home-category-grid h3 { font-size: 15px; }
+.home-tablet .home-category-grid p { font-size: 13px; }
+.home-tablet .home-post-grid { gap: 14px; }
+.home-tablet .home-post-grid > a { width: 288px; }
+.home-tablet .continue-reading-list > button { grid-template-columns: 56px minmax(0, 1fr); min-height: 80px; }
+.home-tablet .continue-reading-list > button span:nth-child(2) { font-size: 15px; }
+.home-tablet .continue-reading-list > button span:nth-child(3) { font-size: 12px; }
+.home-tablet nav button { min-height: 48px; }
+.home-tablet nav > button { min-width: 48px; }
+.home-tablet :is(section > header, section > div:first-child) > a { min-height: 48px; display: inline-flex; align-items: center; }
+.home-tablet [role=tablist] button { min-height: 48px; }
+.home-tablet .shelf-updates li a { min-height: 48px; }
+.home-tablet .weekly-actions > * { min-height: 48px; }
+.home-tablet .weekly-dots button { min-width: 44px; height: 48px; }
+.home-tablet .weekly-dots { bottom: 0; }
+@container home-tablet (min-width: 570px) {
+  .home-tablet .home-featured-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-tablet .home-category-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container home-tablet (min-width: 600px) {
+  .home-tablet .weekly-shelf { min-height: 268px; }
+  .home-tablet .weekly-copy { width: auto; padding: 30px 0 36px 4.5cqw; }
+  .home-tablet .weekly-text h2 { font-size: clamp(29px, 3.3cqw, 44px); }
+  .home-tablet .weekly-text p { font-size: 14px; }
+  .home-tablet .weekly-text p:last-child { font-size: 15px; }
+  .home-tablet .weekly-shelf > .weekly-books { justify-content: center; padding-bottom: 24px; }
+  .home-tablet .weekly-shelf > .weekly-books button { width: clamp(114px, 17.5cqw, 202px); }
+  .home-tablet .weekly-books button:not([data-place=front]) { display: block; }
+  .home-tablet .weekly-dots { left: 75%; right: auto; transform: translateX(-50%); }
+  .home-tablet .weekly-dots button { min-width: 48px; }
+}
+@container home-tablet (min-width: 800px) {
+  .home-tablet .home-category-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: 20px; }
+  .home-tablet .weekly-shelf { min-height: 300px; }
+  .home-tablet .home-featured-grid > * > :first-child { flex-basis: 116px; width: 116px; }
+}
+@container home-tablet (min-width: 980px) {
+  .home-tablet .home-category-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .home-tablet .home-featured-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; }
+  /* Four equally weighted feature books, without forcing their synopsis into
+     a narrow strip beside their covers. The cover remains the visual anchor. */
+  .home-tablet .home-featured-grid > * { flex-direction: column; align-items: start; justify-content: start; gap: 12px; }
+  .home-tablet .home-featured-grid > * > :first-child { flex: none; width: min(100%, 156px); }
+  .home-tablet .home-featured-grid h3 { font-size: 17px; }
+  .home-tablet .home-tablet-news[data-paired=true] { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); align-items: start; gap: 32px; }
+  .home-tablet .home-tablet-news[data-paired=true] .home-post-grid { display: grid; grid-template-columns: minmax(0,1fr); overflow: visible; scroll-snap-type: none; }
+  .home-tablet .home-tablet-news[data-paired=true] .home-post-grid > a { width: 100%; min-width: 0; }
+}
