@@ -7,8 +7,9 @@
 <h3 align="center">A spark of inspiration. A world in words.</h3>
 
 <p align="center">
-  Chevoink is a platform for writing and reading long-form fiction.<br>
-  Keep outlines, character relationships and chapters together. Work with an AI partner to shape the plot, revise a draft and share your story with readers.<br>
+  Chevoink is an open-source AI fiction writing and reading platform.<br>
+  Develop stories with a writing Agent, collaborate with your personal assistant Xiaomo, and take your ideas all the way to a serialized novel.<br>
+  Share stories on Chevoink or export your work to publish elsewhere.<br>
   <sub>Web · Windows · Android</sub>
 </p>
 
@@ -24,6 +25,7 @@
   <a href="https://chevoink.chevolink.com"><strong>Try Online</strong></a> ·
   <a href="#product-preview">Preview</a> ·
   <a href="#feature-overview">Features</a> ·
+  <a href="#meet-xiaomo-your-personal-assistant">Xiaomo</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#download-and-install">Download</a> ·
   <a href="./docs/ENGINEERING.en.md">Engineering</a> ·
@@ -34,7 +36,25 @@
 
 ---
 
+## Feature Overview
+
+| Area | Core capabilities |
+| --- | --- |
+| AI long-form writing | Agent 5.0 supports research, story development, outlines, chapters, continuation, review and on-demand writing skills. |
+| Story organization | Volumes and chapters, worldbuilding, characters and objects, timelines, story memory, 2D and 3D relationship graphs, writing-style learning, cover generation and import/export. |
+| Editing and review | Studio and Editor work together; revise text, review diffs, accept or reject paragraph changes, and check saved versions. |
+| Personal assistant | Xiaomo brings long-term memory, cross-work lookup, task collaboration, reminders and activity, with a customizable name and appearance. |
+| Publishing and export | Serialize and schedule chapters on Chevoink, or export work to publish on other platforms. |
+| Reading | Discovery and search, bookshelf, synchronized reading progress, reader settings, text-to-speech and paragraph comments. |
+| Community | Comments, discussions, following authors, private messages and notifications. |
+| Cross-platform experience | Web, Windows, Android phones and tablets, with workspace layouts adapted to screen orientation. |
+| Models and deployment | Built-in models, custom OpenAI-compatible APIs, local model connectivity and self-hosting. |
+
+Model availability, cloud task execution and usage allowances depend on the official service plan or the services configured in a self-hosted deployment.
+
 ## Product Preview
+
+These screenshots illustrate the product; the interface continues to evolve with new releases.
 
 ### Desktop
 
@@ -44,8 +64,8 @@
     <td align="center"><a href="docs/assets/previews/desktop-studio.png"><img src="docs/assets/previews/desktop-studio.png" alt="Agent conversation beside the chapter outline and project tree" width="420"></a><br>Writing chat and chapter outline</td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/assets/previews/desktop-relationships.png"><img src="docs/assets/previews/desktop-relationships.png" alt="A selected character with connected nodes highlighted and relationships listed in a floating card" width="420"></a><br>Character relationships</td>
-    <td align="center"><a href="docs/assets/previews/desktop-galaxy.png"><img src="docs/assets/previews/desktop-galaxy.png" alt="Characters, items and other story entities connected across the galaxy view" width="420"></a><br>3D galaxy view</td>
+    <td align="center"><a href="docs/assets/previews/desktop-relationships.png"><img src="docs/assets/previews/desktop-relationships.png" alt="A story relationship graph of characters, items and other entities beside the writing conversation" width="420"></a><br>Story relationship graph</td>
+    <td align="center"><a href="docs/assets/previews/desktop-xiaomo.png"><img src="docs/assets/previews/desktop-xiaomo.png" alt="Xiaomo in its dedicated personal assistant conversation" width="420"></a><br>Xiaomo personal assistant</td>
   </tr>
 </table>
 
@@ -53,13 +73,15 @@
 
 <table>
   <tr>
-    <td align="center"><a href="docs/assets/previews/mobile-writing.jpg"><img src="docs/assets/previews/mobile-writing.jpg" alt="Agent chat, chapter editor and conversations grouped by work, from left to right" width="300"></a><br>Writing workspace, editor and chats</td>
-    <td align="center"><a href="docs/assets/previews/mobile-memory.jpg"><img src="docs/assets/previews/mobile-memory.jpg" alt="A character card, the story graph and skills enabled for the work" width="300"></a><br>Story memory, relationships and skills</td>
-    <td align="center"><a href="docs/assets/previews/mobile-reading.jpg"><img src="docs/assets/previews/mobile-reading.jpg" alt="New arrivals, a book detail page and a selected passage in the reader" width="300"></a><br>Discovering and reading a book</td>
+    <td align="center"><a href="docs/assets/previews/mobile-writing.jpg"><img src="docs/assets/previews/mobile-writing.jpg" alt="Writing home, chapter editor and Xiaomo personal assistant, from left to right" width="300"></a><br>Writing home, editor and Xiaomo</td>
+    <td align="center"><a href="docs/assets/previews/mobile-memory.jpg"><img src="docs/assets/previews/mobile-memory.jpg" alt="Story memory cards, Cover Workshop and writing skills" width="300"></a><br>Story memory, cover design and skills</td>
+    <td align="center"><a href="docs/assets/previews/mobile-reading.jpg"><img src="docs/assets/previews/mobile-reading.jpg" alt="Bookstore and rankings, book details and the reader" width="300"></a><br>Bookstore, book details and reading</td>
   </tr>
 </table>
 
 ## Writing with Chevoink Agent
+
+Chevoink Agent 5.0 is designed for long-form fiction. It works with outlines, characters, worldbuilding, existing chapters and project memory, using research, planning, drafting and review tools as needed. Phone and portrait-tablet layouts provide Workspace, Writing, Xiaomo and More, accessible from the bottom navigation or by swiping. Landscape tablets use a wider layout.
 
 Switch views in the upper-left corner of the writing workspace. Use **Studio** to brainstorm with the Agent, follow tasks and review changes. Use **Editor** to organize volumes and chapters, edit prose and preview the manuscript. Both views open the same project.
 
@@ -79,7 +101,7 @@ Try “Read the book outline and the previous chapter. Save a scene outline for 
 
 In Studio, select text from an Agent reply or progress update to add it to your prompt. In the chapter viewer, select text or open the line-number menu to quote or copy a passage. For book and scene outlines, switch from Preview to **Markdown** to use line actions and review changes. Green marks additions and red marks deletions by default. Open **More settings** to adjust type size, weight and colors, or hide line numbers, changes or the floating toolbar.
 
-The main Agent keeps your selected reasoning level. On the built-in Speed route with High selected, about 8,192 tokens is a guideline for a drafting turn. Generation can continue past that point. Reasoning and output together can use up to 32,768 tokens, subject to model limits, configuration and available context. Charges depend on actual usage.
+The main Agent follows your selected model and reasoning level. Actual context, output limits and cost depend on the model, configuration and available allowance. Long-form work can be planned and reviewed chapter by chapter.
 
 If Studio finds a conflicting local draft, compare timestamps, lengths and changes. To keep both versions, download and open the Markdown copy before clearing the local draft.
 
@@ -93,12 +115,12 @@ If Studio finds a conflicting local draft, compare timestamps, lengths and chang
 
 Use model assignments to select models and reasoning levels per task, either for this project or across projects. Options include built-in models, custom OpenAI-compatible endpoints and LM Studio or Ollama via the [local connector](./docs/LOCAL-MODELS.en.md). Keep the host computer online.
 
-If you lose the connection, reopen the original conversation and check its status before sending another request. Use **Continue** for a paused task. See the [Agent 5.0 engineering notes](./docs/ENGINEERING.en.md) for verified behavior and known limitations.
+Long-running tasks record their actual progress and can resume the original task after recoverable interruptions. On the official service, eligible plans can keep already-started cloud Agent tasks running after the client closes. If you lose the connection, reopen the original conversation and check its status before sending another request. Use **Continue** for a paused task. See the [Agent 5.0 engineering notes](./docs/ENGINEERING.en.md) for verified behavior and known limitations.
 
 <details>
-<summary>Explore the Agent workflow and system architecture</summary>
+<summary>View Agent and Xiaomo runtime flows and system architecture</summary>
 
-### Runtime flow
+### Agent runtime flow
 
 The Agent works within the current project, chooses tools as needed, and uses actual execution results to decide the next step.
 
@@ -120,6 +142,28 @@ flowchart TD
 
 You can discuss a plot point, research a detail or plan a chapter without drafting prose. Drafting and review depend on the task.
 
+### Xiaomo runtime flow
+
+Xiaomo acts as a personal assistant for everyday conversations, memory, reminders and cross-project collaboration. It retrieves relevant information and uses tools as needed. Creative tasks requiring the writing Agent are handed off to the corresponding work session. Independent cloud checks verify due reminders and agreed task progress before delivering updates.
+
+```mermaid
+flowchart TD
+  A[User message or task] --> B[Read current conversation, relevant history, memory and live context]
+  B --> C[Model understands the request and chooses an approach]
+  C --> D{Are tools needed}
+  D -->|No| E[Generate a natural reply or reaction]
+  D -->|Yes| F[Use tools<br/>Research / memory / reminders / collaboration]
+  F --> G[Verify and record actual tool results]
+  G --> C
+  F -->|Delegate a creative task| H[Submit to the writing Agent for the corresponding work]
+  H --> I[Record and follow actual task status]
+  J[Scheduled cloud check] --> K[Check due reminders and agreed task progress]
+  I --> K
+  K -->|Notification conditions met| L[Sync messages and notifications]
+  E --> M[Persist conversation and actual results]
+  M --> L
+```
+
 ### System architecture
 
 ```mermaid
@@ -134,7 +178,8 @@ flowchart LR
   end
   subgraph Service[Chevoink services]
     API[Express API<br/>auth·works·community·usage]
-    LOOP[Agent Runtime<br/>research·planning·writing·revision]
+    LOOP[Writing Agent Runtime<br/>research·planning·writing·revision]
+    INK[Xiaomo personal assistant<br/>Memory · Reminders · Collaboration]
     SKILL[Skill OS<br/>creative skills·on-demand loading]
     STORY[Story Compiler<br/>Memory·Quality Review·Craft Retrieval]
     SSE[SSE Event Stream<br/>persistence·resume·replay]
@@ -154,6 +199,10 @@ flowchart LR
   WIN --> NGINX
   NGINX --> API
   API --> LOOP
+  API --> INK
+  INK --> LOOP
+  INK --> PG
+  INK --> LLM
   LOOP --> SKILL
   LOOP --> STORY
   LOOP --> SSE
@@ -173,31 +222,34 @@ flowchart LR
 
 ## Meet Xiaomo, your personal assistant
 
-On desktop, open **你的小墨** below **新对话** in the Studio sidebar. Choose a name and appearance, then select **开始聊天**. On a phone, tap **进入创作区** in the site’s bottom bar, then **小墨**. Switch from full-screen chat to **工作台** or **写作** to resume work. The shortcut follows your assistant’s name. Changing appearance keeps the conversation.
+Xiaomo is a personal AI assistant within Chevoink, distinct from the writing Agent. Talk through ideas, keep track of preferences and commitments, find information across novels, delegate creative work and follow its progress. Xiaomo is your companion, not a character tied to a single story.
 
-- **Find a book or conversation** by asking for its title, then ask where you left off. Check the book and conversation when names overlap. Follow a link in the reply to open the result.
-- **Create a book** by specifying whether you want a blank private book or help planning it. A blank book may require confirmation under your permissions. Initial planning requires confirmation and uses the Studio allowance.
-- **Delegate work** by naming the book, conversation and scope. For example, ask the first-draft conversation to flag conflicting dates in the first three chapters. Review the target, instructions and attachments on the card. Confirm to queue the work. Individual steps may still need approval. Studio tasks, web searches and image generation use the Studio allowance. Everyday chat has its own allowance. Applying a generated image as a cover needs separate confirmation.
-- **Check progress** on desktop by selecting the assistant’s name at the top of chat. In **活动**, choose a recent task to see the related conversation and results you can access. **文件** links to images. **已送达** means the server received your message. **已读** means the model provider acknowledged receipt. Check the operation result for completion. Avoid resubmitting while the outcome is uncertain.
-- **Manage names and memory** under the assistant’s name → **自定义**. **编辑名字和形象** changes the assistant. You can also say how you prefer to be addressed privately. Changing your public account nickname needs separate review and confirmation. Open **管理记忆** to inspect, correct or delete memories or turn off long-term memory. Deleting a memory preserves the conversation.
-- **Check usage and messages** by asking about each allowance or requesting an unread summary. Ask explicitly to read a private message. Review the destination and content before confirming a post, comment or private message.
+| Capability | What you can do |
+| --- | --- |
+| Everyday conversation | Chat naturally, dictate text, quote messages, and customize Xiaomo's name and appearance. |
+| Long-term memory | Keep selected names, preferences and commitments. View, correct, forget or disable long-term memory; changing appearance does not replace the assistant or its conversation. |
+| Cross-work collaboration | Find works and conversations, check recent progress, delegate a defined task to the appropriate writing Agent and review the result. |
+| Reminders and activity | Set reminders, follow related tasks, activity, files and messages, and receive completion or error notifications. |
+| Writing and community | With appropriate permissions, create works, research, generate images, check notifications and prepare comments or private messages. |
+
+**Try asking Xiaomo:**
+
+- “Where did I leave off in Night Voyage?”
+- “Ask the first-draft conversation for Night Voyage to check the timeline in the first three chapters. Just list the issues.”
+- “Remind me tomorrow at eight in the evening to outline the next volume.”
+- “Call me Mo from now on. Remember that I prefer natural dialogue.”
+
+Open Xiaomo from the desktop workspace sidebar or mobile workspace navigation. Choose a name and appearance, then start chatting. Switch back to Workspace or Writing whenever you are ready to continue the story.
+
+Everyday chat has a separate usage allowance from creative work. Delegated writing, online research and image generation use the applicable creative allowance. Operations that require authorization display their target and content before execution. Use the actual conversation and activity records to check results; avoid repeating a request whose status is still unresolved.
 
 ### Input and alerts
 
-Expand a multiline draft to edit it and press Esc to collapse it. Select the microphone or use the default Ctrl+Shift+D shortcut to start dictation. Follow the prompts for the on-device speech pack and microphone access. While recording, press Esc to transcribe into the draft, select × to cancel, or use the send arrow to send after transcription.
-
-In Studio **设置 → 通知**, choose alert types, select default, custom or muted audio and adjust the volume. Sounds can alert you when you leave the conversation or switch tabs or apps. Browser permissions, background restrictions and system mute settings can prevent playback.
-
-## Feature Overview
-
-| Area | What you can do |
-| --- | --- |
-| Writing | Manage conversations, tasks and project skills in Studio. Organize chapters, edit and preview prose in Editor. Switch panels on mobile. |
-| Reading | Browse by genre, adjust fonts and page turns, listen with text-to-speech and sync your library and progress across devices. |
-| Community | Comment on stories, join discussions, follow authors and send private messages. |
-| Account | Sign in with an email address or phone number. Review active devices and sign out a specific device. |
+Xiaomo supports text, on-device voice dictation, quoted messages and attachments. Notification sounds, volume and mute settings are configurable; playback depends on device and browser permissions.
 
 ## Download and install
+
+The latest combined GitHub Release contains the Windows standard installer, the Windows installer bundled with WebView2, the signed Android APK, and checksum files. The Windows installers currently remain unsigned preview builds.
 
 [Open the web app](https://chevoink.chevolink.com) to start without installing anything. For desktop and mobile downloads, check the release notes and SHA-256 checksums on [GitHub Releases](https://github.com/Xcy8010/Chevoink/releases/latest).
 
@@ -234,6 +286,8 @@ Register with an email verification code. Browse by genre or search for a title 
 | Backend | Express 4 · Prisma 6 · PostgreSQL · Zod |
 | AI | built-in and custom text models · configurable vision models · OpenAI-compatible image generation · Edge TTS speech synthesis · platform web search and page fetching with configurable search providers and fallback engines |
 | Agent | Agent Runtime (`api/lib/agent`): creative skills, project memory, chapter planning, research, review and real-time events |
+| Xiaomo | Personal assistant service (`api/lib/ink-assistant`) and cross-platform chat UI: memory, task collaboration, reminders and activity |
+| Clients | Windows: Tauri / WebView2; Android: Capacitor |
 | Testing | Vitest + Supertest + Testing Library (unit, PostgreSQL integration and UI interaction) |
 | Deployment | PM2 + nginx · GitHub Actions (type check, lint, full coverage suite with isolated PostgreSQL, build, Agent evaluation, production and full dependency audits) |
 
@@ -331,13 +385,18 @@ Thank you to the maintainers, contributors and documentation authors behind thes
 | [Claude Code](https://github.com/anthropics/claude-code) | The [Skills guide](https://code.claude.com/docs/en/skills) informed the distinction between a discoverable catalog and detailed instructions loaded for a task. |
 | [OpenCode](https://github.com/anomalyco/opencode) | The [compaction design](https://opencode.ai/docs/compaction/) helped us compare ways to retain summaries, recent text and long tool results. |
 | [ZCode](https://zcode.z.ai/cn/docs/qa) | The public documentation helped us compare how model windows, tool results and reserved output space affect compaction. |
+| OpenAI Dots / ChatGPT | Product design references for natural personal-assistant interaction, consistent identity, memory and task activity. |
+| OpenClaw, Letta | Design research into assistant identity, layered memory and continuity; not a claim that their frameworks are directly integrated. |
 
-### Open-source components used in the workspace
+### Open-source components used in the project
 
 | Project or documentation | Where it applies |
 | --- | --- |
 | [React Flow / xyflow](https://github.com/xyflow/xyflow) | The [memory graph](./src/features/studio/components/MemoryGraphCanvas.tsx) uses `@xyflow/react` for nodes, edges, zoom, pan and minimap navigation. |
 | [react-markdown](https://github.com/remarkjs/react-markdown) | Renders Markdown in [Agent replies](./src/features/studio/agent/components/AgentMarkdownText.tsx) and [plan previews](./src/features/studio/components/PlanMarkdownEditor.tsx). |
 | [Lucide](https://github.com/lucide-icons/lucide) | The workspace uses `lucide-react` icons for toolbar, sidebar and task controls. |
+| [Three.js](https://github.com/mrdoob/three.js) | 3D graphics and relationship visualization. |
+| [Milkdown](https://github.com/Milkdown/milkdown) | Markdown rich-text editing capabilities. |
+| [Tauri](https://github.com/tauri-apps/tauri) / [Capacitor](https://github.com/ionic-team/capacitor) | Application frameworks for the Windows and Android clients. |
 
-See [package.json](./package.json) for the full dependency list and version ranges.
+See [package.json](./package.json) for the full dependency list and version ranges. Product design references do not imply an official partnership, endorsement, or direct use of their source code.
