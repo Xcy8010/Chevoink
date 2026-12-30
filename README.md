@@ -73,9 +73,9 @@
 
 <table>
   <tr>
-    <td align="center"><a href="docs/assets/previews/mobile-writing.jpg"><img src="docs/assets/previews/mobile-writing.jpg" alt="从左至右为创作首页、章节正文编辑器和小墨私人助理" width="300"></a><br>创作首页、正文编辑与小墨</td>
-    <td align="center"><a href="docs/assets/previews/mobile-memory.jpg"><img src="docs/assets/previews/mobile-memory.jpg" alt="创作记忆卡片、封面工坊和作品技能管理" width="300"></a><br>创作记忆、封面工坊与作品技能</td>
-    <td align="center"><a href="docs/assets/previews/mobile-reading.jpg"><img src="docs/assets/previews/mobile-reading.jpg" alt="书城与榜单、作品详情和阅读器" width="300"></a><br>书城、作品详情与阅读</td>
+    <td align="center"><a href="docs/assets/previews/mobile-writing-20261231.jpg"><img src="docs/assets/previews/mobile-writing-20261231.jpg" alt="从左至右为创作首页、章节正文编辑器和小墨私人助理" width="300"></a><br>创作首页、正文编辑与小墨</td>
+    <td align="center"><a href="docs/assets/previews/mobile-memory-20261231.jpg"><img src="docs/assets/previews/mobile-memory-20261231.jpg" alt="创作记忆卡片、封面工坊和作品技能管理" width="300"></a><br>创作记忆、封面工坊与作品技能</td>
+    <td align="center"><a href="docs/assets/previews/mobile-reading-20261231.jpg"><img src="docs/assets/previews/mobile-reading-20261231.jpg" alt="书城与榜单、作品详情和阅读器" width="300"></a><br>书城、作品详情与阅读</td>
   </tr>
 </table>
 

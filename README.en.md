@@ -73,9 +73,9 @@ These screenshots illustrate the product; the interface continues to evolve with
 
 <table>
   <tr>
-    <td align="center"><a href="docs/assets/previews/mobile-writing.jpg"><img src="docs/assets/previews/mobile-writing.jpg" alt="Writing home, chapter editor and Xiaomo personal assistant, from left to right" width="300"></a><br>Writing home, editor and Xiaomo</td>
-    <td align="center"><a href="docs/assets/previews/mobile-memory.jpg"><img src="docs/assets/previews/mobile-memory.jpg" alt="Story memory cards, Cover Workshop and writing skills" width="300"></a><br>Story memory, cover design and skills</td>
-    <td align="center"><a href="docs/assets/previews/mobile-reading.jpg"><img src="docs/assets/previews/mobile-reading.jpg" alt="Bookstore and rankings, book details and the reader" width="300"></a><br>Bookstore, book details and reading</td>
+    <td align="center"><a href="docs/assets/previews/mobile-writing-20261231.jpg"><img src="docs/assets/previews/mobile-writing-20261231.jpg" alt="Writing home, chapter editor and Xiaomo personal assistant, from left to right" width="300"></a><br>Writing home, editor and Xiaomo</td>
+    <td align="center"><a href="docs/assets/previews/mobile-memory-20261231.jpg"><img src="docs/assets/previews/mobile-memory-20261231.jpg" alt="Story memory cards, Cover Workshop and writing skills" width="300"></a><br>Story memory, cover design and skills</td>
+    <td align="center"><a href="docs/assets/previews/mobile-reading-20261231.jpg"><img src="docs/assets/previews/mobile-reading-20261231.jpg" alt="Bookstore and rankings, book details and the reader" width="300"></a><br>Bookstore, book details and reading</td>
   </tr>
 </table>
 
