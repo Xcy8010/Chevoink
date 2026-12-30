@@ -37,16 +37,17 @@ function receive(client: QueryClient, owner: string, epoch: number, id: string, 
   } else if (reply.delivery !== 'unanswered' && reply.component?.kind !== 'recheck') waiting.ids.delete(id)
 }
 
-export function useInkCreditReceipts(owner: string, epoch: number, turns: ReadonlyMap<string, InkTurn>) {
+export function useInkCreditReceipts(owner: string, epoch: number, turns: ReadonlyMap<string, InkTurn>, active = true) {
   const client = useQueryClient()
   useEffect(() => {
+    if (!active) return
     const waiting = pending.get(client)
     if (waiting?.owner !== owner || waiting.epoch !== epoch) return
     for (const id of waiting.ids) {
       const turn = turns.get(id)
       if (turn && !turn.pending) receive(client, owner, epoch, id, turn.reply)
     }
-  }, [client, owner, epoch, turns])
+  }, [client, owner, epoch, turns, active])
   return {
     track(id: string) {
       if (!current(client, owner)) return

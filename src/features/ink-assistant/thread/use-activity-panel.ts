@@ -40,7 +40,7 @@ function restore(storageKey: string): Preference | undefined {
 // Use only the shared session object's identity. A new host or appearance
 // keeps this key, whereas switching accounts and resetting both retire it.
 const selections = new WeakMap<DraftScope, Preference>()
-export function useInspector({ owner, identity, draft: scope, full, mini }: Host) {
+export function useInspector({ owner, identity, draft: scope, full, mini }: Host, parked = false) {
   const storageKey = key(owner, identity!.epoch)
   const [previous] = useState(() => selections.get(scope) ?? restore(storageKey))
   const [drawer, show] = useState(previous?.full === full && previous.open)
@@ -50,12 +50,13 @@ export function useInspector({ owner, identity, draft: scope, full, mini }: Host
   // Dismissing the popup leaves it mounted while its closing animation
   // finishes. Mark the drawer closed without cutting that animation short.
   const open = drawer && (full || mini)
-  useLayoutEffect(() => { selections.set(scope, { ...selection, open, full }) }, [scope, selection, full, open])
+  useLayoutEffect(() => { if (!parked) selections.set(scope, { ...selection, open, full }) }, [scope, selection, full, open, parked])
   useLayoutEffect(() => {
+    if (parked) return
     // Never serialize expanded message IDs, pending actions or content.
     try { sessionStorage.setItem(storageKey, JSON.stringify({ tab: selection.tab, open, full })) }
     catch { /* In-memory navigation remains available. */ }
-  }, [storageKey, selection.tab, open, full])
+  }, [storageKey, selection.tab, open, full, parked])
   function setDrawer(on: boolean) {
     if (!on) select(current => ({ tab: current.tab }))
     show(on)
@@ -66,7 +67,7 @@ export function useInspector({ owner, identity, draft: scope, full, mini }: Host
 // The native back handler runs outside the chat's shadow root. Dispatch to
 // the focused editor first, preserving its own Escape and modal handling.
 export function dismissInkInspector() {
-  const root = document.getElementById('ink-dialog-layer')?.shadowRoot
+  const root = document.querySelector('#ink-dialog-layer:not([data-pocket-parked] *)')?.shadowRoot
   if (!root) return false
   const dialog = root.querySelector<HTMLDialogElement>('dialog[open]')
   if (dialog) {

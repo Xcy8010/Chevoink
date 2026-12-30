@@ -6,7 +6,7 @@ import { isNativeApp, restoreNativeSystemBarsToTheme } from '@/lib/native-app'
 
 // Keep the chat's typography and button resets local. Install the rules
 // with the first visible frame, including when a cached video is ready.
-export function InkShadow({ id, css, docked, children }: PropsWithChildren<{ id: string; css: string; docked?: boolean }>) {
+export function InkShadow({ id, css, docked, parked, children }: PropsWithChildren<{ id: string; css: string; docked?: boolean; parked?: boolean }>) {
   const host = useRef<HTMLDivElement>(null)
   const [root, setRoot] = useState<ShadowRoot | null>(null)
   useLayoutEffect(() => {
@@ -29,7 +29,7 @@ export function InkShadow({ id, css, docked, children }: PropsWithChildren<{ id:
   // Only docked Android surfaces can own a native screen edge. Observe the
   // actual sheet/inspector/page state, not the streaming message subtree.
   useLayoutEffect(() => {
-    if (!root || !docked || !isNativeApp() || !/Android/i.test(navigator.userAgent)) return
+    if (!root || !docked || parked || !isNativeApp() || !/Android/i.test(navigator.userAgent)) return
     let frame = 0
     const refresh = () => {
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; restoreNativeSystemBarsToTheme() })
@@ -58,7 +58,7 @@ export function InkShadow({ id, css, docked, children }: PropsWithChildren<{ id:
       events.forEach(event => root.removeEventListener(event, settled, true))
       queueMicrotask(() => restoreNativeSystemBarsToTheme())
     }
-  }, [root, docked])
+  }, [root, docked, parked])
   return <div id={id} ref={host} data-ink-ui={isWindowsDesktopApp() ? 'windows' : 'studio'} data-docked={docked ? '' : undefined}>
     {/* Keep sizing rules installed through child layout cleanups that read
         the departing portrait. React removes portal siblings in tree order. */}

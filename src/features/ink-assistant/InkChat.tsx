@@ -9,6 +9,7 @@ import { useInspector } from './thread/use-activity-panel'
 import { InkResetDialog } from './InkResetDialog'
 import { InkComposer, type Revision } from './InkComposer'
 import { InkEditor } from './InkEditor'
+import { InkPortrait } from './InkPortrait'
 import { dismissSheet, portraitJourney } from './motion/portrait-journey'
 import poses from './motion/player.css?inline'
 import { InkShadow } from './InkShadow'
@@ -44,19 +45,20 @@ function backWithinInspector(sheet: HTMLElement | null) {
   return !!button
 }
 
-type ChatProps = { phone?:boolean; closing?: () => void }
-function Chat({ phone: handheld, closing }: ChatProps) {
+type ChatProps = { phone?:boolean; closing?: () => void; parked?: boolean }
+function Chat({ phone: handheld, closing, parked = false }: ChatProps) {
   const ink = useInk()!
-  const thread = useInkThread()
+  const thread = useInkThread(parked)
   const navigate = useNavigate()
-  const inspector = useInspector(ink)
+  const full = ink.full || parked
+  const inspector = useInspector({ ...ink, full }, parked)
   const { drawer, show } = inspector
   const [pop, setPop] = useState(false)
   const [editor, setEditor] = useState(false)
   const [reset, setReset] = useState<number>()
   const [revision, setRevision] = useState<Revision>()
   const clearRevision = useCallback(() => setRevision(undefined), [])
-  const phone = !!handheld && ink.full
+  const phone = !!handheld && full
   const [split, setSplit] = useState(() => innerWidth > 900)
   useLayoutEffect(() => {
     const resize = () => setSplit(innerWidth > 900)
@@ -78,14 +80,14 @@ function Chat({ phone: handheld, closing }: ChatProps) {
     if (thread.pending || thread.sending || thread.retry) return '等这条消息发完再改图吧。'
     setRevision({ text, file, reference })
     return undefined
-  }, selected, activity)
+  }, selected, activity, parked)
   const restore=useRef(false)
   useLayoutEffect(()=>{
-    if(!phone)return
+    if(!phone||parked)return
     const sheet=sheetRef.current
     const thread=sheet?.querySelector<HTMLElement>('.thread')
     if(!sheet||!thread)return
-    const bar=document.getElementById('ink-studio-outlet')?.parentElement?.querySelector<HTMLElement>('.ink-tabs')
+    const bar=document.querySelector('#ink-studio-outlet:not([data-pocket-parked])')?.parentElement?.querySelector<HTMLElement>('.ink-tabs')
     if(!drawer){
       if(restore.current){
         restore.current=false
@@ -101,7 +103,7 @@ function Chat({ phone: handheld, closing }: ChatProps) {
       thread.inert=false
       if(bar)bar.inert=false
     }
-  },[phone,drawer,sheetRef])
+  },[phone,drawer,sheetRef,parked])
 
   function settings() {
     setPop(false)
@@ -111,17 +113,18 @@ function Chat({ phone: handheld, closing }: ChatProps) {
   }
   function toggle(on = !drawer) { setPop(false); surface.current?.open(on) }
   useEffect(() => {
-    if (!pop) return
+    if (!pop || parked) return
     const away = (e: PointerEvent) => {
       if (!e.composedPath().some(el => el instanceof Element && el.matches('.pop,#more'))) setPop(false)
     }
     document.addEventListener('pointerdown', away, true)
     return () => document.removeEventListener('pointerdown', away, true)
-  }, [pop])
+  }, [pop, parked])
   const name = ink.identity?.profile?.name?.trim() || '小墨'
   const busy = !!thread.pending || thread.considering
-  const { portrait, full } = ink
+  const { portrait } = ink
   useLayoutEffect(() => {
+    if (parked) return
     const sheet = sheetRef.current!
     if (closing) return dismissSheet(sheet, closing)
     const target = sheet.querySelector<HTMLElement>(drawer ? '.profilepic' : '.landing')!
@@ -130,18 +133,18 @@ function Chat({ phone: handheld, closing }: ChatProps) {
     })
     destination.current = undefined
     return depart
-  }, [portrait, full, sheetRef, drawer, closing])
+  }, [portrait, full, sheetRef, drawer, closing, parked])
   useLayoutEffect(() => {
-    if (closing) return
+    if (closing || parked) return
     const actor = portrait.current?.actor
     actor?.calm(ink.pet.quiet)
     if (!actor) return
     if (busy) actor.base('think')
     else if (actor.action === 'sleep') actor.act('wake')
     else if (['walk', 'write', 'think'].includes(actor.action)) actor.base('idle')
-  }, [portrait, ink.pet.quiet, busy, closing])
+  }, [portrait, ink.pet.quiet, busy, closing, parked])
   return <>
-    <section data-ink-phone={phone||undefined} className={'sheet' + (ink.full ? ' wide' : '')} ref={sheetRef} role="dialog" aria-label="伙伴对话"
+    <section data-ink-phone={phone||undefined} className={'sheet' + (full ? ' wide' : '')} ref={sheetRef} role="dialog" aria-label="伙伴对话"
       onKeyDown={e => {
         if (e.key !== 'Escape' || e.defaultPrevented || reset !== undefined || editor || e.nativeEvent.isComposing ||
           (e.target as Element).closest('dialog')) return
@@ -157,19 +160,19 @@ function Chat({ phone: handheld, closing }: ChatProps) {
             <button className="ib event-close" aria-label="关闭活动对话" onClick={closeActivity}><X/></button>
             <strong className="event-title" title={activity.title}>{activity.title}</strong>
           </>}
-          {ink.full && !phone && !activity && <button type="button" className="ib" id="return-studio" aria-label="返回创作区"
+          {full && !phone && !activity && <button type="button" className="ib" id="return-studio" aria-label="返回创作区"
             onClick={() => { setPop(false); ink.leave() }}><ArrowLeft/></button>}
           <button className="identity" aria-label="查看伙伴资料" aria-expanded={drawer} onClick={() => toggle()}>
-            <span className="landing"/>
+            <span className="landing">{parked && <InkPortrait fish={ink.identity?.profile?.look === 'fish'} still/>}</span>
             <span className="title"><span className="name-row"><strong>{name}</strong><ChevronRight/></span><Status/></span>
           </button>
           <div className="tools">
             {thread.cancelDevice && <button className="ib" type="button" title="取消这次设置变更" aria-label="取消这次设置变更"
               disabled={thread.deviceBusy} onClick={thread.cancelDevice}><Undo2/></button>}
             <button className="ib" id="more" aria-label="更多" aria-expanded={pop} onClick={() => setPop(!pop)}><Ellipsis/></button>
-            {ink.full ? <button className="ib" id="compact" aria-label="返回小窗" onClick={() => { inspector.carry(); ink.leave(true) }}><Minimize/></button>
+            {full ? <button className="ib" id="compact" aria-label="返回小窗" onClick={() => { inspector.carry(); ink.leave(true) }}><Minimize/></button>
               : <button className="ib" id="expand" aria-label="展开全屏" onClick={() => { inspector.carry(); ink.open() }}><Maximize/></button>}
-            {!ink.full && <button className="ib" id="leave" aria-label="关闭聊天" onClick={() => ink.leave()}><X/></button>}
+            {!full && <button className="ib" id="leave" aria-label="关闭聊天" onClick={() => ink.leave()}><X/></button>}
           </div>
         </header>
         <div className="pop" hidden={!pop}>
@@ -179,7 +182,7 @@ function Chat({ phone: handheld, closing }: ChatProps) {
             onClick={() => { setPop(false); setReset(thread.view?.version) }}><Eraser/>重置对话</button>
         </div>
         <div className="history" role="log" aria-live="polite"><div className="paper"/></div>
-        <InkComposer thread={thread} revision={revision} processed={clearRevision}
+        <InkComposer thread={thread} revision={revision} processed={clearRevision} parked={parked}
           target={() => surface.current?.target()} latest={() => {
             if (activity && !surface.current?.target()) closeActivity()
             surface.current?.latest(false)
@@ -199,13 +202,13 @@ function Chat({ phone: handheld, closing }: ChatProps) {
         role={phone?'dialog':undefined} aria-modal={phone&&drawer||undefined} aria-label="伙伴详情">
         <div className="rail" tabIndex={0} role="separator" aria-orientation="vertical" aria-label="调整伙伴详情宽度" title={phone?undefined:'拖动调整，双击恢复默认'}/>
         {phone && <button className="ib" id="fold" aria-label={`返回${name}对话`} onClick={() => toggle(false)}><ArrowLeft/></button>}
-        <InkActivityPanel thread={thread} inspector={inspector} jump={(id, side) => {
+        <InkActivityPanel thread={thread} inspector={parked ? { ...inspector, drawer: false } : inspector} jump={(id, side) => {
           if (activity) closeActivity()
           surface.current?.jump(id, side)
         }}
           resume={() => { toggle(false); surface.current?.latest() }} edit={() => setEditor(true)} settings={settings} phone={phone}>
           <div className="person">
-            <span className="profilepic"/>
+            <span className="profilepic">{parked && <InkPortrait fish={ink.identity?.profile?.look === 'fish'} still/>}</span>
             <div className="person-title"><strong>{name}</strong>
               <button className="ib" id="rename" aria-label="编辑名字和形象" onClick={() => setEditor(true)}><PencilLine/></button>
             </div>
@@ -214,15 +217,15 @@ function Chat({ phone: handheld, closing }: ChatProps) {
         </InkActivityPanel>
       </section>
     </section>
-    {editor && <InkEditor close={() => setEditor(false)}/>}
-    {reset !== undefined && thread.view && <InkResetDialog key={thread.view.version} snapshot={thread.view}
+    {editor && !parked && <InkEditor close={() => setEditor(false)}/>}
+    {reset !== undefined && !parked && thread.view && <InkResetDialog key={thread.view.version} snapshot={thread.view}
       changed={thread.view.version !== reset} close={() => setReset(undefined)}/>}
   </>
 }
 
-export default function InkChat({ phone, closing }: ChatProps) {
+export default function InkChat({ phone, closing, parked }: ChatProps) {
   const ink = useInk()!
-  return <InkShadow id="ink-dialog-layer" css={css+mobile+palette} docked={ink.full}>
-    <Chat phone={phone} key={ink.owner + ':' + ink.identity!.epoch} closing={closing}/>
+  return <InkShadow id={closing ? "ink-closing-dialog-layer" : "ink-dialog-layer"} css={css+mobile+palette} docked={ink.full || parked} parked={parked}>
+    <Chat phone={phone} key={ink.owner + ':' + ink.identity!.epoch} closing={closing} parked={parked}/>
   </InkShadow>
 }

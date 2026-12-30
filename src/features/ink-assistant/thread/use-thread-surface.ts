@@ -92,15 +92,16 @@ type Surface = {
 }
 export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: boolean,
   toggleDrawer: (open: boolean) => void, editImage: (text: string, file: File, reference?: File) => string | undefined,
-  activityId?: string, activity?: Conversation) {
+  activityId?: string, activity?: Conversation, parked = false) {
   const ink = useInk()!
   const navigate = useNavigate()
   const client = useQueryClient()
-  const current = useRef({ ink, thread, blocked, drawer, toggleDrawer, navigate, editImage, activityId, activity })
-  current.current = { ink, thread, blocked, drawer, toggleDrawer, navigate, editImage, activityId, activity }
+  const current = useRef({ ink, thread, blocked, drawer, toggleDrawer, navigate, editImage, activityId, activity, parked })
+  current.current = { ink, thread, blocked, drawer, toggleDrawer, navigate, editImage, activityId, activity, parked }
   const sheetRef = useRef<HTMLElement>(null)
   const surface = useRef<Surface | null>(null)
-  const { owner, full, draft } = ink
+  const { owner, draft } = ink
+  const full = ink.full || parked
   useLayoutEffect(() => {
     const sheet = sheetRef.current!
     const main = sheet.querySelector<HTMLElement>('.thread')!
@@ -153,8 +154,9 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     function check() {
       cancelAnimationFrame(checkFrame)
       checkFrame = requestAnimationFrame(() => {
-        const { thread, ink, blocked } = current.current
+        const { thread, ink, blocked, parked } = current.current
         covers.disconnect()
+        if (parked) return
         const visible = log.inert && !focused ? actions.focusedMessages() : undefined
         const ids = visible ? Array.from(visible, key => key.split(':')[0]) : []
         const target = actions.replyTarget()
@@ -309,7 +311,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
       list.scroll()
       check()
       const top = log.scrollTop
-      if (!destination && !navigating && !latest && top < previousTop && top <= 40 && !moving() && !flow.following()) void current.current.thread.older?.()
+      if (!current.current.parked && !destination && !navigating && !latest && top < previousTop && top <= 40 && !moving() && !flow.following()) void current.current.thread.older?.()
       previousTop = top
     }, { passive: true, signal })
     function locate() {
@@ -360,7 +362,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         lastArrival = arrival
         if (sentId && log.inert && !reduced()) actions.arrive(sentId)
         const captured = outgoing.take(arrival)
-        const animate = loaded && !before && !log.inert && !reduced()
+        const animate = !current.current.parked && loaded && !before && !log.inert && !reduced()
           ? captured ?? (flow.following() ? prepareArrival(paper, log, sentId) : undefined) : undefined
         const { older, loadingOlder } = current.current.thread
         const paged = !!older || loadingOlder

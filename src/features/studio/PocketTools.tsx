@@ -82,7 +82,8 @@ function OwnerTools({nav,actions,settings,operations,voiceSettings,title,owner,g
    if(key!=='preview')nav.enter(key)
    item.action()
  }
- const page=nav.live.rendered
+ const parked=nav.adjacentEnabled&&nav.active!=="tools"&&(!nav.route||nav.ink)
+ const page=parked?"tools":nav.live.rendered
  const list=useRef<HTMLDivElement>(null)
  useLayoutEffect(()=>{
    const node=list.current
@@ -93,14 +94,14 @@ function OwnerTools({nav,actions,settings,operations,voiceSettings,title,owner,g
    node.addEventListener('scroll',update,{passive:true})
    return ()=>{node.removeEventListener('scroll',update)}
  },[page,nav.offsets,nav.ink,nav.live.phase])
- if(!nav.phone||!page||nav.ink)return null
+ if(!nav.phone||!page||nav.ink&&!parked)return null
  const manage=page==='manage'
  const meta=page==='metadata'
  const heading=meta?'作品管理':manage?'作品操作':'更多工具'
  const parent=page===nav.writerEntry?'返回写作':meta?'返回作品操作':'返回更多'
  const matches=(guest?guestOrder:drag.order).filter(key=>tools.find(t=>t[0]===key)?.[1].toLowerCase().replace(/\s/g,'').includes(nav.queryText.trim().toLowerCase().replace(/\s/g,'')))
  const groups=[['meta','preview','detail','export','import'],['publish','completion','create-chapter','memory'],['delete-novel']]
- return <section aria-label={heading} data-mode={page} data-phase={nav.live.phase} className="ink-tools" {...(nav.live.phase==='closing'?{inert:'' as const}:{})}>
+ return <section aria-label={heading} data-mode={page} data-phase={parked?"parked":nav.live.phase} data-pocket-parked={parked||undefined} className="ink-tools" {...(parked||nav.live.phase==="closing"?{inert:"" as const,"aria-hidden":true}:{})}>
    <header className="ink-topline">
     {manage||meta
       ? <button type="button" className="ink-round" aria-label={parent} onClick={nav.back}><Mark name="ArrowLeft"/></button>

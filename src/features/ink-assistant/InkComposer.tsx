@@ -36,9 +36,9 @@ const pickerEmoji=(face:string)=><PickerEmoji face={face}/>
 
 export type Revision = { text: string; file: File; reference?: File }
 
-export function InkComposer({ thread, target, latest, revision, processed }: {
+export function InkComposer({ thread, target, latest, revision, processed, parked = false }: {
   thread: InkThread; target: () => InkSource | undefined; latest: () => void
-  revision?: Revision; processed: () => void
+  revision?: Revision; processed: () => void; parked?: boolean
 }) {
   const ink = useInk()!
   const input = useRef<HTMLTextAreaElement>(null)
@@ -76,7 +76,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
   const context = () => JSON.stringify([ink.novelId,ink.binding.current?.sessionId,target(),thread.coverQuestionId])
   const voice = useVoiceInput({
     scopeKey: JSON.stringify(['ink', ink.owner, ink.identity?.epoch, ink.novelId, !!edit]),
-    disabled: reading || !thread.view,
+    disabled: parked || reading || !thread.view,
     surface: () => input.current?.form ?? null,
     onStart: () => {
       const box = input.current!
@@ -117,10 +117,10 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
   })
   const dictating = voice.active && (voice.state !== 'checking' || voice.checkingRequested) && voice.state !== 'deleting'
   useEffect(() => {
-    if (!toast || !issue || draft.read().issue !== issue) return
+    if (parked || !toast || !issue || draft.read().issue !== issue) return
     toast.error(issue)
     draft.dismiss()
-  }, [toast, draft, issue])
+  }, [toast, draft, issue, parked])
   const current = useRef<{ thread: InkThread; target: typeof target; ink: typeof ink; latest: () => void } | null>(null)
   useLayoutEffect(() => {
     current.current = { thread, target, ink, latest }
@@ -136,14 +136,14 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
     if (ready && !isStudioPocketViewport()) input.current?.focus()
   }, [draft, setNotice])
   useLayoutEffect(() => {
-    if (!revision) return
+    if (parked || !revision) return
     void attach([revision.file], revision)
     processed()
-  }, [revision, attach, processed])
+  }, [revision, attach, processed, parked])
   useLayoutEffect(() => {
     const box = active.current!
-    const outlet = document.getElementById('ink-studio-outlet')
-    if (!outlet || !box.closest('.sheet.wide')) return
+    const outlet = document.querySelector('#ink-studio-outlet:not([data-pocket-parked])')
+    if (parked || !outlet || !box.closest('.sheet.wide')) return
     const form=box.closest('form')!
     const thread = form.closest<HTMLElement>('.thread')
     const tabs = outlet.closest('.studio-workspace')?.querySelector('.ink-tabs')
@@ -174,11 +174,11 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
       form.removeEventListener('focusout', blur)
       typing(false)
     }
-  }, [active])
+  }, [active, parked])
   useLayoutEffect(() => {
     const box = input.current!
     if (dictating || rich) return
-    if (pendingSelection.current) {
+    if (!parked && pendingSelection.current) {
       const {start,end,direction} = pendingSelection.current
       pendingSelection.current = undefined
       box.focus({ preventScroll:true })
@@ -250,7 +250,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
       { height: from + 'px' }, { height: to + 'px' },
     ], { duration: 233, easing: 'cubic-bezier(.42,0,.32,1)' })
     return cleanup
-  }, [value, attached, dictating, multiline, expanded, rich])
+  }, [value, attached, dictating, multiline, expanded, rich, parked])
   useLayoutEffect(()=>{
     const box=richField.current
     if(!box||dictating)return
@@ -365,7 +365,7 @@ export function InkComposer({ thread, target, latest, revision, processed }: {
   }
   useLayoutEffect(() => {
     const requested = voiceSend.current
-    if (!requested || dictating) return
+    if (!requested || dictating || parked) return
     voiceSend.current = undefined
     if (requested === (edit ?? writing) && !document.hidden) submit()
   })

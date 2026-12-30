@@ -18,7 +18,7 @@ import { reconcileInkStudio } from '@/features/ink-assistant/ink-studio-sync'
 import { newerBookTitle, newerTaskTitles } from '@/features/ink-assistant/ink-studio-titles'
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { hasComposerDraft, promoteComposerDraft, updateComposerDraft } from './agent/composer-drafts'
 import { workspaceBodyChanges } from './agent/workspace-body-changes'
 import { observePlanFolderWrites } from './lib/plan-folder-writes'
@@ -367,11 +367,13 @@ export default function StudioWorkspace() {
   const platformCapabilities = useMemo(() => getPlatformCapabilities(), [])
   const mobileMotion = platformCapabilities.native && /Android/i.test(navigator.userAgent)
   const mobilePrimary = mobileView === 'assistant' || mobileView === 'editor'
+  const nativePrimaryPanes = mobileMotion && pocket.nativePaneLayout
+  const ownPrimaryHeaders = nativePrimaryPanes && mobilePrimary
   function selectMobileView(view: 'assistant' | 'editor' | 'chapters') {
     setMobileView(view)
     selectWorkspacePerspective(view === 'assistant' ? 'work' : 'ide')
   }
-  const mobileSwipe = useStudioMobileSwipe(mobileMotion, mobileView, mobileMoreOpen, setMobileMoreOpen, selectMobileView)
+  const mobileSwipe = useStudioMobileSwipe(mobileMotion, mobileView, mobileMoreOpen, setMobileMoreOpen, selectMobileView, { enabled: pocket.adjacentEnabled && !desktopLayout, page: pocket.active, blocked: pocket.adjacentBlocked, change: pocket.change })
   const [agentPrompt, setAgentPrompt] = useState('')
   // 惰性初始化：从快照同步恢复当前会话 id，避免跨路由返回时 AgentPanel 先以 null 挂载冲掉进行中的任务直播
   // The same snapshot contains every task's artifacts. Parse it once for the
@@ -5201,7 +5203,7 @@ export default function StudioWorkspace() {
           editorSelection.end > editorSelection.start && editorSelection.end <= savedChapter.content.length &&
           savedChapter.content.slice(editorSelection.start, editorSelection.end) === editorSelection.text &&
           { start: editorSelection.start, end: editorSelection.end }) } : undefined
-  const inkOutlet = <InkWorkspace chapter={inkChapter} setting={studioSettings?.section} phone={pocket.phone} sessionId={activeAgentTaskWindow?.sessionId ?? undefined} workspace={{
+  const inkOutlet = <InkWorkspace prewarm={pocket.adjacentEnabled && !desktopLayout} chapter={inkChapter} setting={studioSettings?.section} phone={pocket.phone} sessionId={activeAgentTaskWindow?.sessionId ?? undefined} workspace={{
     owner: taskUiUserId, novelId: activeNovelId, sessionId: agentSessionId, draftScope: taskUiScope,
     ready: workPanelReady && !switchingWork && !agentSessionsResolving && !sessionResolutionError && !workspaceDialogBusy &&
       !studioQuery.isError && activeAgentTaskWindow?.sessionId === agentSessionId,
@@ -5240,6 +5242,28 @@ export default function StudioWorkspace() {
     void handleSelectAgentTaskWindow(sessionId)
     return 'selected'
   }} />
+  const renderMobileHeader = (view: MobileView, systemSurface = true) => (
+    <StudioMobileHeader sharedNavigation={pocket.phone}
+              work={pocket.phone&&view==='editor'?{
+                title:novelForm?.title.trim()||currentNovel.title||'未命名作品',
+                busy:switchingWork,open:pocket.openWork,
+              }:undefined}
+            view={view}
+            animatedTabs={mobileMotion} systemSurface={systemSurface}
+            navigationOpen={mobileMoreOpen}
+            onOpenNavigation={() => setMobileMoreOpen(true)}
+            onBack={() => pocket.route==="detail" ? pocket.back() : setMobileView(mobileBackView)}
+            backLabel={pocket.route==='detail'?'返回更多':mobileBackView === 'editor' ? '返回写作' : '返回工作台'}
+            onExit={() => navigate('/')}
+            onSelectView={selectMobileView}
+          />
+  )
+  // The real pane body keeps the previous centered 48rem layout and the same
+  // React instance. Only Android's primary page backing is now viewport-wide
+  // so the real page-specific header can follow the body without a duplicate.
+  const mobilePaneBody = (children: ReactNode) => nativePrimaryPanes
+    ? <div data-studio-tab-body className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pl-[var(--safe-left,0px)] pr-[var(--safe-right,0px)]">{children}</div>
+    : children
   const mobileConversationOwner = workspaceOwnerRef.current
   const chapterCopiesPanel = taskUiUserId && workPanelReady && <ChapterLocalCopies ref={localCopies} key={JSON.stringify([taskUiUserId, activeNovelId])}
     userId={taskUiUserId} novelId={activeNovelId} chapters={chapters} mobile={!desktopLayout}
@@ -5255,11 +5279,14 @@ export default function StudioWorkspace() {
   return (
     <>
       <div
-        className={cn('studio-workspace flex h-full min-h-0 flex-col overflow-hidden bg-[var(--app-bg)]', !desktopLayout && ink?.full && 'relative')}
+        className={cn('studio-workspace flex h-full min-h-0 flex-col overflow-hidden bg-[var(--app-bg)]', !desktopLayout && (ink?.full || pocket.adjacentEnabled) && 'relative')}
         data-platform={platformCapabilities.native ? 'app' : 'web'}
         data-visual-viewport={platformCapabilities.visualViewport ? 'supported' : 'fallback'}
+        ref={mobileSwipe.workspace}
         data-pocket-adjacent={pocket.adjacentEnabled && !desktopLayout || undefined}
-        {...(!desktopLayout ? pocket.adjacentHandlers : {})}
+        data-pocket-active={pocket.adjacentEnabled && !desktopLayout ? pocket.active : undefined}
+        data-pocket-drawer-open={pocket.adjacentEnabled && !desktopLayout ? mobileMoreOpen : undefined}
+        {...(!desktopLayout && pocket.adjacentEnabled ? mobileSwipe.handlers : {})}
       >
         <SiteAnnouncements scope="studio" ready={workPanelReady && !switchingWork && !agentSessionsResolving && !studioSettingsOpen} />
         {!desktopLayout && inkOutlet}
@@ -5296,38 +5323,26 @@ export default function StudioWorkspace() {
           ref={mobileSwipe.root}
           data-mobile-page={pocket.phone ? mobileView : undefined}
           data-phone-route={pocket.route||undefined}
-          aria-hidden={ink?.full || undefined}
-          style={ink?.full ? { visibility: 'hidden' } : undefined}
+          aria-hidden={ink?.full && !pocket.adjacentEnabled || undefined}
+          style={ink?.full && !pocket.adjacentEnabled ? { visibility: 'hidden' } : undefined}
           data-studio-content-focus tabIndex={-1}
           className={cn('flex min-h-0 flex-1 flex-col', mobileMotion && 'studio-mobile-motion')}
           data-primary-view={mobileMotion && mobilePrimary ? mobileView : undefined}
+          data-native-primary-panes={ownPrimaryHeaders || undefined}
           data-drawer-open={mobileMotion ? mobileMoreOpen : undefined}
-          {...mobileSwipe.handlers}
+          {...(!pocket.adjacentEnabled ? mobileSwipe.handlers : {})}
         >
           <div
-            ref={node=>{pocket.content.current=node;node?.toggleAttribute('inert', (mobileMotion||pocket.phone) && (mobileMoreOpen||pocket.visible))}}
+            ref={node=>{pocket.content.current=node;node?.toggleAttribute('inert', (mobileMotion||pocket.phone) && (mobileMoreOpen||pocket.visible||!!ink?.full))}}
             className="studio-mobile-motion-main flex min-h-0 flex-1 flex-col"
           >
           {arrivedMobileNovelAction && <MobileNovelActionHandoff key={arrivedMobileNovelAction.key} run={() => {
             setPendingMobileNovelAction(null)
             arrivedMobileNovelAction.action()
           }} />}
-          {mobileView !== 'cover' && <StudioMobileHeader sharedNavigation={pocket.phone}
-              work={pocket.phone&&mobileView==='editor'?{
-                title:novelForm?.title.trim()||currentNovel.title||'未命名作品',
-                busy:switchingWork,open:pocket.openWork,
-              }:undefined}
-            view={mobileView}
-            animatedTabs={mobileMotion}
-            navigationOpen={mobileMoreOpen}
-            onOpenNavigation={() => setMobileMoreOpen(true)}
-            onBack={() => pocket.route==="detail" ? pocket.back() : setMobileView(mobileBackView)}
-            backLabel={pocket.route==='detail'?'返回更多':mobileBackView === 'editor' ? '返回写作' : '返回工作台'}
-            onExit={() => navigate('/')}
-            onSelectView={selectMobileView}
-          />}
-          {chapterCopiesPanel}
-          <div ref={lockOutgoingContent} aria-busy={switchingWork} className={cn('mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pl-[var(--safe-left,0px)] pr-[var(--safe-right,0px)]', mobileMotion && mobilePrimary && 'studio-mobile-tab-pages')}>
+          {!ownPrimaryHeaders && mobileView !== 'cover' && renderMobileHeader(mobileView)}
+          {!ownPrimaryHeaders && chapterCopiesPanel}
+          <div ref={lockOutgoingContent} aria-busy={switchingWork} className={cn('mx-auto flex min-h-0 w-full flex-1 flex-col', ownPrimaryHeaders ? 'max-w-none' : 'max-w-3xl pl-[var(--safe-left,0px)] pr-[var(--safe-right,0px)]', mobileMotion && mobilePrimary && 'studio-mobile-tab-pages')}>
             <Suspense fallback={<StudioPaneSkeleton label="正在打开创作面板" />}>
 
             {mobileView === 'editor' || (mobileMotion && mobilePrimary && mobileSwipe.showEditor) ? (
@@ -5336,7 +5351,9 @@ export default function StudioWorkspace() {
                 data-page="editor"
                 className={cn('flex min-h-0 flex-1 flex-col', mobileMotion && 'studio-mobile-tab-page')}
               >
-                {!chapterDraft || activeWorkspaceDocument ? (
+                {ownPrimaryHeaders && renderMobileHeader('editor', pocket.active === 'editor')}
+                {ownPrimaryHeaders && chapterCopiesPanel}
+                {mobilePaneBody(<>{!chapterDraft || activeWorkspaceDocument ? (
                   <div data-studio-region="mobile-writing-navigation" className="flex min-h-11 shrink-0 items-center border-b border-[var(--border-subtle)] px-3">
                     <button type="button" onClick={openMobileChapters} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md px-1 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)] motion-reduce:transition-none">
                       <BookOpenText aria-hidden="true" className="h-4 w-4 shrink-0" /><span>选择章节</span>
@@ -5344,7 +5361,7 @@ export default function StudioWorkspace() {
                     <span className="ml-3 min-w-0 truncate text-xs text-[var(--text-tertiary)]">{activeWorkspaceDocument?.title || activeChapterListItem?.title || '正文与卷章'}</span>
                   </div>
                 ) : null}
-                {renderEditor({ variant: 'mobile', onSelectMobileChapter: openMobileChapters, mobileScope: taskUiScope })}
+                {renderEditor({ variant: 'mobile', onSelectMobileChapter: openMobileChapters, mobileScope: taskUiScope })}</>)}
               </div>
             ) : null}
 
@@ -5393,7 +5410,8 @@ export default function StudioWorkspace() {
               data-page="assistant"
               className={cn('z-20 min-h-0 flex-1 flex-col overflow-visible', mobileMotion && mobilePrimary ? 'studio-mobile-tab-page flex' : cn('relative', mobileView === 'assistant' ? 'flex' : 'hidden'))}
             >
-              {renderWritingAgent(undefined, false, true)}
+              {ownPrimaryHeaders && renderMobileHeader('assistant', pocket.active === 'assistant')}
+              {mobilePaneBody(renderWritingAgent(undefined, false, true))}
             </div>
 
             {mobileView === 'memory' && !phoneRequired && featureFlags.memory2 ? (
@@ -5447,7 +5465,7 @@ export default function StudioWorkspace() {
           </div>
           <StudioMobileNavigation
             shortcuts={pocket.phone?<PhoneTabs nav={pocket} drawer/>:undefined}
-            push={mobileMotion && !ink?.full && !pocket.visible}
+            push={mobileMotion && (pocket.adjacentEnabled || !ink?.full && !pocket.visible)}
             open={mobileMoreOpen}
             onClose={() => setMobileMoreOpen(false)}
             onClosed={openFeedbackAfterNavigation}

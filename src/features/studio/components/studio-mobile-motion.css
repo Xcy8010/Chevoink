@@ -67,7 +67,7 @@
 
 /* The assistant actions sit above the sliding pane in the shared header.
    Keep adjacent pages clipped horizontally. The motion root clips the bottom. */
-[data-mobile-page='assistant'] .studio-mobile-tab-pages {
+[data-mobile-page='assistant']:where(:not([data-native-primary-panes])) .studio-mobile-tab-pages {
   overflow-y: visible;
 }
 
@@ -155,11 +155,65 @@
   }
 }
 
-/* Only the native pocket pages join the adjacent swipe. Keep normal vertical
-   scrolling, pinch zoom and controls in their existing scopes. */
+/* Native portrait only: the four pages share the original compositor. The
+   assistant/editor deck remains inside its original primary backing plane;
+   the two real sibling surfaces stay mounted outside the viewport. */
 .studio-workspace[data-pocket-adjacent] {
   --ink-adjacent-touch-action: pan-y pinch-zoom;
-}
-.studio-workspace[data-pocket-adjacent] :is(#ink-studio-outlet,.ink-tools[data-mode=tools] > .ink-browser,.ink-tools[data-mode=tools] > .ink-topline,[data-page=editor] > .ink-blank) {
+  --pocket-primary-x: 0%; --pocket-ink-x: 100%; --pocket-tools-x: 200%;
+  --pocket-drawer-width: min(408px, 77.9vw);
+  --pocket-drawer-x: 0px; --pocket-drawer-y: 0px;
+  --pocket-primary-push: var(--pocket-drawer-x); --pocket-primary-lift: var(--pocket-drawer-y);
+  --pocket-ink-push: 0px; --pocket-ink-lift: 0px;
+  --pocket-tools-push: 0px; --pocket-tools-lift: 0px;
   touch-action: pan-y pinch-zoom;
+}
+.studio-workspace[data-pocket-adjacent]:is([data-pocket-active='ink']:not([data-swipe-destination='assistant'],[data-swipe-destination='editor'],[data-swipe-destination='tools']),[data-swipe-destination='ink']) {
+  --pocket-primary-x: -100%; --pocket-ink-x: 0%; --pocket-tools-x: 100%;
+  --pocket-primary-push: 0px; --pocket-primary-lift: 0px;
+  --pocket-ink-push: var(--pocket-drawer-x); --pocket-ink-lift: var(--pocket-drawer-y);
+}
+.studio-workspace[data-pocket-adjacent]:is([data-pocket-active='tools']:not([data-swipe-destination='assistant'],[data-swipe-destination='editor'],[data-swipe-destination='ink']),[data-swipe-destination='tools']) {
+  --pocket-primary-x: -200%; --pocket-ink-x: -100%; --pocket-tools-x: 0%;
+  --pocket-primary-push: 0px; --pocket-primary-lift: 0px;
+  --pocket-tools-push: var(--pocket-drawer-x); --pocket-tools-lift: var(--pocket-drawer-y);
+}
+.studio-workspace[data-pocket-adjacent]:is([data-pocket-drawer-open='true'],[data-swipe-destination='drawer-open']):not([data-swipe-destination='drawer-closed']) {
+  --pocket-drawer-x: var(--pocket-drawer-width); --pocket-drawer-y: -10px;
+}
+.studio-workspace[data-pocket-adjacent] > .studio-mobile-motion { --studio-mobile-drawer-width: var(--pocket-drawer-width); }
+.studio-workspace[data-pocket-adjacent][data-pocket-active] > .studio-mobile-motion[data-primary-view] > .studio-mobile-motion-main {
+  transform: translate3d(calc(var(--pocket-primary-x) + var(--pocket-primary-push)),var(--pocket-primary-lift),0);
+}
+.studio-workspace[data-pocket-adjacent] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked])) {
+  transform: translate3d(calc(var(--pocket-ink-x) + var(--pocket-ink-push)),var(--pocket-ink-lift),0);
+  transition: transform 275ms cubic-bezier(.22,.76,.21,1), bottom var(--ink-focus-ms) var(--ink-compose-ease);
+}
+.studio-workspace[data-pocket-adjacent] > .ink-tools[data-mode='tools'] {
+  transform: translate3d(calc(var(--pocket-tools-x) + var(--pocket-tools-push)),var(--pocket-tools-lift),0);
+  transition: transform 275ms cubic-bezier(.22,.76,.21,1);
+  animation: none;
+}
+.studio-workspace[data-pocket-adjacent] :is(#ink-studio-outlet,.ink-tools[data-mode=tools] > .ink-browser,.ink-tools[data-mode=tools] > .ink-topline,[data-page=editor] .ink-blank) {
+  touch-action: pan-y pinch-zoom;
+}
+.studio-workspace[data-pocket-adjacent][data-swipe-dragging='siblings'] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked]),.ink-tools[data-mode='tools']),
+.studio-workspace[data-pocket-adjacent][data-swipe-dragging='siblings'] > .studio-mobile-motion > .studio-mobile-motion-main,
+.studio-workspace[data-pocket-adjacent][data-swipe-dragging='drawer'] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked]),.ink-tools[data-mode='tools']) {
+  transition: none;
+}
+.studio-workspace[data-pocket-adjacent][data-swipe-moving='siblings'] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked]),.ink-tools[data-mode='tools']),
+.studio-workspace[data-pocket-adjacent][data-swipe-moving='siblings'] > .studio-mobile-motion > .studio-mobile-motion-main,
+.studio-workspace[data-pocket-adjacent][data-swipe-moving='drawer'] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked]),.ink-tools[data-mode='tools']) {
+  will-change: transform;
+}
+/* The very same pre-mounted push drawer sits above the sibling planes; its
+   primary backing plane is parked offscreen when they are selected. */
+.studio-workspace[data-pocket-adjacent]:is([data-swipe-moving='drawer'],[data-pocket-drawer-open='true'],[data-swipe-destination='drawer-open']) > .studio-mobile-motion {
+  z-index: 101;
+}
+.studio-workspace[data-pocket-adjacent] > :is(#ink-studio-outlet,.ink-tools)[data-pocket-parked] { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .studio-workspace[data-pocket-adjacent] { --pocket-drawer-y: 0px; }
+  .studio-workspace[data-pocket-adjacent] > :is(#ink-studio-outlet,#ink-studio-outlet:has(#ink-dialog-layer[data-docked]),.ink-tools[data-mode='tools']) { transition-duration: 0ms; }
 }

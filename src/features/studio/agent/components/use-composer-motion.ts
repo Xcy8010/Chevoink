@@ -29,7 +29,7 @@ export function useComposerMotion({scope, invalid, sheet, editor, setSheet}:Opts
   useLayoutEffect(()=>{
     cancel()
     const reset=()=>{
-      if (!isStudioPocketViewport() || document.querySelector('.ink-tools, #ink-studio-outlet')) cancel()
+      if (!isStudioPocketViewport() || document.querySelector('.ink-tools:not([data-pocket-parked]), #ink-studio-outlet:not([data-pocket-parked])')) cancel()
     }
     const onResize=()=>{
       reset()

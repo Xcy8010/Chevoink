@@ -116,7 +116,7 @@ function deliveryError(reply: InkReply) {
   if (reply.delivery === 'unanswered' || reply.component?.kind === 'recheck') return '发送结果待确认，请稍后查看。'
 }
 
-export function useInkThread() {
+export function useInkThread(parked = false) {
   const toast = useContext(ToastContext)
   const ink = useInk()!
   const { owner, updated, refresh } = ink
@@ -135,14 +135,16 @@ export function useInkThread() {
   const recovery = useRef<AbortController>()
   const historyRefresh = useRef(new Map<string, number>())
   useLayoutEffect(() => {
+    if (parked) return
     active.current = outbox
     const connection = new AbortController()
     recovery.current = connection
     const queued = historyRefresh.current
     return () => { connection.abort(); active.current = undefined; queued.clear() }
-  }, [outbox])
+  }, [outbox, parked])
   const query = useQuery({
     queryKey,
+    enabled: !parked || !client.getQueryData(queryKey),
     queryFn: async ({ signal }) => {
       const page = await inkApi.view(signal)
       const prior = client.getQueryData<InkView>(queryKey)
@@ -152,30 +154,31 @@ export function useInkThread() {
       return page
     },
     retry: false,
-    refetchOnWindowFocus: true,
-    refetchInterval: q => awaitingEcho && q.state.status === 'error' || unseen || q.state.data?.turns.some(t => t.pending) ? 6000 : false,
+    refetchOnWindowFocus: !parked,
+    refetchOnReconnect: !parked,
+    refetchInterval: q => !parked && (awaitingEcho && q.state.status === 'error' || unseen || q.state.data?.turns.some(t => t.pending)) ? 6000 : false,
     gcTime: 120_000,
   })
   const top = accessLost(query.error) ? undefined : query.data
-  useLayoutEffect(() => { if (top) updated(top) }, [top, updated])
+  useLayoutEffect(() => { if (!parked && top) updated(top) }, [top, updated, parked])
   const view = top?.epoch === epoch ? top : undefined
-  useDeliveryReceipts(owner, !query.isError && view?.version === ink.identity?.version ? view : undefined)
+  useDeliveryReceipts(owner, !parked && !query.isError && view?.version === ink.identity?.version ? view : undefined)
   const { isFetching, refetch } = query
   // Older servers can publish a quick acknowledgement before the command
   // returns, without an event. Share one early check across the whole burst.
   useEffect(() => {
-    if (!unseen) return
+    if (parked || !unseen) return
     const timer = window.setTimeout(() => {
       if (navigator.onLine && !document.hidden) void refetch({ cancelRefetch: false })
     }, 500)
     return () => window.clearTimeout(timer)
-  }, [outbox, unseen, refetch])
+  }, [outbox, unseen, refetch, parked])
   const attempted = useRef('')
   const identity = ink.identity!
   useEffect(() => {
     // Identity has its own low-frequency refresh. Catch up once if it saw a
     // delivery that the event stream missed, without polling the transcript.
-    if (!view || isFetching || !navigator.onLine || document.hidden) return
+    if (parked || !view || isFetching || !navigator.onLine || document.hidden) return
     const { received, seen } = identity.inbox
     if (identity.version <= view.version && received <= view.inbox.received && seen <= view.inbox.seen) {
       attempted.current = ''
@@ -185,21 +188,21 @@ export function useInkThread() {
     if (attempted.current === key) return
     attempted.current = key
     void refetch({ cancelRefetch: false })
-  }, [owner, epoch, identity, view, isFetching, refetch])
+  }, [owner, epoch, identity, view, isFetching, refetch, parked])
   const [notice, setNotice] = useState('')
   const [offline, setOffline] = useState(!navigator.onLine)
   const { persisted, older, loadingOlder, olderFailed, recheck, watchHistory } =
-    useInkHistory(owner, view, refresh, ink.draft, query.dataUpdatedAt)
+    useInkHistory(owner, view, refresh, ink.draft, query.dataUpdatedAt, !parked)
   // A retry can advance the live version. Wait for that version's history
   // scanner before checking a saved turn outside the newest page.
   useLayoutEffect(() => {
-    if (!view) return
+    if (parked || !view) return
     for (const [id, version] of historyRefresh.current) {
       if (view.version < version) continue
       historyRefresh.current.delete(id)
       void recheck(id, view)
     }
-  }, [view, recheck])
+  }, [view, recheck, parked])
   const receive = useCallback((id: string, reply: InkReply) => {
     const notified = publishInkStudio(client, owner, id, reply)
     if (reply.settingsChanged && (!notified || reply.settingsChanged !== 'library') && outbox.receiveSettings(id)) {
@@ -207,16 +210,19 @@ export function useInkThread() {
     }
   }, [client, owner, outbox, refreshSettings])
   useLayoutEffect(() => {
+    if (parked) return
     if (accessLost(query.error)) outbox.clear()
     else if (view) {
       // An interrupted POST can still have committed. Only reconcile receipts
       // belonging to this outbox, never a historical change on a new login.
       outbox.reconcile(persisted, receive)
     }
-  }, [outbox, local.restored, view, persisted, query.error, receive])
-  const credits = useInkCreditReceipts(owner, epoch, persisted)
+  }, [outbox, local.restored, view, persisted, query.error, receive, parked])
+  const credits = useInkCreditReceipts(owner, epoch, persisted, !parked)
   const { react, considering, interrupt, history } = useReactions(owner, epoch, persisted, refresh, toast?.error ?? setNotice)
   useEffect(() => {
+    if (parked) { interrupt(); return }
+    setOffline(!navigator.onLine)
     const online = () => { setOffline(false); refresh() }
     const lost = () => { setOffline(true); interrupt() }
     window.addEventListener('online', online)
@@ -225,7 +231,7 @@ export function useInkThread() {
       window.removeEventListener('online', online)
       window.removeEventListener('offline', lost)
     }
-  }, [refresh, interrupt])
+  }, [refresh, interrupt, parked])
   const { rows, retries, ephemeral } = projectOutbox(history, persisted, local)
   const { turns, displayed, composing, opening, typing } = useMessageSequence(outbox, local, view ? rows : [], view)
   const last = rows.at(-1)

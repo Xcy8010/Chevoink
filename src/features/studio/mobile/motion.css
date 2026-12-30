@@ -32,7 +32,7 @@
 :where(html[data-studio-pocket]) [data-pocket-composer] .agent-composer-glass:not(.agent-composer-goal)::before,
  :where(html[data-studio-pocket]) [data-pocket-composer] .agent-composer-glass:not(.agent-composer-goal)::after{display:none}
 :where(html[data-studio-pocket]) [data-pocket-composer] [data-composer-toolbar]{margin-top:4px;min-height:44px;gap:0;align-items:center;transition:margin-top var(--ink-compose-time) var(--ink-compose-ease)}
-:where(html[data-studio-pocket]) [data-mobile-page=assistant] [data-agent-composer]{transition:padding-bottom var(--ink-compose-time) var(--ink-compose-ease)}
+:where(html[data-studio-pocket]) :is([data-mobile-page=assistant]:where(:not([data-native-primary-panes])),:where([data-native-primary-panes] .studio-mobile-tab-page)[data-page=assistant]) [data-agent-composer]{transition:padding-bottom var(--ink-compose-time) var(--ink-compose-ease)}
 :where(html[data-studio-pocket]) [data-pocket-composer] [data-composer-toolbar]>div:first-child>details:nth-of-type(2),
  :where(html[data-studio-pocket]) [data-pocket-composer] [data-composer-toolbar]>div:last-child>details{
    opacity:1;transition:opacity .16s ease-out 62ms,visibility 0s linear

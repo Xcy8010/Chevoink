@@ -43,6 +43,37 @@ afterEach(() => {
 })
 
 describe('credit reset receipts', () => {
+  it('prewarms a real thread page without applying receipts, reconciling commands, or triggering a hidden refresh', async () => {
+    const delivery = { id: crypto.randomUUID(), ticket: crypto.randomUUID() }
+    const page = { ...initial, inbox: { ...initial.inbox, received: 2 }, deliveries: [delivery] }
+    const updated = vi.fn(), refresh = vi.fn()
+    vi.spyOn(context, 'useInk').mockReturnValue({ owner, identity: page, refresh, updated } as unknown as context.InkSessionState)
+    vi.mocked(inkApi.view).mockResolvedValue(page)
+    client.removeQueries({ queryKey: key, exact: true })
+    const applyReceipt = vi.spyOn(inkApi, 'receipt').mockResolvedValue({ ok: true })
+    const post = vi.spyOn(inkApi, 'execute').mockResolvedValue(success)
+    const ui = renderHook(({ parked }) => useInkThread(parked), {
+      initialProps: { parked: true },
+      wrapper: ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children),
+    })
+    await waitFor(() => expect(ui.result.current.view?.inbox.received).toBe(2))
+    expect(inkApi.view).toHaveBeenCalledTimes(1)
+    expect(ui.result.current.turns[0].id).toBe('older')
+    expect(applyReceipt).not.toHaveBeenCalled()
+    expect(updated).not.toHaveBeenCalled()
+    act(() => { window.dispatchEvent(new Event('online')) })
+    expect(refresh).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+    ui.rerender({ parked: false })
+    await waitFor(() => expect(applyReceipt).toHaveBeenCalledExactlyOnceWith({ epoch: 1, version: 1, items: [delivery] }))
+    expect(updated).toHaveBeenCalled()
+    expect(ui.result.current.turns[0].id).toBe('older')
+    ui.rerender({ parked: true })
+    ui.rerender({ parked: false })
+    expect(applyReceipt).toHaveBeenCalledTimes(1)
+    expect(post).not.toHaveBeenCalled()
+  })
+
   it('refreshes the account, Studio and card history once for the direct receipt and its echo', async () => {
     const invalidate = vi.spyOn(client, 'invalidateQueries')
     const post = vi.spyOn(inkApi, 'execute').mockResolvedValue(success)

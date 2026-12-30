@@ -7,7 +7,7 @@ const surfaces = new Set<HTMLButtonElement>()
 function exposed(button: HTMLButtonElement) {
   const tree = button.getRootNode() as Document | ShadowRoot
   const host = tree instanceof ShadowRoot ? tree.host : button
-  const ink = document.getElementById('ink-dialog-layer')
+  const ink = document.querySelector<HTMLElement>("#ink-dialog-layer:not([data-pocket-parked] #ink-dialog-layer)")
   if (document.getElementById('ink-character-editor') || ink && ink!==host && !ink.hasAttribute('data-docked')) return false
   if (!button.isConnected || host.closest('[inert],[aria-hidden=true]') || button.closest('[inert],[aria-hidden=true]')) return false
   for (const root of new Set([document,tree])) {

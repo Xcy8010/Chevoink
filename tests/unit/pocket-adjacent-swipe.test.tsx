@@ -34,7 +34,6 @@ function pointer(target:Element,type:string,x:number,y=300,at=10,id=1,isPrimary=
  Object.defineProperties(e,{pointerType:{value:'touch'},pointerId:{value:id},isPrimary:{value:isPrimary},timeStamp:{value:at}})
  fireEvent(target,e);return e
 }
-function touch(target:Element,type:string,x:number,y=300){const e=new Event(type,{bubbles:true,cancelable:true,composed:true});Object.defineProperty(e,'touches',{value:type==='touchend'||type==='touchcancel'?[]:[{identifier:1,clientX:x,clientY:y}]});fireEvent(target,e);return e}
 function InkBody(){
  const host=useRef<HTMLDivElement>(null)
  useLayoutEffect(()=>{
@@ -53,14 +52,14 @@ function setup(initial:'assistant'|'editor'='editor',opts:{full?:boolean;width?:
   const [full,setFull]=useState(!!opts.full)
   const [drawer,setDrawer]=useState(false)
   const nav=usePocketNavigation({owner,view,select:setView,ink:{full,open:()=>setFull(true),leave:()=>setFull(false),unread:0},drawer,menu:setDrawer,settings:!!opts.settings})
-  const primary=useStudioMobileSwipe(native,view,drawer,setDrawer,setView)
-  return <div data-testid="outer" data-active={nav.active} data-drawer={drawer} data-adjacent={nav.adjacentEnabled} {...nav.adjacentHandlers}>
-   {full&&<InkBody/>}
-   {!full&&nav.route==='tools'&&<section className="ink-tools" data-mode="tools" data-phase="open"><div className="ink-browser" data-testid="more"><div className="ink-grid"><button data-tile="chapter">chapter</button></div><input/></div></section>}
-   <div ref={primary.root} className="studio-mobile-motion" data-mobile-page={view} {...primary.handlers}>
+  const primary=useStudioMobileSwipe(native,view,drawer,setDrawer,setView,{enabled:nav.adjacentEnabled,page:nav.active,blocked:nav.adjacentBlocked,change:nav.change})
+  return <div ref={primary.workspace} data-testid="outer" data-active={nav.active} data-drawer={drawer} data-adjacent={nav.adjacentEnabled} {...(nav.adjacentEnabled?primary.handlers:{})}>
+   {(full||nav.adjacentEnabled)&&<InkBody/>}
+   {(nav.adjacentEnabled||!full&&nav.route==="tools")&&<section className="ink-tools" data-mode="tools" data-phase={nav.active==="tools"?"open":"parked"}><div className="ink-browser" data-testid="more"><div className="ink-grid"><button data-tile="chapter">chapter</button></div><input/></div></section>}
+   <div ref={primary.root} className="studio-mobile-motion" data-mobile-page={view} {...(!nav.adjacentEnabled?primary.handlers:{})}>
     <div className="studio-mobile-motion-main"><div className="studio-mobile-tab-pages"><div className="studio-mobile-tab-page" data-page="assistant" data-testid="agent"><div data-studio-ignore-swipe>deck</div></div><div className="studio-mobile-tab-page" data-page="editor" data-testid="editor"><textarea/></div></div></div>
+    <div className="studio-mobile-push-navigation" data-state={drawer?"open":"closed"}><div className="studio-mobile-drawer" id="studio-mobile-navigation" role="dialog" data-quick="yes">sidebar</div></div>
    </div>
-   {drawer&&<div className="studio-mobile-navigation" data-state="open"><button className="studio-mobile-backdrop"/><div id="studio-mobile-navigation" data-quick="yes">sidebar</div></div>}
   </div>
  }
  render(<MemoryRouter><Studio/></MemoryRouter>)
@@ -70,7 +69,7 @@ function setup(initial:'assistant'|'editor'='editor',opts:{full?:boolean;width?:
  Object.defineProperty(primary.querySelector('.studio-mobile-tab-pages'),'clientWidth',{value:width})
  return {outer,active:()=>outer.dataset.active,drawer:()=>outer.dataset.drawer,ink:()=>outer.querySelector<HTMLElement>('#ink-dialog-layer')!.shadowRoot!,more:()=>screen.getByTestId('more'),editor:()=>screen.getByTestId('editor')}
 }
-function swipe(target:Element,dir:-1|1,width=400){const start=dir===1?width*.35:width*.8,end=dir===1?width*.87:width*.2;pointer(target,'pointerdown',start,300,10);pointer(target,'pointermove',end,300,115);paint();pointer(target,'pointerup',end,300,240);paint();paint()}
+function swipe(target:Element,dir:-1|1,width=400){const start=dir===1?width*.35:width*.8,end=dir===1?width*.96:width*.2;pointer(target,'pointerdown',start,300,10);pointer(target,'pointermove',end,300,115);paint();pointer(target,'pointerup',end,300,240);paint();paint()}
 
 it('preserves Agent ↔ writing and navigates every next/previous pocket destination in physical order',()=>{
  const h=setup('assistant');swipe(screen.getByTestId('agent'),-1);expect(h.active()).toBe('editor')
@@ -80,15 +79,15 @@ it('preserves Agent ↔ writing and navigates every next/previous pocket destina
  swipe(h.ink().querySelector('[data-message]')!,1);expect(h.active()).toBe('editor')
  swipe(h.editor(),1);expect(h.active()).toBe('assistant');expect(h.drawer()).toBe('false')
 })
-it.each([320,820])('uses a single existing overlay edge route and supports phone/tablet portrait width %s',width=>{
+it.each([320,820])('uses the same original push drawer quarter for all eligible pages and follows phone/tablet portrait width %s',width=>{
  tablet=width>=600;vi.stubGlobal('screen',{width,height:width===820?1180:800,orientation:{type:'portrait-primary'}})
  const h=setup('editor',{width})
  swipe(h.editor(),-1,width);expect(h.active()).toBe('ink')
  const message=h.ink().querySelector('[data-message]')!
- touch(message,'touchstart',4);expect(touch(message,'touchmove',width*.6).defaultPrevented).toBe(true);touch(message,'touchend',width*.6);expect(h.drawer()).toBe('true')
- const panel=h.outer.querySelector('#studio-mobile-navigation')!;touch(panel,'touchstart',width*.8);touch(panel,'touchmove',20);touch(panel,'touchend',20);expect(h.drawer()).toBe('false')
+ pointer(message,"pointerdown",width*.22,300,10);pointer(message,"pointermove",width*.93,300,115);paint();expect(h.outer.dataset.swipeDragging).toBe("drawer");pointer(message,"pointerup",width*.93,300,240);paint();paint();expect(h.drawer()).toBe("true")
+ const panel=h.outer.querySelector("#studio-mobile-navigation")!;pointer(panel,"pointerdown",width*.7,300,10);pointer(panel,"pointermove",20,300,115);paint();pointer(panel,"pointerup",20,300,240);paint();paint();expect(h.drawer()).toBe("false")
  swipe(message,-1,width);expect(h.active()).toBe('tools')
- const more=h.more();touch(more,'touchstart',4);touch(more,'touchmove',width*.6);touch(more,'touchend',width*.6);expect(h.drawer()).toBe('true')
+ const more=h.more();pointer(more,"pointerdown",width*.22,300,10);pointer(more,"pointermove",width*.93,300,115);paint();pointer(more,"pointerup",width*.93,300,240);paint();paint();expect(h.drawer()).toBe("true")
 })
 it('leaves vertical drags, focused editors, horizontal scrollers, selection, overlays, cancel and long presses alone',()=>{
  const h=setup('editor');const editor=h.editor(),textarea=editor.querySelector('textarea')!
@@ -108,4 +107,31 @@ it('leaves vertical drags, focused editors, horizontal scrollers, selection, ove
 it.each(['web','tablet-landscape','desktop'])('does not install adjacent gestures for %s',mode=>{
  if(mode==='web')native=false;else if(mode==='tablet-landscape'){tablet=true;vi.stubGlobal('screen',{width:1180,height:820,orientation:{type:'landscape-primary'}})}else phone=false
  const h=setup('editor');expect(h.outer.dataset.adjacent).toBe('false');swipe(h.editor(),-1);expect(h.active()).not.toBe('ink')
+})
+it('moves both actual adjacent surfaces one pixel per finger pixel and returns on cancellation',()=>{
+ const h=setup('editor'),editor=h.editor(),main=h.outer.querySelector<HTMLElement>('.studio-mobile-motion-main')!,ink=h.outer.querySelector<HTMLElement>('#ink-studio-outlet')!
+ pointer(editor,'pointerdown',320,300,10);pointer(editor,'pointermove',220,300,100);paint()
+ expect(main.style.transform).toBe('translate3d(-100px, 0px, 0)')
+ expect(ink.style.transform).toBe('translate3d(300px, 0px, 0)')
+ pointer(editor,'pointercancel',220,300,105);expect(main.style.transform).toBe('');expect(ink.style.transform).toBe('');expect(h.active()).toBe('editor')
+})
+it('uses the real Android pointerup coordinate when the final motion sample was coalesced',()=>{
+ const h=setup('editor'),editor=h.editor()
+ pointer(editor,'pointerdown',324,300,10);pointer(editor,'pointermove',209,300,380);paint()
+ expect(h.active()).toBe('editor')
+ pointer(editor,'pointerup',66,300,405);paint();paint();expect(h.active()).toBe('ink')
+ const message=h.ink().querySelector('[data-message]')!
+ pointer(message,'pointerdown',324,300,10);pointer(message,'pointermove',209,300,380);paint()
+ pointer(message,'pointerup',66,300,405);paint();paint();expect(h.active()).toBe('tools')
+})
+it('keeps the original 768px body release distance within a complete 820px tablet page',()=>{
+ tablet=true;vi.stubGlobal('screen',{width:820,height:1180,orientation:{type:'portrait-primary'}})
+ const h=setup('assistant',{width:820}),editor=h.editor()
+ editor.setAttribute('data-studio-tab-body','');Object.defineProperty(editor,'clientWidth',{value:768})
+ const agent=screen.getByTestId('agent')
+ pointer(agent,'pointerdown',680,300,10);pointer(agent,'pointermove',428,300,400);paint()
+ expect(editor.style.transform).toBe('translate3d(568px, 0px, 0)')
+ pointer(agent,'pointerup',428,300,550);paint();paint();expect(h.active()).toBe('editor')
+ pointer(editor,'pointerdown',680,300,10);pointer(editor,'pointermove',428,300,400);paint()
+ pointer(editor,'pointerup',428,300,550);paint();paint();expect(h.active()).toBe('ink')
 })

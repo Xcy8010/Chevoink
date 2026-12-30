@@ -81,7 +81,7 @@ function applyDelta(current: History, sent: Map<string, InkTurn>, delta: InkHist
 // Only the newest page is live. Older turns and their cursor belong to this
 // open chat, not to a shared query which refetches every page on each event.
 export function useInkHistory(owner: string, view: InkView | undefined, refresh: () => void,
-  scope?: DraftScope, updatedAt = 0) {
+  scope?: DraftScope, updatedAt = 0, active = true) {
   const client = useQueryClient()
   const [saved, update] = useState(() => {
     const cached = scope && sessions.get(scope)
@@ -109,15 +109,15 @@ export function useInkHistory(owner: string, view: InkView | undefined, refresh:
     },
     refresh,
   ), [owner, epoch, version, refresh])
-  useLayoutEffect(() => scanner.start(), [scanner])
+  useLayoutEffect(() => { if (active) return scanner.start() }, [scanner, active])
   useLayoutEffect(() => {
-    scanner.sync(view, persisted, updatedAt)
+    if (active) scanner.sync(view, persisted, updatedAt)
     // The scope is only a weak key. No draft or transcript is serialized.
     if (scope) {
       if (view?.profile) sessions.set(scope, { history })
       else sessions.delete(scope)
     }
-  }, [scope, history, scanner, view, persisted, updatedAt])
+  }, [history, scanner, view, persisted, updatedAt, scope, active])
   useLayoutEffect(() => () => {
     const entry = scope && sessions.get(scope)
     if (!entry) return
@@ -130,14 +130,16 @@ export function useInkHistory(owner: string, view: InkView | undefined, refresh:
     return () => controller.abort()
   }, [owner, view?.epoch, view?.version])
   useLayoutEffect(() => {
+    if (!active) return
     available.current = boundary
     setStatus('idle')
     return () => { available.current = undefined; flight.current?.abort(); flight.current = undefined }
-  }, [boundary])
+  }, [boundary, active])
 
   useLayoutEffect(() => {
     // A local chapter edit or a loss of book/session access invalidates cached
     // excerpts too. Do not keep rendering the old text until the next scroll.
+    if (!active) return
     return client.getQueryCache().subscribe(event => {
       if (event.type !== 'updated') return
       const [group, subject] = event.query.queryKey
@@ -151,7 +153,7 @@ export function useInkHistory(owner: string, view: InkView | undefined, refresh:
       update(current => newest(owner, current.head))
       refresh()
     })
-  }, [client, owner, refresh])
+  }, [client, owner, refresh, active])
 
   async function older() {
     if (!view || !before || flight.current || available.current !== boundary) return
