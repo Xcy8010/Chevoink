@@ -31,6 +31,45 @@ public class MainActivity extends BridgeActivity {
     private static final long RENDERER_RESTART_COOLDOWN_MS = 30_000L;
     private static final Executor COOKIE_DISK_IO = Executors.newSingleThreadExecutor();
 
+    private RotationFrame rotating;
+
+    private void observeRotation(WebView view) {
+        final int[] orientation = {getResources().getConfiguration().orientation};
+        view.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            int next = getResources().getConfiguration().orientation;
+            if (next == orientation[0]) return;
+            orientation[0] = next;
+            if (rotating != null) rotating.release();
+            if (!resumed || !view.isShown() || rendererGone || offlineShown ||
+                    or <= ol || ob <= ot || r - l == or - ol || b - t == ob - ot ||
+                    !ChevoinkSpeechPlugin.trustedOrigin(view.getUrl())) return;
+            rotating = new RotationFrame(view);
+            rotating.awaitFrame();
+        });
+    }
+
+    private final class RotationFrame extends WebView.VisualStateCallback implements android.view.ViewTreeObserver.OnPreDrawListener, Runnable {
+        final WebView web;
+        final android.view.ViewTreeObserver observer;
+        RotationFrame(WebView web) { this.web = web; observer = web.getViewTreeObserver(); }
+        void awaitFrame() {
+            // Hold only the old orientation until the WebView frame is ready or the deadline expires.
+            observer.addOnPreDrawListener(this);
+            web.postDelayed(this, 120);
+            web.postVisualStateCallback(0, this);
+        }
+        @Override public boolean onPreDraw() { return rotating != this; }
+        @Override public void run() { release(); }
+        @Override public void onComplete(long requestId) { release(); }
+        void release() {
+            if (rotating != this) return;
+            rotating = null;
+            web.removeCallbacks(this);
+            if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+            web.postInvalidateOnAnimation();
+        }
+    }
+
     private View offlineOverlay;
     private boolean offlineShown = false;
     private boolean mainFrameFailed = false;
@@ -73,6 +112,7 @@ public class MainActivity extends BridgeActivity {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
 
         setupOfflineFallback();
+        observeRotation(getBridge().getWebView());
     }
 
     /** 断网兜底：接管 WebView 加载失败 + 联网自动恢复 */
@@ -108,6 +148,7 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 if (rendererGone) return;
+                if (rotating != null) rotating.release();
                 super.onPageStarted(view, url, favicon);
                 ImmersiveModePlugin immersive = (ImmersiveModePlugin) getBridge().getPlugin("ImmersiveMode").getInstance();
                 immersive.resetDocumentPresentation();
@@ -200,6 +241,7 @@ public class MainActivity extends BridgeActivity {
 
     private boolean recoverRenderer(WebView webView) {
         if (rendererGone) return true;
+        if (rotating != null) rotating.release();
         rendererGone = true;
         reloading = false;
         ((TextView) offlineOverlay.findViewById(R.id.offlineTitle)).setText(R.string.renderer_recovery_title);
@@ -249,6 +291,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        if (rotating != null) rotating.release();
         resumed = false;
         super.onPause();
         // CookieManager.flush blocks for disk I/O. Keep it off the lifecycle thread.

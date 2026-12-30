@@ -19,8 +19,8 @@ android {
         applicationId "com.chevoink.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 26
-        versionName "1.0.23"
+        versionCode 27
+        versionName "1.1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -112,7 +112,7 @@ tasks.register('verifyShellVersion') {
         if (!source.contains("appendUserAgent: '${expectedUa}'") || packaged.appendUserAgent != expectedUa) {
             throw new GradleException('Source, packaged UA and Android versionName must match. Sync the Capacitor config before building.')
         }
-        if (android.defaultConfig.versionCode <= 24) throw new GradleException('versionCode must exceed published code 24.')
+        if (android.defaultConfig.versionCode <= 26) throw new GradleException('versionCode must exceed published code 26.')
     }
 }
 tasks.configureEach { task ->
