@@ -71,7 +71,44 @@ export function outgoingMotion(container: HTMLElement, viewport: HTMLElement) {
   }
 }
 
-export function prepareArrival(container: HTMLElement, viewport: HTMLElement, sentId?: string) {
+// Reopening can first render the cached page. Wait for a successful read
+// after each gap, even if React renders several times before it settles.
+export function liveArrivals(signal: AbortSignal, initial: number) {
+  let baseline = initial
+  let ready = false
+  let opening = true
+  let previous: readonly { id: string }[] = []
+  const pause = () => { ready = false }
+  window.addEventListener('offline', pause, { signal })
+  window.addEventListener('online', pause, { signal })
+  document.addEventListener('visibilitychange', pause, { signal })
+  window.addEventListener('pageshow', event => { if (event.persisted) pause() }, { signal })
+  window.addEventListener('chevoink:ink-updated', event => {
+    if (event instanceof CustomEvent && event.detail === 'reconnect') pause()
+  }, { signal })
+  return (stamp: number, turns: readonly { id: string }[], active: boolean, refreshing: boolean) => {
+    const visible = active && !document.hidden && navigator.onLine
+    const live = visible && ready
+    // A fresh cache may be the entire open operation. Do not force another
+    // fetch or suppress the next actual event when no refresh is pending.
+    ready = visible && (ready || stamp !== baseline || opening && !refreshing)
+    opening = !active
+    baseline = stamp
+    const prior = previous
+    previous = turns
+    if (!live) return
+    // Only compare the bounded, authoritative tail. Never include draft slots
+    // or older pages mounted by scrolling the virtualized transcript.
+    const ids = new Set<string>()
+    if (prior !== turns) {
+      const known = new Set(prior.map(row => row.id))
+      for (const { id } of turns) if (!known.has(id)) ids.add(id)
+    }
+    return ids
+  }
+}
+
+export function prepareArrival(container: HTMLElement, viewport: HTMLElement, sentId?: string, incoming?: ReadonlySet<string>) {
   const before = tail(container, viewport)
   return () => {
     const after = tail(container, viewport)
@@ -97,7 +134,7 @@ export function prepareArrival(container: HTMLElement, viewport: HTMLElement, se
         receipt = node
       } else if (node.matches('.bubble.user')) {
         if (!prev && sentId && node.dataset.turn === sentId) send(node)
-
+        else if (!prev && node.dataset.turn && incoming?.has(node.dataset.turn)) enter(node, false, 0)
       } else if (node.matches('.bubble.ink')) {
         const wasTyping = before.has('status:waiting')
         enter(node, wasTyping || !!prev, 0)

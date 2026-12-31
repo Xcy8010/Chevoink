@@ -1,6 +1,8 @@
 import { hasCoverScene } from '../../shared/cover-scene.js'
 import type { GenerateCoverImageRequest } from '../../shared/contracts/index.js'
 
+export const workshopLayout = '封面工坊默认3:4竖版正封面，单一主视觉，书名逐字照排、最醒目，高反差，长标题按语义分行，缩到书架仍清晰。公开笔名加“著”小一档排在标题下方或下缘安全区，不编造署名。作者指定的画风、构图、署名或无字要求优先。'
+
 const medium = '作者未指定风格时，依据题材和故事最动人之处选一种表现方式。真实互动与年代生活可用写实摄影，奇想或强烈情绪可用油画、水墨等原创绘画，谜面可凝成一个图形。若余味在书名本身、思念或未说出口的话，优先让书名成为画面主体：用大字独立撑起版面，四周克制留白，字后仅隐约透出一层低对比、淡色的故事场景，边缘融入底色。此时不画前景人物或道具特写。'
 
 export function coverByline(nickname?: string | null) {

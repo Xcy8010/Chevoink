@@ -107,6 +107,23 @@ describe('settlement evidence for retiring optional measurements', () => {
 })
 
 describe('dispatch cadence and availability', () => {
+  it.each(['recovery', 'unknown', ''])('holds all consumers during restore (%s) until a fresh start', async mode => {
+    const db = { $queryRaw: vi.fn(), $transaction: vi.fn() }
+    const work = { observe: vi.fn(), review: vi.fn(), status: vi.fn(), due: vi.fn() }
+    const notices = vi.fn()
+    vi.stubEnv('INK_DISPATCH_MODE', mode)
+    try {
+      const dispatch = createInkDispatch(db as unknown as PrismaClient, work, vi.fn(), () => origin, notices)
+      dispatch.saved('owner', 'book', 'chapter', 5)
+      await dispatch.tick()
+      vi.stubEnv('INK_DISPATCH_MODE', 'live')
+      await dispatch.tick()
+      for (const fn of [...Object.values(db), ...Object.values(work), notices]) expect(fn).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('does not open a retention transaction before schema readiness or after stop', async () => {
     const db = { $queryRaw: vi.fn().mockResolvedValue([{ ready: false }]), $transaction: vi.fn() }
     let now = origin

@@ -24,10 +24,11 @@ import type { ToolCall } from './model.js'
 // already check real object identity, scope, state, and version in their tools.
 const direct = new Set(['device_settings_apply', 'writing_preferences_update', 'account_settings_undo',
   'reminder_question', 'reminder_time_question', 'reminder_create', 'assistant_silence', 'novel_blank_create',
-  'community_mark_read', 'writing_memory_save', 'writing_memory_toggle'])
+  'community_mark_read', 'writing_memory_save', 'writing_memory_toggle', 'book_watch'])
 
 export function changesData(name: string, input: unknown) {
   if (!direct.has(name) || !input || typeof input !== 'object') return false
+  if (name === 'book_watch') return 'milestone' in input && input.milestone !== undefined
   // The model may directly create a bounded private one-off reminder or draft.
   // Existing compound, history-bound and recurring actions retain legacy grants.
   if (name === 'reminder_create' && oneOffReminderInput(input)) return false
@@ -87,6 +88,7 @@ const selectorHelp = '目标用 kind=remind或watch，另选一项：only=true�
 const schedule = new Set(['agreement_cancel', 'reminder_reschedule'])
 const timed = new Set([...schedule, 'reminder_create', 'reminder_question', 'reminder_time_question', 'assistant_silence'])
 const hints: Record<string, string> = {
+  book_watch: '仅核实本人现在要求订立的进度提醒。milestone.metric 取 chapters（累计非空章）或 words（累计字数），threshold 必须是本人明确的正整数。提到某一章、举例、否定或未来可能想订立都不构成请求。',
   agreement_cancel: '取消。' + selectorHelp,
   reminder_reschedule: '改期。' + selectorHelp + ' 同时给 due（ISO带偏移）、zone（IANA）、repeat（仅重复时）。',
   account_settings_undo: '撤销最近一次账号变更。args.fields 为完整字段路径数组。仅本人决定撤销整个变更才列全部，不能将部分扩大。',

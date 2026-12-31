@@ -1,5 +1,6 @@
 import { customInstructionsStamp } from './custom-instructions.js'
-import { concurrentChat, contextFacts, recentActivity, recentDiscussion, type DiscussionBinding } from './context-facts.js'
+import { chatSurface, concurrentChat, contextFacts, recentActivity, recentDiscussion, type DiscussionBinding } from './context-facts.js'
+import { isDeepStrictEqual } from 'node:util'
 import type { Plan, Policy } from './allowance.js'
 import { continueTools, knownDiscovery, nativeTools } from './tool-loop.js'
 import { createHash } from 'node:crypto'
@@ -22,13 +23,14 @@ type ChatAction = Extract<InkAction, { kind: 'chat' }>
 // Save the references selected for this exact question. Do not store assembled
 // prompts, model responses, account figures, manuscript excerpts or credentials.
 // The author's own file is retained only for this pending/unsent question.
-export type ChatRetry = Pick<ChatAction, 'document' | 'surface' | 'situation' | 'zone' | 'sessionId' | 'localOriginals'> & {
+export type ChatRetry = Pick<ChatAction, 'document' | 'surface' | 'situation' | 'locale' | 'zone' | 'sessionId' | 'localOriginals'> & {
   acknowledgeProfile?: true
   factsAt?: number
   originalBook?: string
   factsDigest?: string
   discussion?: string
   discussionProof?: string
+  discussionUnresolved?: true
   active?: string[]
   attempt: string
   retried?: true
@@ -88,6 +90,13 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
   // A pre-upgrade retry could retain a quote, recall or book binding that
   // was never allowed on this turn. Reject before resolving any such ID.
   if (input && text !== undefined) {
+    // Never reopen a pre-upgrade full-page binding as a workspace read.
+    // Keep explicit replies distinct from the device's original page.
+    if (input.situation) {
+      const original = chatSurface({ kind: 'chat', text, novelId: input.originalBook, sessionId: input.sessionId, situation: input.situation })
+      if (original.novelId !== input.originalBook || original.sessionId !== input.sessionId ||
+          !isDeepStrictEqual(original.situation, input.situation) || !input.quote && scope !== original.novelId) return
+    }
     const limit = disclosureScope(turn.message ?? text)
     if (localText(turn.message ?? text) || localText(text)) return
     if ((limit !== 'normal' || disclosureScope(text) !== 'normal') &&
@@ -111,6 +120,7 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
   }
   const quoted = input.quote && await sourceFor(tx, studio, owner, input.quote)
   if (input.quote && !quoted) return
+  if (input.situation && input.quote && scope !== (input.originalBook ?? quoted?.row.scope)) return
   const image = turn.image ? await tx.upload?.(turn.image) : undefined
   if (turn.image && !image) return
 
@@ -143,8 +153,8 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
       active = await recentActivity(account, studio, owner, input.active.map(id => byId.get(id)!), now, scope)
       if (active.length !== input.active.length) return
     }
-    facts = contextFacts(account, { kind: 'chat', text, zone: input.zone, situation: input.situation, novelId: input.originalBook,
-      sessionId: input.sessionId, localOriginals: input.localOriginals }, history, input.factsAt, scope, undefined, discussion?.hint, active)
+    facts = contextFacts(account, { kind: 'chat', text, locale: input.locale, zone: input.zone, situation: input.situation, novelId: input.originalBook,
+      sessionId: input.sessionId, localOriginals: input.localOriginals }, history, input.factsAt, scope, undefined, discussion?.hint, active, undefined, input.discussionUnresolved)
     if (image) facts = { ...facts, 直接附图: true }
     if (entry.contextRefs?.length) {
       const refs = await studio.contextRefs?.(owner, text, entry.contextRefs).catch(() => undefined)
@@ -193,7 +203,9 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
     if (!input.privateOnly && text && !input.document && !entry.accountContext) {
       entry.studioFocus = source.studioFocus = { novelId: scope, ...(scope && scope === input.originalBook && { sessionId: input.sessionId }) }
     }
-    draft.runtime = { active: input.active, discussion: binding, quoteTargets: quoteTargets?.map(target => target.id), ...(input.privateOnly && { privateOnly: true }), action: { kind: 'chat', contextRefs: entry.contextRefs, text, novelId: scope, sessionId: input.sessionId, situation: input.situation,
+    draft.runtime = { active: input.active, discussion: binding, discussionUnresolved: input.discussionUnresolved,
+      quoteTargets: quoteTargets?.map(target => target.id), ...(input.privateOnly && { privateOnly: true }), action: { kind: 'chat', contextRefs: entry.contextRefs, text,
+      novelId: input.situation ? input.originalBook : scope, sessionId: input.sessionId, situation: input.situation,
       surface: input.surface, zone: input.zone, document: input.document, localOriginals: input.localOriginals, replyTo: input.quote }, version: account.version }
     if (!input.privateOnly && !entry.accountContext && disclosureScope(text) === 'normal')
       draft.runtime.personalLabels = personalLabels(notes, account.version)

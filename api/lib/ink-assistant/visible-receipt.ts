@@ -30,7 +30,7 @@ export function usageLines(data: Record<string, unknown>) {
 }
 
 export function confirmedIdentity(name?: string, address?: string) {
-  return [name && '我的名字现在是「' + name + '」。', address && '我会私下称呼你「' + address + '」。']
+  return [name && '助理名称 · ' + name, address && '私人称呼 · ' + address]
     .filter((line): line is string => !!line && !!dialogueCopy(line))
 }
 
@@ -46,5 +46,5 @@ export function visibleReceipt(entry: RecordEntry, name?: string, address?: stri
       steps.some(s => s.name === 'account_books_count' && s.readOnly)) lines.push('全库作品 ' + projection.books + ' 本')
   if (projection?.usage && entry.readTools?.includes('account_credits') &&
       steps.some(s => s.name === 'account_usage_get' && s.readOnly)) lines.push(...projection.usage)
-  return lines.length ? ['这次没生成回复说明。已核实的结果如下。', ...lines].join('\n') : ''
+  return lines.length ? ['模型回复 · 无正文', ...lines].join('\n') : ''
 }

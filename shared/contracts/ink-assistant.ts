@@ -11,6 +11,7 @@ import { publicWebQuestionSchema } from './public-web-research.js'
 // capabilities, model selection and system content never come from a client.
 const ref = z.string().min(1).max(64).regex(/^[\w-]+$/u)
 const copy = (max: number) => z.string().trim().min(1).max(max).refine(text => !text.includes('\0'))
+export const inkLocale = z.string().max(35).regex(/^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/i)
 export const INK_CUSTOM_INSTRUCTIONS_MAX = 4000
 const version = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 const direction = z.strictObject({ root: z.uuid(), rank: version })
@@ -61,6 +62,7 @@ const raster = z.string().max(2_400_000).regex(/^data:image\/webp;base64,[A-Za-z
 const attachment = z.strictObject({ data: raster, reference: raster.optional(), revise: z.boolean() })
   .refine(v => !v.reference || v.revise)
 const situation = z.strictObject({
+  mode: z.enum(['full', 'window']).optional(),
   page: z.enum(['studio', 'editor', 'settings', 'assistant', 'community', 'reading', 'account', 'other']),
   entry: z.enum(['pet', 'sidebar', 'studio', 'chat']),
   previous: z.enum(['studio', 'editor', 'settings', 'community', 'reading', 'account', 'other']).optional(),
@@ -69,6 +71,10 @@ const situation = z.strictObject({
   recent: z.strictObject({ novelId: ref, sessionId: ref.optional(), at: version }).optional(),
 })
 export type InkSituation = z.infer<typeof situation>
+export const inkMilestone = z.strictObject({
+  metric: z.enum(['chapters', 'words']), threshold: z.number().int().positive().max(1_000_000_000),
+})
+
 const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('adopt'), ...profile }),
   z.strictObject({ kind: z.literal('profile'), ...profile, version }),
@@ -76,7 +82,7 @@ const action = z.discriminatedUnion('kind', [
     attachments: startAgentLoopRunSchema.shape.attachments.unwrap().min(1).optional(),
     localOriginals: z.number().int().positive().max(MAX_AGENT_FILE_COUNT + MAX_AGENT_IMAGE_COUNT).optional(),
     coverQuestionId: z.uuid().optional(), document: z.strictObject({ name: copy(128), text: copy(4000) }).optional(),
-    sessionId: ref.optional(), zone: copy(64).optional() }),
+    sessionId: ref.optional(), zone: copy(64).optional(), locale: inkLocale.optional() }),
   z.strictObject({ kind: z.literal('remember'), noteId: z.uuid().optional(), scope, label: copy(48), value: copy(640), version }),
   z.strictObject({ kind: z.literal('assistantMemory'), enabled: z.boolean(), version }),
   z.strictObject({ kind: z.literal('customInstructions'), text: z.string().trim().max(INK_CUSTOM_INSTRUCTIONS_MAX).refine(text => !text.includes('\0')), version }),
@@ -106,7 +112,7 @@ const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('redeem'), offerId: z.uuid(), confirm: z.literal('确认使用一张重置卡') }),
   z.strictObject({ kind: z.literal('withdraw'), deliveryId: z.uuid() }),
   z.strictObject({ kind: z.literal('remind'), repeat: repeat.optional(), text: copy(160), due: z.iso.datetime({ offset: true }), zone: copy(64), novelId: ref.optional() }),
-  z.strictObject({ kind: z.literal('watch'), novelId: ref, text: copy(160) }),
+  z.strictObject({ kind: z.literal('watch'), novelId: ref, text: copy(160), milestone: inkMilestone.optional() }),
   z.strictObject({ kind: z.literal('reschedule'), repeat: repeat.optional(), agreementId: z.uuid(), due: z.iso.datetime({ offset: true }), zone: copy(64), version }),
   z.strictObject({ kind: z.literal('cancel'), agreementId: z.uuid(), version }),
   z.strictObject({ kind: z.literal('silence'), silence, version,

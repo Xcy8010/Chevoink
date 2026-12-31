@@ -18,6 +18,8 @@ export function inkPage(pathname: string, setting?: string, chapter?: InkSituati
   const section = pathname.split('/')[1]
   if (setting || section === 'settings') return 'settings'
   if (chapter) return 'editor'
+  if (section === 'me') return 'account'
+  if (section === 'post' || section === 'author') return 'community'
   if (section === 'studio' || section === 'community' || section === 'account') return section
   return section === 'novel' ? 'reading' : 'other'
 }
@@ -25,17 +27,26 @@ export function inkPage(pathname: string, setting?: string, chapter?: InkSituati
 const reference = (id?: string) => id && /^[\w-]{1,64}$/u.test(id) ? id : undefined
 type Hooks = InkSessionState['binding']['current']
 
+export function sendContext(ink: InkSessionState, quoted: boolean) {
+  const situation = ink.situation?.()
+  const novelId = ink.full || situation?.mode === 'full' || quoted ? undefined : ink.novelId
+  return { situation, novelId, sessionId: novelId ? ink.binding.current?.sessionId : undefined }
+}
+
 // The workspace publishes committed changes in its layout effect, including
 // task switches and settings dialogs that never change the route.
 export function inkVisits() {
-  let previous: Page | undefined
-  let recent: InkSituation['recent']
-  let visitedAt: number | undefined
   let entry: InkSituation['entry'] | undefined
   return {
     fromPet() { entry = 'pet' },
     route(pathname: string, full: boolean) {
-      const novelId = reference(/^\/studio\/novel\/([^/]+)/u.exec(pathname)?.[1])
+      // A full conversation can keep an editor URL solely for navigation.
+      // The selected work belongs only to the device's actual popup host.
+      const routeBook = reference(/^\/studio\/novel\/([^/]+)/u.exec(pathname)?.[1])
+      const novelId = full ? undefined : routeBook
+      let previous: Page | undefined
+      let recent: InkSituation['recent']
+      let visitedAt: number | undefined
       let hooks: Hooks = null
       function surface() {
         const setting = hooks?.setting && /^[a-z0-9-]{1,50}$/u.test(hooks.setting) ? hooks.setting : undefined
@@ -53,22 +64,24 @@ export function inkVisits() {
         entry = undefined
         previous = inkPage(pathname, setting, chapter)
         visitedAt = Date.now()
-        if (novelId && hooks) recent = { novelId, at: visitedAt, sessionId: reference(hooks.sessionId) }
+        recent = novelId && hooks ? { novelId, at: visitedAt, sessionId: reference(hooks.sessionId) } : undefined
       }
       const binding = {
         get current() { return hooks },
         set current(value: Hooks) {
           hooks = value
           if (hooks) visit()
+          else recent = undefined
         },
       }
       function situation(mini: boolean): InkSituation {
+        if (full) return { mode: 'full', page: 'assistant', entry: entry ?? (routeBook ? 'studio' : 'sidebar') }
         const { setting, chapter } = surface()
         const now = Date.now()
         const fresh = (at?: number) => at !== undefined && now >= at && now - at < 30 * 60_000
         return {
-          page: full && !setting ? 'assistant' : inkPage(pathname, setting, chapter),
-          entry: mini ? 'pet' : full ? entry ?? (novelId ? 'studio' : 'sidebar') : 'chat',
+          mode: 'window', page: inkPage(pathname, setting, chapter),
+          entry: mini ? 'pet' : 'chat',
           previous: fresh(visitedAt) ? previous : undefined, setting, chapter,
           recent: fresh(recent?.at) ? recent : undefined,
         }

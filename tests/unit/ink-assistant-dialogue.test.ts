@@ -447,7 +447,7 @@ describe('activity follows the originating conversation', () => {
     await f.service.execute('a', first)
     const started = (await f.view()).turns.at(-1)!
     expect(started).toMatchObject({ id: first.id, activity: { kind: 'assigning', state: 'running' } })
-    expect(started.activity?.steps.map(s => s.side)).toEqual(['user', 'ack'])
+    expect(started.activity?.steps.map(s => s.side)).toEqual(['user', 'ink'])
     f.state.status = 'done'
     await f.boot().status('a', first.id)
     await f.boot().execute('a', first)
@@ -457,7 +457,7 @@ describe('activity follows the originating conversation', () => {
     const activities = (await f.boot().view('a')).turns.filter(t => t.activity)
     expect(activities.map(t => [t.id, t.activity!.state])).toEqual([[first.id, 'done'], [second.id, 'attention']])
     expect(activities[0].activity?.title).toEqual(activities[1].activity?.title)
-    expect(activities[0].activity?.steps.map(s => s.side)).toEqual(['user', 'ack', 'ink'])
+    expect(activities[0].activity?.steps.map(s => s.side)).toEqual(['user', 'ink'])
     expect(f.studio.send).toHaveBeenCalledTimes(2)
     expect(f.studio.inspect).toHaveBeenCalledOnce()
     expect((await f.boot().view('a', first.id)).turns.some(turn => turn.id === first.id)).toBe(false)
@@ -481,7 +481,8 @@ describe('activity follows the originating conversation', () => {
     const draw = f.pictures.draw.getMockImplementation()!
     f.pictures.draw.mockResolvedValueOnce({ state: 'pending' })
     await f.service.execute('a', msg)
-    expect((await f.view()).turns.at(-1)).toMatchObject({ acknowledgement: '好，我来画。', activity: { state: 'running', kind: 'drawing' } })
+    expect((await f.view()).turns.at(-1)?.acknowledgement).toBeUndefined()
+    expect((await f.view()).turns.at(-1)).toMatchObject({ activity: { state: 'running', kind: 'drawing' } })
     f.pictures.inspect.mockResolvedValueOnce(await draw(...f.pictures.draw.mock.calls[0]))
     await f.boot().status('a', msg.id)
     expect((await f.view()).turns.at(-1)?.activity?.state).toBe('done')

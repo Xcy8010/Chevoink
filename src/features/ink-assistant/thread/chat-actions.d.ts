@@ -3,6 +3,7 @@ export function messageActions(opts: {
   paper: HTMLElement; log: HTMLElement; thread: HTMLElement; input: HTMLTextAreaElement
   name(): string; openPhoto(image: HTMLImageElement, trigger: HTMLElement): void
   onViewport(): void
+  live?(): ReadonlySet<string> | undefined
   onReaction(target: InkSource, emoji: string | null): void
 }): {
   record(b: HTMLElement, by: 'ink' | 'user', text: string, topic: string | undefined, source: InkSource, at: string): void

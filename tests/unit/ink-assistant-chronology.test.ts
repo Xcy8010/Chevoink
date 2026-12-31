@@ -13,7 +13,8 @@ it('times the first queued card independently of acknowledgement and later statu
   f.studio.send.mockImplementationOnce(async () => { f.state.now += 100; return 'queued' })
   await f.service.execute('a', input)
   const initial = await f.view()
-  expect(initial.turns.at(-1)).toMatchObject({ id: input.id, at: iso(0), ackAt: iso(0), replyAt: iso(100) })
+  expect(initial.turns.at(-1)).toMatchObject({ id: input.id, at: iso(0), replyAt: iso(100) })
+  expect(initial.turns.at(-1)?.ackAt).toBeUndefined()
   f.state.now += 2000
   f.state.status = 'running'
   await f.boot().status('a', input.id)
@@ -79,7 +80,7 @@ it('orders ten equal-time messages by server admission and pairwise reverse comp
   }
   expect(f.store.read().charges).toHaveLength(10)
   expect(f.post).toHaveBeenCalledTimes(10)
-  expect((await f.view()).inbox.received).toBe(12)
+  expect((await f.view()).inbox.received).toBe(11)
   await f.say('下一条')
   expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages).split('答复8')).toHaveLength(2)
 })
@@ -89,7 +90,8 @@ it('projects the first native response during the next step and keeps independen
   await f.adopt()
   const first = await f.view()
   expect(first.latestUserTurnId).toBeNull()
-  expect(first.turns[0]).toMatchObject({ ackAt: iso(0), replyAt: iso(0) })
+  expect(first.turns[0]).toMatchObject({ replyAt: iso(0) })
+  expect(first.turns[0].ackAt).toBeUndefined()
   expect(first.turns[0].modelReadAt).toBeUndefined()
   const input = command({ kind: 'chat', text: '查一下作品', novelId: 'book' })
   f.state.now += 10

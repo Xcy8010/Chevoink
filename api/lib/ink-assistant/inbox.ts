@@ -69,7 +69,7 @@ async function movePreview(tx: ControlJournal, origin: RecordEntry, next: Record
     next.confirmBookGenre = genre
     next.offerCreatedAt = Date.parse(origin.turn.at)
   } else {
-    origin.turn.reply = next.turn.reply = { plain: true, text: '这条确认已过期，请重新发起预览。' }
+    origin.turn.reply = next.turn.reply = { plain: true, text: '确认预览 · 已过期' }
   }
 }
 
@@ -101,6 +101,13 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
   return id
 }
 
+// Only ordinary chat bubbles are comparable. Cards, links, attachments,
+// reactions and side-effect notices always keep their own delivery.
+function messageKey(origin: RecordEntry, reply: InkReply, quoted?: RecordEntry) {
+  if (!reply.text || Object.keys(reply).some(key => key !== 'text' && key !== 'quickReplies')) return
+  return createHash('sha256').update(JSON.stringify([origin.turn.id, quoted?.turn.id, reply.text, reply.quickReplies])).digest('hex')
+}
+
 /** One charged provider receipt and tool-call ID identify one owner-local delivery. */
 export async function sendConversationalMessage(tx: ControlJournal, origin: RecordEntry,
   request: string, call: string, reply: InkReply, at: number, quoted?: RecordEntry) {
@@ -109,13 +116,29 @@ export async function sendConversationalMessage(tx: ControlJournal, origin: Reco
   bytes[8] = (bytes[8] & 63) | 128
   const hex = bytes.subarray(0, 16).toString('hex')
   const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
-  if (!await tx.entry(id)) await followUp(tx, origin, reply, at, null, delivered(tx.account), undefined, id, true, quoted)
+  if (!await tx.entry(id)) {
+    // A model may repeat an already delivered message under a fresh call ID.
+    // Preserve the original message ID as the tool receipt, without an unread
+    // increment or a new progress signal. The turn's tool limits bound the map.
+    const key = messageKey(origin, reply, quoted)
+    const previous = key && origin.sentMessageIds?.[key]
+    if (previous) return previous
+    await followUp(tx, origin, reply, at, null, delivered(tx.account), undefined, id, true, quoted)
+    if (key) (origin.sentMessageIds ??= {})[key] = id
+  }
   origin.sentMessages = true
   return id
 }
 
 export async function publish(tx: ControlJournal, record: RecordEntry, finishedAt?: number, createdAt?: number) {
   const { account } = tx
+  if (record.phase === 'done' && record.sentMessageIds) {
+    // Suppress an exact final echo only after the service has attached real
+    // effects. An already delivered message is not an unanswered request.
+    const key = messageKey(record, record.turn.reply)
+    if (key && record.sentMessageIds[key]) record.turn.reply = { text: '' }
+    delete record.sentMessageIds
+  }
   if (finishedAt !== undefined) finishTrace(record, finishedAt)
   let notify = false
   if (!record.hidden && account.profile && record.epoch === account.epoch) {

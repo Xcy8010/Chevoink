@@ -7,12 +7,13 @@ import {readComposerContent,writeComposerContent,insertPlainText} from '../studi
 import { ArrowUp, Plus } from 'lucide-react'
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ToastContext } from '@/components/ui/toast-context'
-import type { InkSource } from '../../../shared/contracts/ink-assistant'
+import { inkLocale, type InkSource } from '../../../shared/contracts/ink-assistant'
 import { privateAttachment } from '../../../shared/ink-work-intent'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { isNativeApp } from '@/lib/native-app'
 import { isHandheldUI } from '@/lib/handheld'
 import { useInk } from './ink-context'
+import { sendContext } from './ink-situation'
 import { InkAttachments } from './InkAttachments'
 import { useVoiceInput } from '@/features/studio/agent/hooks/useVoiceInput'
 import { ComposerExpansion } from '@/features/studio/ComposerExpansion'
@@ -326,8 +327,8 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
     const prepared=prepareContext(doc,addMenu.range.current)
     if('error' in prepared)return warn(prepared.error)
     if(!approved&&prepared.question&&!addMenu.authorize(()=>submit(true)))return
-    const message = { kind: 'chat', ...(prepared.refs.length?{contextRefs:prepared.refs}:{}), surface, situation: ink.situation?.(), text: value.trim(), novelId: replyTo ? undefined : ink.novelId,
-      sessionId: replyTo ? undefined : ink.binding.current?.sessionId, zone: Intl.DateTimeFormat().resolvedOptions().timeZone } as const
+    const message = { kind: 'chat', ...(prepared.refs.length?{contextRefs:prepared.refs}:{}), surface, text: value.trim(), ...sendContext(ink, !!replyTo),
+      locale: inkLocale.safeParse(Intl.DateTimeFormat().resolvedOptions().locale).data, zone: Intl.DateTimeFormat().resolvedOptions().timeZone } as const
     if (files) {
       draft.dismiss()
       if (privateAttachment(message.text)) return warn('附件没有发出。我会把它留在本机草稿里。')

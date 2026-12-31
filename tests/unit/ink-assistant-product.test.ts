@@ -36,7 +36,11 @@ describe('小墨的产品身份和站内使用说明', () => {
     expect(publicModelAnswer(question, answer)).toBe(answer)
   })
   it('preserves the chosen name when correcting a platform mix-up', () => {
-    expect(publicModelAnswer('你来自哪个写作平台？', '我不知道。', 'Nova')).toContain('私人助理Nova')
+    expect(publicModelAnswer('你来自哪个写作平台？', '我不知道。', 'Nova')).toContain('私人助理「Nova」')
+  })
+  it('does not insert a scripted introduction into safe model-authored greetings or practical help', () => {
+    const answer = '嗨！今天想聊聊开篇吗？'
+    expect(publicModelAnswer('你是谁？', answer, 'Nova')).toBe(answer)
   })
   it.each([
     ['你是哪个平台的？', '我不属于启创墨域，我是星海平台的助手。', '启创墨域'],

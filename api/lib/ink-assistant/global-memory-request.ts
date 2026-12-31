@@ -8,8 +8,8 @@ export type MemoryCommand =
   | { action: 'list'; selection: MemorySelection }
   | { action: 'status' }
   | { action: 'clear' }
-  | { action: 'toggle'; enabled: boolean }
-  | { action: 'save'; text: string; pinned: boolean }
+  | { action: 'toggle'; enabled: boolean; requestedAt: number }
+  | { action: 'save'; text: string; pinned: boolean; requestedAt: number }
   | { action: 'item'; change: Change; selection: MemorySelection; target?: MemoryRef; ordinal?: number; version?: number }
   | { action: 'invalid'; reason: 'scope' | 'sensitive' | 'target' | 'format' }
 export type GlobalMemoryState = {

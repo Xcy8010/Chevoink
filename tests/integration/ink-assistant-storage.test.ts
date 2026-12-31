@@ -182,9 +182,10 @@ it('binds adoption, unread receipts and reset to the verified browser account th
       const first = await read('/')
       expect(first.profile).toMatchObject({ name: '澄澄', look: 'fish' })
       expect(first.turns).toHaveLength(1)
-      expect(first.turns[0]).toMatchObject({ acknowledgement: expect.stringContaining('私人助理澄澄 👋'),
-        reply: { text: '初次见面，你想让我怎么称呼你？', component: { kind: 'greeting' } } })
-      expect(first.inbox).toEqual({ ...empty, received: 2 })
+      expect(first.turns[0].acknowledgement).toBeUndefined()
+      expect(first.turns[0]).toMatchObject({
+        reply: { text: '私人助理「澄澄」已启用。可设置私人称呼。', component: { kind: 'greeting' } } })
+      expect(first.inbox).toEqual({ ...empty, received: 1 })
       expect(await read('/inbox', second)).toEqual(empty)
       const cursor = { epoch: 0, through: 1 }
       await post('/seen', cursor, second).expect(200)
@@ -210,7 +211,7 @@ it('binds adoption, unread receipts and reset to the verified browser account th
       expect((await post('/retry', click).expect(200).expect('Cache-Control', 'private, no-store')).body.data).toEqual(unavailable)
       expect(await read('/')).toMatchObject({ version: failed.version, turns: failed.turns })
       await post('/seen', cursor).expect(200)
-      expect(await read('/inbox')).toEqual({ epoch: 0, received: 2, seen: 1 })
+      expect(await read('/inbox')).toEqual({ epoch: 0, received: 1, seen: 1 })
       const populated = await read('/identity')
       const reset = command({ kind: 'reset', version: populated.version, confirm: '确认重置', agreements: 'cancel' })
       await post('/commands', { ...reset, action: { ...reset.action, confirm: '' } }).expect(400)
@@ -402,8 +403,8 @@ it('saves and replays text without an attachment, commits one seen receipt and e
     await boot().execute('a', msg)
     expect(f.post).toHaveBeenCalledOnce()
     expect((await boot().view('a', msg.id)).turns).toHaveLength(1)
-    expect(await store.inbox('a')).toEqual({ epoch: 0, received: 3, seen: 0 })
-    expect(await assistant.seen('a', { through: 1, epoch: 0 })).toEqual({ epoch: 0, received: 3, seen: 1 })
+    expect(await store.inbox('a')).toEqual({ epoch: 0, received: 2, seen: 0 })
+    expect(await assistant.seen('a', { through: 1, epoch: 0 })).toEqual({ epoch: 0, received: 2, seen: 1 })
     expect((await boot().seen('a', { through: 5, epoch: 0 })).seen).toBe(1)
     expect((await store.inbox('b')).received).toBe(0)
     const length = notices.length

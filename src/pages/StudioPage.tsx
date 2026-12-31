@@ -34,6 +34,11 @@ const STUDIO_LAST_NOVEL_STORAGE_KEY = 'studio-last-novel-id'
 export default function StudioPage() {
   const { novelId } = useParams()
   const { search,state } = useLocation()
+  const params = new URLSearchParams(search)
+  const settings = !novelId && !params.has('session') ? studioDestination(params.get('settings')) : undefined
+  // The global conversation shares the Studio shell, but has no selected
+  // work. Keep that distinction in the URL across reload and sign-in.
+  const globalInk = !novelId && !params.has('session') && !settings && params.get('assistant') === 'ink'
   const studioStart=!search && state?.studioStart===true
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -86,7 +91,7 @@ export default function StudioPage() {
         }
       })
       void queryClient.invalidateQueries({ queryKey: ['community', 'me'] })
-      navigate(`/studio/novel/${novel.id}${search}`, { replace: true })
+      if (!globalInk) navigate(`/studio/novel/${novel.id}${search}`, { replace: true })
     },
   })
 
@@ -110,10 +115,8 @@ export default function StudioPage() {
     return { authoredNovels, preferRecentSession, novelId: lastNovel?.id ?? draftNovel?.id ?? authoredNovels[0]?.id ?? draftNovelId }
   }, [me, viewerId])
 
-  const params = new URLSearchParams(search)
-  const settings = !novelId && !params.has('session') ? studioDestination(params.get('settings')) : undefined
   const settingsOnly = Boolean(settings)
-  const shouldRestoreSession = !studioStart && !novelId && !params.has('session') && !settingsOnly && entry.preferRecentSession
+  const shouldRestoreSession = !globalInk && !studioStart && !novelId && !params.has('session') && !settingsOnly && entry.preferRecentSession
   const recentSessionsQuery = useQuery({
     queryKey: ['agent', 'sessions', 'workspace-navigation'],
     queryFn: () => fetchAgentSessions(),
@@ -130,7 +133,7 @@ export default function StudioPage() {
   const studioEntrySearch = entrySearch ? '?' + entrySearch.toString() : search
 
   useEffect(() => {
-    if (novelId) {
+    if (novelId || globalInk) {
       return
     }
 
@@ -140,7 +143,7 @@ export default function StudioPage() {
 
     navigate(`/studio/novel/${studioEntryNovelId}${studioEntrySearch}`, { replace: true, state:studioStart?{studioStart:true}:undefined })
   }, [me, meQuery.isSuccess, navigate, novelId, recentSessionsQuery.isFetching, recentSessionsQuery.isPending,
-    studioStart, shouldRestoreSession, studioEntryNovelId, studioEntrySearch])
+    globalInk, studioStart, shouldRestoreSession, studioEntryNovelId, studioEntrySearch])
 
   // 零作品用户直接进入完整 Agent 工作台。占位作品不会出现在公开作品列表中，
   // 首次真正发送后由 Agent 按提示补齐书名、简介与标签；示例点击本身不会创建额外作品。
@@ -153,8 +156,9 @@ export default function StudioPage() {
     createNovelMutation.mutate()
   }, [createNovelMutation, me, meQuery.isFetchedAfterMount, meQuery.isFetching, meQuery.isSuccess, novelId, studioEntryNovelId, settingsOnly])
 
-  if (novelId) {
-    return <Suspense fallback={<StudioSkeleton />}><StudioWorkspace /></Suspense>
+  const inkHostNovelId = globalInk ? studioEntryNovelId ?? undefined : undefined
+  if (novelId || inkHostNovelId) {
+    return <Suspense fallback={<StudioSkeleton />}><StudioWorkspace inkHostNovelId={inkHostNovelId} /></Suspense>
   }
 
   if (!me && (meQuery.isPending || meQuery.isFetching)) {

@@ -10,8 +10,9 @@ import { photoViewer } from './photo-viewer.js'
 import { rail } from './rail.js'
 import { mountActivity, type Conversation } from './activity-conversation'
 import { transcript } from './transcript'
-import { outgoingMotion, prepareArrival } from './message-motion'
+import { liveArrivals, outgoingMotion, prepareArrival } from './message-motion'
 import { historyRetention } from './use-ink-history'
+import { visibleReceipts } from './use-message-sequence'
 import type { DraftScope } from './use-ink-draft'
 
 export function visibleModal(root: Document | ShadowRoot) {
@@ -20,6 +21,24 @@ export function visibleModal(root: Document | ShadowRoot) {
   const selector = root instanceof ShadowRoot ? 'dialog[open]' : 'dialog[open],[aria-modal="true"]'
   return Array.from(root.querySelectorAll<HTMLElement>(selector))
     .some(el => !el.closest('[aria-hidden="true"],[hidden],[inert]') && el.getClientRects().length > 0)
+}
+
+export function visibleBubbleKeys(container: HTMLElement, nodes: Iterable<HTMLElement>, start = 0) {
+  const bounds = container.getBoundingClientRect()
+  const viewport = window.visualViewport
+  const top = Math.max(start, bounds.top, viewport?.offsetTop ?? 0)
+  const bottom = Math.min(bounds.bottom, viewport ? viewport.offsetTop + viewport.height : innerHeight)
+  const left = Math.max(bounds.left, viewport?.offsetLeft ?? 0)
+  const right = Math.min(bounds.right, viewport ? viewport.offsetLeft + viewport.width : innerWidth)
+  const keys = new Set<string>()
+  for (const node of nodes) {
+    const key = node.dataset.msg
+    if (!key || !node.isConnected || !container.contains(node)) continue
+    const rect = node.getBoundingClientRect()
+    if (Math.min(rect.bottom, bottom) > Math.max(rect.top, top) &&
+      Math.min(rect.right, right) > Math.max(rect.left, left)) keys.add(key)
+  }
+  return keys
 }
 
 type Anchor = { line: string; offset: number; at: number }
@@ -143,6 +162,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     let viewer: (() => void) | undefined
     const covers = new MutationObserver(check)
     const inView = new Set<HTMLElement>()
+    const receipts = visibleReceipts()
     const bubbles = new IntersectionObserver(entries => {
       for (const entry of entries) {
         const node = entry.target as HTMLElement
@@ -174,7 +194,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         const displayed = thread.displayed
         if (!shown || !displayed || displayed.received <= displayed.seen || blocked || viewer ||
           (opened && overlay()) || moving() || !document.hasFocus() ||
-          document.visibilityState !== 'visible' || !sheet.isConnected || (!log.inert && !flow.following())) return
+          document.visibilityState !== 'visible' || !sheet.isConnected) return
         const root = sheet.getRootNode()
         const pageModal = visibleModal(document)
         const shadowModal = root instanceof ShadowRoot && visibleModal(root)
@@ -187,14 +207,14 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
           if (shadowModal) covers.observe(root, options)
           return
         }
-        if (!log.inert) return ink.viewed(displayed)
-        if (!visible) return
-        let through = displayed.seen
-        for (const item of thread.view?.unread ?? []) {
-          if (item.sequence > displayed.received || item.sequence !== through + 1 || !visible.has(item.key)) break
-          through = item.sequence
-        }
-        if (through > displayed.seen) ink.viewed({ ...displayed, received: through })
+        const active = log.inert ? main.querySelector<HTMLElement>('.rx-focus:not([inert]) .rx-transcript') : log
+        if (!active) return
+        const keys = active === log ? visibleBubbleKeys(log, inView, startOfReading())
+          : visibleBubbleKeys(active, active.querySelectorAll<HTMLElement>('.rx-stack > [data-msg]'))
+        // Collect evidence while scrolling. Preserve the existing read boundary
+        // at the end of the main conversation or the focused reply.
+        const receipt = receipts(displayed, thread.unread, keys)
+        if (receipt && (log.inert ? visible : flow.following())) ink.viewed(receipt)
       })
     }
     function photo(img: HTMLImageElement, button: HTMLElement) {
@@ -208,8 +228,10 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         onSend: ({ text, file, reference }) => current.current.editImage(text, file, reference),
       })
     }
+    let incoming: ReadonlySet<string> | undefined
     const actions = messageActions({
       paper, log, thread: main, input, openPhoto: photo, onViewport: check,
+      live: () => incoming,
       name: () => current.current.ink.identity?.profile?.name || '小墨',
       onReaction: (target, emoji) => void current.current.thread.react(target, emoji),
     })
@@ -257,6 +279,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     resize.observe(sheet)
     const intent = new AbortController()
     const { signal } = intent
+    const arrivals = liveArrivals(signal, current.current.thread.snapshotAt)
     const obscured = new MutationObserver(() => { list.scroll(); check() })
     obscured.observe(log, { attributes: true, attributeFilter: ['inert'] })
     window.addEventListener('resize', layout, { signal })
@@ -343,6 +366,9 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
       open, target: actions.replyTarget,
       render() {
         const { activity, thread } = current.current
+        incoming = arrivals(thread.snapshotAt, thread.view?.turns ?? [],
+          !!thread.view && !current.current.parked && !thread.reconnect, thread.refreshing)
+        if (reduced() || !shown || current.current.blocked || viewer || opened && overlay()) incoming = undefined
         if (focused?.id !== activity?.id) {
           focused?.dispose()
           focused = undefined
@@ -362,8 +388,8 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         lastArrival = arrival
         if (sentId && log.inert && !reduced()) actions.arrive(sentId)
         const captured = outgoing.take(arrival)
-        const animate = !current.current.parked && loaded && !before && !log.inert && !reduced()
-          ? captured ?? (flow.following() ? prepareArrival(paper, log, sentId) : undefined) : undefined
+        const animate = !current.current.parked && loaded && !before && !log.inert && !reduced() && !document.hidden && (sentId || incoming)
+          ? captured ?? (flow.following() ? prepareArrival(paper, log, sentId, incoming) : undefined) : undefined
         const { older, loadingOlder } = current.current.thread
         const paged = !!older || loadingOlder
         const openingPage = !current.current.thread.view && !turns.length && !reconnect

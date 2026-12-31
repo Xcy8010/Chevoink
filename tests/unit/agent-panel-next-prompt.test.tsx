@@ -637,7 +637,7 @@ it.each(['draft', 'another task', 'new turn', 'restored same turn', 'request fai
     const finish = { type: 'run.finished' as const, seq: 1, runId, ts: new Date().toISOString(), status: 'succeeded' as const,
       usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, artifacts: [], outputSummary: '' }
     act(() => {
-      restoreActiveRunHistory(history, runId, sessionId)
+      store.beginRun(runId, '完善资料', sessionId)
       store.applyEvent(finish)
       store.applyEvent(finish)
     })
@@ -982,8 +982,49 @@ it('observes another device starting the open conversation once and preserves an
   await waitFor(() => expect(useAgentStore.getState().messages).toEqual([]))
   expect(editor.textContent).toBe('本机未发送的草稿')
   const posted = fetch.mock.calls.filter(([, options]) => options?.method === 'POST')
-  expect(posted.map(([url]) => new URL(String(url), 'http://localhost').pathname))
+  expect(posted).toEqual([])
+  const reads = fetch.mock.calls.filter(([url]) => String(url).endsWith('/next-prompt'))
+  expect(reads.map(([url]) => new URL(String(url), 'http://localhost').pathname))
     .toEqual([`/api/agent/sessions/${sessionId}/runs/${runId}/next-prompt`])
+})
+
+it('rebuilds an independently observed run only after the server confirms an expired reconnect cursor', async () => {
+  const sessionId = 'stale-cursor', runId = 'peer-run'
+  const head = { latestRunId: runId, latestRunStatus: 'running', historyRevision: 'r1', items: [] }
+  const message = { id: 'prompt', role: 'user' as const, runId, createdAt: new Date().toISOString(), parts: [{ type: 'text' as const, text: '对照草稿' }] }
+  const connections: string[] = []
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('EventSource', class extends EventTarget {
+    constructor(url: string) { super(); connections.push(url) }
+    close() {}
+  })
+  const response = (data: unknown) => new Response(JSON.stringify({ success: true, data }))
+  const fetch = vi.fn<typeof globalThis.fetch>(async resource => {
+    const url = String(resource)
+    if (url.endsWith('/queue')) return response(head)
+    if (url.includes('/run-status?')) return response({ statuses: { [sessionId]: { runId, status: 'running' } } })
+    if (url.includes('/messages?')) return response({ historyHead: head, activeRunId: runId, observerIndependent: true,
+      activeRunLastSeq: 5, activeRunHistoryThroughSeq: 5, messages: [message] })
+    return response(null)
+  })
+  vi.stubGlobal('fetch', fetch)
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } })
+  client.setQueryData(['agent-queue', sessionId], head)
+  restoreActiveRunHistory([message], runId, sessionId, null, null, 10, 10)
+  useAgentStore.setState({ lastSeq: 10 })
+  vi.useFakeTimers()
+  const view = render(<QueryClientProvider client={client}><ToastProvider>
+    <AgentPanel novelId="book" novelName="合成作品" sessionId={sessionId} ensureSession={async () => sessionId} />
+  </ToastProvider></QueryClientProvider>)
+  expect(connections[0]).toContain('since=10')
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+  expect(connections.at(-1)).toContain('since=10')
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+  expect(connections.at(-1)).toContain('/peer-run/stream?sync=1')
+  expect(useAgentStore.getState()).toMatchObject({ runId, activeSessionId: sessionId, lastSeq: 0, messages: [message] })
+  expect(fetch.mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true)
+  view.unmount()
+  client.clear()
 })
 
 it('keeps previously opened pages at completion and reconciles a confirmed deletion inside the loaded range', async () => {

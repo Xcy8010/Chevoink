@@ -38,22 +38,28 @@ export function withdrawMemory(messages: Message[], ledger: Ledger, memory: Memo
   for (const message of messages) for (const call of message.tool_calls ?? []) {
     if (call.id === cutoff) before = false
     const { name, arguments: args } = call.function
+    call.function.arguments = '{}'
+    if (name === 'ink_find') {
+      try {
+        const area = JSON.parse(args)?.area
+        if (area === 'history' || area === 'memory') {
+          if (before || disabled) withdrawn.add(call.id)
+          // A read after a save is still valid. Keep only its category so
+          // a later revocation in this exchange can retire its result too.
+          else call.function.arguments = JSON.stringify({ area })
+        }
+      } catch { withdrawn.add(call.id) }
+    }
     if (['assistant_memory_toggle', 'assistant_memory_forget', 'assistant_memory_save',
       'user_address_preference_update', 'assistant_memory_find', 'assistant_profile_update',
       'assistant_look_update', 'account_usage_get', 'account_books_count'].includes(name)) verified.add(call.id)
     if (before || disabled) {
       if (name === 'assistant_memory_find' || name === 'assistant_tasks' && before) withdrawn.add(call.id)
-      if (name === 'ink_find') {
-        try {
-          if (['history', 'memory'].includes(JSON.parse(args)?.area)) withdrawn.add(call.id)
-        } catch { withdrawn.add(call.id) }
-      }
       if (name === 'assistant_memory_save' || name === 'user_address_preference_update') {
         const index = memory?.commits?.get(call.id)
         if (index === undefined || ledger.memoryState?.superseded.includes(index)) withdrawn.add(call.id)
       }
     }
-    call.function.arguments = '{}'
   }
   for (const message of messages) if (message.tool_call_id && withdrawn.has(message.tool_call_id)) {
     const result = JSON.parse(message.content)
@@ -66,6 +72,11 @@ export function withdrawMemory(messages: Message[], ledger: Ledger, memory: Memo
         if (Array.isArray(row?.已确认)) for (const pair of row.已确认) if (Array.isArray(pair)) {
           collect(pair[0])
           collect(pair[1])
+        }
+        collect(row?.助理原文)
+        if (Array.isArray(row?.之前的对话)) for (const pair of row.之前的对话) {
+          collect(pair?.作者)
+          collect(pair?.助理)
         }
       }
       message.content = JSON.stringify({ status: 'failed', reason: 'memory_revision_changed',

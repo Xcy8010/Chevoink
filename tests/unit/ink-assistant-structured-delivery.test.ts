@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { sendConversationalMessage } from '../../api/lib/ink-assistant/inbox.js'
+import { publish, sendConversationalMessage } from '../../api/lib/ink-assistant/inbox.js'
 import { nativeCall } from './ink-assistant-native.fixture.js'
 import { command, fixture, receipt } from './ink-assistant.fixture.js'
 
@@ -13,6 +13,73 @@ function latch<T>() {
 }
 
 describe('structured assistant conversation delivery', () => {
+  it('collapses identical bubbles across calls, rounds and the final reply while keeping every charge and bounding repeats', async () => {
+    const f = fixture()
+    await f.adopt()
+    const req = chat('看看这段开头。')
+    const text = '灯塔下那枚纽扣很值得保留。'
+    const before = (await f.view()).inbox.received
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [send(text), send(text)] })
+      .mockResolvedValueOnce({ ...receipt(''), calls: [send(text)] })
+      .mockResolvedValueOnce({ ...receipt(''), calls: [send(text)] })
+      .mockResolvedValueOnce(receipt(text))
+    const result = await f.service.execute('a', req)
+    expect(result).toEqual({ text: '' })
+    expect(f.post).toHaveBeenCalledTimes(4)
+    expect(f.model.prepare.mock.calls.at(-1)![0].tools).toBeUndefined()
+    const receipts = f.model.prepare.mock.calls.at(-1)![0].messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content))
+    expect(receipts).toHaveLength(4)
+    expect(f.store.read().charges).toHaveLength(4)
+    await f.boot().execute('a', req)
+    const view = await f.view()
+    const bubbles = view.turns.filter(t => t.reply.text === text)
+    expect(bubbles).toHaveLength(1)
+    expect(bubbles[0].modelMessageOf).toBe(req.id)
+    expect(receipts.every(r => r.data.messageId === bubbles[0].id)).toBe(true)
+    expect(view.inbox.received).toBe(before + 1)
+    expect(view.turns.find(t => t.id === req.id)?.reply.delivery).toBeUndefined()
+    expect(f.store.read().entries.get(req.id)?.sentMessageIds).toBeUndefined()
+    expect(JSON.stringify(view)).not.toContain('sentMessageIds')
+    expect(f.post).toHaveBeenCalledTimes(4)
+    f.post.mockResolvedValueOnce(receipt(text))
+    await f.say('再说一遍。')
+    expect((await f.view()).turns.filter(t => t.reply.text === text)).toHaveLength(2)
+  })
+
+  it('includes the exact quoted turn, quick reply order and visible text in the per-turn identity', async () => {
+    const f = fixture()
+    await f.adopt()
+    const req = chat('这段怎么改？')
+    const text = '先看哪一部分？'
+    const options = (quickReplies: string[]) => nativeCall('assistant_message_send', { text, quickReplies })
+    const quote = () => nativeCall('assistant_message_send', { text, replyToTurnId: req.id })
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [options(['情节', '对话']), quote(), options(['对话', '情节']),
+      quote(), options(['情节', '对话']), send(text + '🌙')] }).mockResolvedValueOnce(receipt(text))
+    await f.service.execute('a', req)
+    const view = await f.boot().view('a')
+    const early = view.turns.filter(t => t.modelMessageOf === req.id)
+    expect(early.map(t => t.reply)).toEqual([{ text, quickReplies: ['情节', '对话'] }, { text },
+      { text, quickReplies: ['对话', '情节'] }, { text: text + '🌙' }])
+    expect(early[1].replyTo).toEqual({ turnId: req.id, side: 'user' })
+    expect(view.turns.at(-1)).toMatchObject({ resultOf: req.id, reply: { text } })
+  })
+
+  it('preserves a card whose text matches an already visible independent message', async () => {
+    const f = fixture()
+    await f.adopt()
+    const req = chat('看看这段。')
+    const text = '灯塔。'
+    const component = { kind: 'watch' as const, agreementId: randomUUID(), text }
+    await f.store.control('a', async tx => {
+      const origin = { phase: 'done' as const, epoch: 0, version: tx.account.version, fingerprint: req.id,
+        turn: { id: req.id, at: new Date(f.state.now).toISOString(), message: '看看这段。', reply: { text, component } } }
+      await tx.save(origin)
+      await sendConversationalMessage(tx, origin, randomUUID(), randomUUID(), { text }, f.state.now)
+      await publish(tx, origin, f.state.now)
+    })
+    const replies = [...f.store.read().entries.values()].filter(r => r.turn.resultOf === req.id)
+    expect(replies.map(r => r.turn.reply)).toEqual([{ text, component }])
+  })
   it('commits an acknowledgement before subsequent provider work; fresh workers see it and concurrency keeps both turns in delivery order', async () => {
     const f = fixture()
     await f.adopt()
@@ -139,6 +206,11 @@ describe('structured assistant conversation delivery', () => {
     })
     const ids = await Promise.all([save(), save()])
     expect(ids[0]).toBe(ids[1])
+    const afterRestart = await f.store.control('a', async tx => {
+      const origin = (await tx.entry(req.id))!
+      return sendConversationalMessage(tx, origin, randomUUID(), randomUUID(), { text: '一条真实的消息。' }, f.state.now)
+    })
+    expect(afterRestart).toBe(ids[0])
     expect((await f.view()).inbox.received).toBe(before + 1)
     expect(f.store.read().charges).toHaveLength(1)
     expect((await f.boot().view('a', ids[0])).inbox.received).toBe(before+1)

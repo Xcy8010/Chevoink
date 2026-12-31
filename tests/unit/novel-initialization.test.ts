@@ -2,8 +2,8 @@ import { runtimeJson } from '../../api/lib/agent/runtime-common.js'
 import { volumeCreateTool } from '../../api/lib/agent/tools/structure-tools.js'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { Prisma } from '@prisma/client'
-import { novelCreateTool, novelUpdateMetaTool } from '../../api/lib/agent/tools/novel-tools.js'
-import { assertNovelMetadataIntent, formatNovelSetupRecap, getNovelSetupFollowup, isEmptyNovelMetadata, readNovelInitializationCompletion, readNovelSetupCover } from '../../api/lib/agent/novel-initialization.js'
+import { novelCreateTool, novelRenameTool, novelUpdateMetaTool } from '../../api/lib/agent/tools/novel-tools.js'
+import { assertNovelMetadataIntent, formatNovelSetupRecap, getNovelSetupFollowup, isEmptyNovelMetadata, novelSetupBaseline, readNovelInitializationCompletion, readNovelSetupCover } from '../../api/lib/agent/novel-initialization.js'
 import { enableAgentWritingScope } from '../../api/lib/agent/agent-writing-scope.js'
 import { BOOTSTRAP_NOVEL_SUMMARY } from '../../shared/contracts/novel-publish.js'
 import { originalToolParameterSchemas, toOpenAIToolPresentation } from '../../api/lib/agent/tool-schema.js'
@@ -19,7 +19,7 @@ import { planSaveTool } from '../../api/lib/agent/tools/write-tools.js'
 import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 
 const mocks = vi.hoisted(() => ({ original: vi.fn(), runIds: vi.fn(), db: {
-  novel: { findFirst: vi.fn(), update: vi.fn() }, chapter: { count: vi.fn() },
+  novel: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() }, chapter: { count: vi.fn() },
   coverAsset: { findFirst: vi.fn() },
   agentMessage: { findMany: vi.fn() }, agentEffectReceipt: { findMany: vi.fn() },
 } }))
@@ -30,6 +30,16 @@ const directionPrompt = '我想创作一部轻松幻想小说。'
 const question = '选定方向后，为当前空作品初始化书名、简介与标签。偏好哪种人物关系？'
 const fields = { title: '纸舟旅店', summary: '旅店主人和迷路旅客寻找回家的路。', tags: ['都市'] }
 const empty = { title: '新作品', displayTitle: null, summary: '', tagNames: [], chapterCount: 0, wordCount: 0 }
+const named = { ...empty, title: '玄天问道', summary: BOOTSTRAP_NOVEL_SUMMARY, tagNames: ['玄幻'], coverAssetId: null }
+const dbForSetup = mocks.db as unknown as Prisma.TransactionClient
+function admitExisting(book = named, prompt = '帮我初始化一下这本小说') {
+  const spec = buildTaskSpec({ ...who, prompt, authorWritingProtocol: 2, novelInitializationProtocol: 2,
+    novelInitializationTarget: isEmptyNovelMetadata(book) ? 'empty' : 'existing', novelSetupBaseline: () => novelSetupBaseline(book) })
+  mocks.original.mockResolvedValue({ prompt, spec, sourceRunId: 'r', taskId: 'task' })
+  mocks.db.novel.findFirst.mockResolvedValue(book)
+  mocks.db.novel.updateMany.mockResolvedValue({ count: 1 })
+  return spec
+}
 
 it('asks for an authored suggestion in each enabled native terminal schema and keeps it outside the metadata write', () => {
   const scope = { novelId: 'n', novelInitializationProtocol: 2 as const, novelInitializationTarget: 'empty' as const }
@@ -92,6 +102,97 @@ it('uses the owned cover state for the same follow-up in the recap and the quest
   expect(formatNovelSetupRecap({ ...legacyRecap, cover: 'applied' })).toBe(formatNovelSetupRecap(legacyRecap))
   expect(formatNovelSetupRecap(legacyRecap).split('\n').at(-1)).toBe('要不要开始写大纲？')
   expect(formatNovelSetupRecap({ ...legacyRecap, cover: 'candidate', skipCover: true })).toBe(formatNovelSetupRecap(legacyRecap))
+})
+it('fills a named private draft with only its missing synopsis and verifies the actual same-task write', async () => {
+  const spec = admitExisting()
+  expect(renderTaskSpec(enableAgentWritingScope(spec))).toContain('仅补齐简介')
+  expect(toOpenAIToolPresentation(novelUpdateMetaTool, spec.scope).description).toContain('仅传 summary')
+  const args = { summary: fields.summary }
+  const result = await novelUpdateMetaTool.execute(context(), args)
+  expect(result.output).toContain('保留')
+  expect(result.snapshot).toEqual({ target: 'novel', targetId: who.novelId, field: 'summary', previousValue: named.summary })
+  expect(mocks.db.novel.updateMany).toHaveBeenCalledExactlyOnceWith({ where: { id: who.novelId, authorId: who.userId,
+    title: named.title, displayTitle: null, summary: named.summary, tagNames: { equals: named.tagNames } }, data: args })
+  mocks.db.novel.findFirst.mockResolvedValue({ ...named, ...args })
+  expect(await readNovelInitializationCompletion(dbForSetup, who)).toMatchObject({ status: 'incomplete', missing: ['简介'] })
+  mocks.db.agentMessage.findMany.mockResolvedValue([{ parts: [{ type: 'tool-call', toolName: 'novel_update_meta', status: 'success', args }] }])
+  expect(await readNovelInitializationCompletion(dbForSetup, who)).toMatchObject({
+    status: 'complete', title: named.title, retained: ['书名', '标签'], written: ['简介'],
+  })
+  mocks.db.novel.findFirst.mockResolvedValue({ ...named, summary: '其他人修改' })
+  expect(await readNovelInitializationCompletion(dbForSetup, who)).toMatchObject({ status: 'incomplete', missing: ['简介'] })
+})
+it('does not overwrite a name through either metadata path or erase valid tags', async () => {
+  admitExisting()
+  await expect(novelUpdateMetaTool.execute(context(), fields)).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
+  await expect(novelRenameTool.execute(context(), { title: '别的书名' })).rejects.toMatchObject({ code: 'NOVEL_SETUP_AUTHORITY_REQUIRED' })
+  await expect(novelUpdateMetaTool.execute(context(), { summary: BOOTSTRAP_NOVEL_SUMMARY })).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
+  expect(mocks.db.novel.update).not.toHaveBeenCalled()
+  expect(mocks.db.novel.updateMany).not.toHaveBeenCalled()
+})
+it('distinguishes an existing title without a category from an unnamed bootstrap, and requires every missing field', async () => {
+  const draft = { ...named, tagNames: [] }
+  expect(novelSetupBaseline({ ...draft, title: '未命名作品' })).toBeUndefined()
+  const spec = admitExisting(draft, '请帮我把当前作品初始化。')
+  expect(spec.scope.novelInitializationTarget).toBe('existing')
+  await expect(novelUpdateMetaTool.execute(context(), { summary: fields.summary })).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
+  expect(mocks.db.novel.updateMany).not.toHaveBeenCalled()
+  await novelUpdateMetaTool.execute(context(), { summary: fields.summary, tags: ['玄幻'] })
+  expect(mocks.db.novel.updateMany).toHaveBeenCalledOnce()
+})
+it('adds a category without dropping existing site tags and reports cover candidates separately', async () => {
+  admitExisting({ ...named, summary: fields.summary, tagNames: ['系统'] })
+  mocks.db.coverAsset.findFirst.mockResolvedValue({ id: 'candidate' })
+  for (const tags of [['系统'], ['都市']]) {
+    await expect(novelUpdateMetaTool.execute(context(), { tags })).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
+  }
+  const result = await novelUpdateMetaTool.execute(context(), { tags: ['玄幻', '系统'] })
+  expect(result.output).toContain('有封面候选，尚未应用')
+  expect(mocks.db.novel.updateMany).toHaveBeenCalledOnce()
+})
+it('rejects excess unique tags before writing any fields but accepts duplicates within the site limit', async () => {
+  admitExisting({ ...named, tagNames: [] })
+  const tags = ['玄幻', '系统', '修真', '御兽', '重生', '穿越']
+  await expect(novelUpdateMetaTool.execute(context(), { summary: fields.summary, tags: [...tags, '高武'] }))
+    .rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
+  expect(mocks.db.novel.updateMany).not.toHaveBeenCalled()
+  expect(mocks.db.novel.update).not.toHaveBeenCalled()
+  const args = { summary: fields.summary, tags: [...tags, '  系统 '] }
+  await novelUpdateMetaTool.execute(context(), args)
+  expect(mocks.db.novel.updateMany).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: { summary: fields.summary, tagNames: tags } }))
+  mocks.db.novel.findFirst.mockResolvedValue({ ...named, summary: fields.summary, tagNames: tags })
+  mocks.db.agentMessage.findMany.mockResolvedValue([{ parts: [{ type: 'tool-call', toolName: 'novel_update_meta', status: 'success', args }] }])
+  expect(await readNovelInitializationCompletion(dbForSetup, who)).toMatchObject({ status: 'complete', retained: ['书名'], written: ['简介', '标签'] })
+})
+it.each(['帮我初始化这本小说，补充简介', '先补写简介，帮我初始化这本小说。'])('preserves setup when another clause requests the missing synopsis: %s', async prompt => {
+  const spec = admitExisting(named, prompt)
+  expect(spec.scope.novelSetupBaseline).toBeDefined()
+  await expect(novelUpdateMetaTool.execute(context(), fields)).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
+  await novelUpdateMetaTool.execute(context(), { summary: fields.summary })
+  expect(mocks.db.novel.updateMany).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ data: { summary: fields.summary } }))
+  expect(mocks.db.novel.update).not.toHaveBeenCalled()
+})
+it('requires unchanged preexisting fields and never credits a rewrite for an already complete book', async () => {
+  const complete = { ...named, summary: fields.summary }
+  admitExisting(complete)
+  expect(await readNovelInitializationCompletion(dbForSetup, who)).toMatchObject({
+    status: 'complete', retained: ['书名', '简介', '标签'], written: [],
+  })
+  mocks.db.novel.findFirst.mockResolvedValue({ ...complete, title: '并发修改' })
+  expect(await readNovelInitializationCompletion(dbForSetup, who)).toMatchObject({ status: 'incomplete', missing: ['书名'] })
+  expect(mocks.db.novel.updateMany).not.toHaveBeenCalled()
+})
+it('rejects both earlier concurrent changes and ownership or version loss at commit', async () => {
+  admitExisting()
+  mocks.db.novel.findFirst.mockResolvedValueOnce({ ...named, tagNames: ['都市'] })
+  const update = () => novelUpdateMetaTool.execute(context(), { summary: fields.summary })
+  await expect(update()).rejects.toMatchObject({ code: 'METADATA_BASELINE_REQUIRED' })
+  expect(mocks.db.novel.updateMany).not.toHaveBeenCalled()
+  mocks.db.novel.updateMany.mockResolvedValueOnce({ count: 0 })
+  await expect(update()).rejects.toMatchObject({ code: 'METADATA_BASELINE_REQUIRED' })
+})
+it.each(['只更新当前作品简介。', '请把书名改为《雾中》。', '请初始化当前作品，同时修改书名。', '书名改为《雾中》，请初始化当前作品。', '只讨论，不初始化。'])('does not bind ordinary editing or discussion as fill-only setup: %s', prompt => {
+  expect(admitExisting(named, prompt).scope.novelSetupBaseline).toBeUndefined()
 })
 it('fresh vague book intent asks direction first and exposes only the protected initialization path, without outline or prose writes', () => {
   const spec = fresh(directionPrompt)

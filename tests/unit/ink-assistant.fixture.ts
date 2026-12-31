@@ -1,4 +1,5 @@
 import { recallScore } from '../../api/lib/ink-assistant/archive.js'
+import { contactCleanup } from '../../api/lib/ink-assistant/contact-policy.js'
 import { randomUUID } from 'node:crypto'
 import { vi } from 'vitest'
 import type { CreditAccountSummary } from '../../shared/contracts/credits.js'
@@ -42,7 +43,9 @@ export class TestStore implements InkStore {
   }
   read(owner = 'a') { return structuredClone(this.rows.get(owner) ?? seed()) }
   async due(now: number, limit: number) {
-    return [...this.rows].filter(([, r]) => r.account.agreements.some(a => a.kind === 'remind' ? a.due <= now : a.follow && a.follow.next <= now))
+    return [...this.rows].filter(([owner, r]) => r.account.letterDrafts?.some(d => d.deadline <= now) ||
+      (r.account.contact?.days.length && contactCleanup(r.account.contact, owner) <= now) ||
+      (r.account.queuedObservation && r.account.queuedObservation.next <= now) || (r.account.pendingInsight && r.account.pendingInsight.next <= now) || r.account.agreements.some(a => a.kind === 'remind' ? (a.retryAt ?? a.due) <= now : a.follow && a.follow.next <= now || a.milestone && a.milestone.next <= now))
       .slice(0, limit).map(([owner]) => owner)
   }
   async locked<T>(owner: string, run: (tx: Journal) => Promise<T>): Promise<T> {
@@ -173,6 +176,9 @@ export function fixture() {
     liveRun: vi.fn<StudioBridge['liveRun']>(async owner => owner === 'a' && state.allowed && state.status === 'running' ? 'live' : null),
     target: vi.fn<StudioBridge['target']>(async (owner, novelId, id) =>
       owner === 'a' && state.allowed && novelId === target.novelId && id === target.sessionId ? target : null),
+    assertBackgroundAllowed: vi.fn<StudioBridge['assertBackgroundAllowed']>(async () => {}),
+    progress: vi.fn<StudioBridge['progress']>(async () => null),
+    chapterCurrent: vi.fn<StudioBridge['chapterCurrent']>(async () => state.allowed),
     chapter: vi.fn<StudioBridge['chapter']>(async () => state.allowed ? { title: '第二章', text: '旧灯塔已经停用十年了。圆窗却亮着一束灯光。' } : null),
     tasks,
     library: vi.fn<StudioBridge['library']>(async (owner, query) => {

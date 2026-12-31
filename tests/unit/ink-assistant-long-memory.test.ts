@@ -1,4 +1,4 @@
-import { recoverConversation, recallTerms, recallScore } from '../../api/lib/ink-assistant/archive.js'
+import { recoverConversation, recallExcerpt, recallTerms, recallScore } from '../../api/lib/ink-assistant/archive.js'
 import { memoryReview, eraseItem, personalNote, workNote } from './ink-assistant-memory.fixture.js'
 import { queue } from './ink-assistant-personal.fixture.js'
 import { discover, queueTools, nativeCall } from './ink-assistant-native.fixture.js'
@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { fixture, command, receipt, iso } from './ink-assistant.fixture.js'
 import { relevantNotes } from '../../api/lib/ink-assistant/memory-notebook.js'
-import { compact, selectedNotes } from '../../api/lib/ink-assistant/memory-context.js'
+import { compact, noteContext, selectedNotes } from '../../api/lib/ink-assistant/memory-context.js'
 import { conversationContext } from '../../api/lib/ink-assistant/model.js'
 import { workReference } from '../../api/lib/ink-assistant/studio-context.js'
 import type { Note, RecordEntry } from '../../api/lib/ink-assistant/store.js'
@@ -124,6 +124,31 @@ describe('decisions and personal memories in one long conversation', () => {
     expect((await f.view()).turns).toEqual(before.turns)
     expect((await f.view()).inbox).toEqual(before.inbox)
   })
+  it.each(['create', 'edit'])('keeps unrelated chapter evidence and recall boundaries on a rejected %s', async mode => {
+    const f = fixture()
+    await f.adopt()
+    const scope = { kind: 'personal' } as const
+    await f.act({ kind: 'remember', scope, label: 'OTP', value: '旧码头', version: 1 })
+    await f.store.locked('a', async tx => {
+      tx.account.notes.push({ id: randomUUID(), scope: { kind: 'work', novelId: 'book' }, label: '旧设定',
+        value: '西岸航线', updated: f.state.now, origin: randomUUID(),
+        basis: { chapterId: 'chapter-2', savedAt: f.state.now - 1, source: randomUUID() } })
+    })
+    const before = structuredClone(f.store.read().account)
+    expect(before.notes).toHaveLength(2)
+    const work = async () => (await f.boot().workMemory('a', 'book', 'thread'))?.facts
+    expect(await work()).toEqual([])
+    // Only the combination is sensitive. Neither field is a credential on its own.
+    const reply = await f.act({ kind: 'remember', scope, version: before.version,
+      ...(mode === 'edit' ? { noteId: before.notes[0].id, label: 'OTP' } : { label: 'OT' }),
+      value: mode === 'edit' ? 'abc' : 'Pabc' })
+    expect.soft(reply.memoryChanged).toBeUndefined()
+    expect.soft(reply.text).toContain('没有保存')
+    expect.soft(f.store.read().account).toMatchObject({ version: before.version, notes: before.notes, recallFloor: before.recallFloor })
+    expect(await work()).toEqual([])
+    expect(f.post).not.toHaveBeenCalled()
+  })
+
   it('paginates the memory notebook with equal timestamps and omits books after access is lost', async () => {
     const f = fixture()
     await f.adopt()
@@ -225,6 +250,82 @@ describe('decisions and personal memories in one long conversation', () => {
 })
 
 describe('bounded two-level recall', () => {
+  it('keeps the last committed tie first and preserves the matching passage of a long note after reopening', async () => {
+    const f = fixture()
+    await f.adopt()
+    const updated = Date.parse(iso(-3 * 86400000))
+    const notes: Note[] = [
+      { id: 'old', scope: { kind: 'personal' }, label: '航线甲', value: '旧港', updated },
+      { id: 'new', scope: { kind: 'personal' }, label: '航线乙', value: '新港', updated },
+      { id: 'long', scope: { kind: 'personal' }, label: '线索',
+        value: '🪶'.repeat(150) + 'Bluebird 在西堤' + '🪶'.repeat(150), updated },
+    ]
+    await f.store.locked('a', async tx => { tx.account.notes.push(...notes) })
+    const run = async (text: string) => {
+      await f.boot().execute('a', command({ kind: 'chat', text }))
+      const facts = f.model.prepare.mock.calls.at(-1)![0].messages[1].content
+      return JSON.parse(facts.slice('参考资料\n'.length)).memory as string[][]
+    }
+    const first = await run('航线甲和航线乙')
+    expect(first.map(n => n[1])).toEqual(['航线乙', '航线甲'])
+    const [hit] = await run('“BLUEBIRD”')
+    expect(hit[2]).toContain('Bluebird 在西堤')
+    expect(hit[2].length).toBeLessThanOrEqual(384)
+    expect(hit[2]).not.toMatch(/[\uD800-\uDFFF]/u)
+    expect(hit[3]).toContain(new Date(updated).toISOString())
+    expect(f.post).toHaveBeenCalledTimes(2)
+  })
+
+  it('limits each archived excerpt including omission marks and retains its mid-sentence match', () => {
+    const text = '🌅'.repeat(215) + '两岸灯塔' + '🌅'.repeat(175)
+    const [hit] = recallExcerpt([{ phase: 'done', epoch: 0, version: 1, fingerprint: 'synthetic',
+      turn: { id: randomUUID(), at: iso(-86400000), message: text, reply: { text } } }], ['两岸灯塔'])
+    expect(hit.作者).toContain('两岸灯塔')
+    expect(hit.助理).toContain('两岸灯塔')
+    expect(hit.作者.length).toBeLessThanOrEqual(190)
+    expect(hit.助理.length).toBeLessThanOrEqual(110)
+    expect(hit.作者 + hit.助理).not.toMatch(/[\uD800-\uDFFF]/u)
+  })
+
+  it('shares the recent dialogue allowance with reaction follow-ups while leaving the current question intact', () => {
+    const history = Array.from({ length: 6 }, (_, i): RecordEntry => ({
+      phase: 'done', epoch: 0, version: 1, fingerprint: 'synthetic',
+      turn: { id: randomUUID(), at: iso(-60000 + i), message: '🪶'.repeat(600), reply: { text: '信'.repeat(500) },
+        reactions: { ink: { emoji: '👍', revision: 1, question: '回忆'.repeat(60) } } },
+    }))
+    const text = '今天接着聊聊。'
+    const messages = conversationContext({ name: '小墨', look: 'ink' }, text, [], history)
+    const recent = messages.slice(2, -1).map(m => m.content).join('')
+    expect(recent).toContain('👍')
+    expect(recent).toContain('回忆')
+    expect(recent).toContain(history.at(-1)!.turn.at)
+    expect(recent.length).toBeLessThanOrEqual(1850)
+    expect(messages.at(-1)?.content).toBe(text)
+  })
+
+  it('keeps tiny excerpt budgets bounded even when there is no room for a tail', () => {
+    const value = '🙂'.repeat(320)
+    for (let size = 0; size <= 6; size++) {
+      expect(compact(value, size).length).toBeLessThanOrEqual(size)
+      expect(compact(value, size)).not.toMatch(/[\uD800-\uDFFF]/u)
+    }
+    expect(noteContext([{ id: 'n', scope: { kind: 'personal' }, label: '说明', value, updated: 0 }], '无关')).toEqual([])
+  })
+
+  it('excludes a work without current access even for notes without chapter provenance', async () => {
+    const f = fixture()
+    const notes: Note[] = [
+      { id: 'book-note', scope: { kind: 'work', novelId: 'book' }, label: '灯塔', value: '西岸', updated: 2 },
+      { id: 'personal', scope: { kind: 'personal' }, label: '灯塔', value: '自选', updated: 1 },
+    ]
+    f.state.allowed = false
+    expect(await relevantNotes(f.studio, 'a', notes, '灯塔', 'book', 1, true)).toEqual([])
+    expect(await relevantNotes(f.studio, 'a', notes, '灯塔', 'book', 1)).toEqual([notes[1]])
+    expect(f.studio.readable).toHaveBeenCalledTimes(2)
+    expect(await relevantNotes(f.studio, 'a', notes, '灯塔')).toEqual([notes[1]])
+    expect(f.studio.readable).toHaveBeenCalledTimes(2)
+  })
+
   it('recovers old distinct Chinese entities in a reordered query without broad weak-word matches', async () => {
     const f = fixture()
     await f.adopt()

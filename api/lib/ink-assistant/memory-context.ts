@@ -41,11 +41,12 @@ export function recallTopicTerms(text: string) {
 }
 
 export function compact(text: string, limit: number) {
+  if (limit <= 0) return ''
   if (text.length <= limit) return text
   const front = Math.ceil((limit - 1) * .62)
   const tail = limit - front - 1
   return text.slice(0, front).replace(/[\uD800-\uDBFF]$/u, '') + '…' +
-    text.slice(-tail).replace(/^[\uDC00-\uDFFF]/u, '')
+    (tail ? text.slice(-tail).replace(/^[\uDC00-\uDFFF]/u, '') : '')
 }
 
 const voice = /^(?:称呼|昵称|交流偏好|语气|回复风格)$/u
@@ -121,8 +122,23 @@ export function selectedNotes(notes: Note[], text: string, limit = 10, includeUn
   return ranked.map(item => item.note)
 }
 
+// Shorten a long note without dropping the very evidence that ranked it.
+// Only build the search window when the normal head/tail excerpt misses.
+export function matchedExcerpt(value: string, terms: string[], limit: number) {
+  if (value.length <= limit) return value
+  const excerpt = compact(value, limit)
+  const lower = value.toLowerCase()
+  const term = terms.find(t => lower.includes(t))
+  if (!term || excerpt.toLowerCase().includes(term) || limit < term.length + 2) return excerpt
+  const room = limit - 2
+  const start = Math.min(value.length - room, Math.max(0, lower.indexOf(term) - Math.floor((room - term.length) / 2)))
+  const window = value.slice(start, start + room).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, '')
+  return (start ? '…' : '') + window + (start + room < value.length ? '…' : '')
+}
+
 export function noteContext(notes: Note[], text: string) {
   let remaining = 1280
+  let terms: string[] | undefined
   const result: string[][] = []
   for (const note of selectedNotes(notes.filter(note => !isCommunicationPreference(note)), text)) {
     if (remaining < 100) break
@@ -134,7 +150,9 @@ export function noteContext(notes: Note[], text: string) {
     const stamp = Number.isFinite(updated.getTime()) ? source + '，更新于' + updated.toISOString() : source
     const space = remaining - note.label.length - stamp.length
     if (space < 3) break
-    const value = compact(note.value, Math.min(space, result.length < 3 ? 384 : 168))
+    const limit = Math.min(space, result.length < 3 ? 384 : 168)
+    const value = note.value.length <= limit ? note.value :
+      matchedExcerpt(note.value, terms ??= topicTerms(text.slice(0, 1000).toLowerCase()), limit)
     result.push([personal ? '个人偏好' : '当前作品', note.label, value, stamp])
     remaining = space - value.length
   }
@@ -162,6 +180,12 @@ export function recentPairs(rows: RecordEntry[]) {
     if (rows[i].accountContext || rows[i].communityPrivate || rows[i].noArchive) continue
     const row = rows[i]
     const { turn } = row
+    // Reaction feedback is part of this same historical exchange. Reserve
+    // its rendered length before splitting the remaining text allowance.
+    const emoji = turn.reactions?.ink?.emoji
+    if (emoji) remaining -= '对上条回复的表情反馈 '.length + emoji.length
+    const question = compact(turn.reactions?.ink?.question ?? '', Math.min(100, remaining - 110))
+    remaining -= question.length
     const limit = Math.min(pairs.length === 0 ? 430 : 210, Math.floor(remaining / 2))
     const stamp = turn.message && Number.isFinite(Date.parse(turn.at)) ? '[' + new Date(turn.at).toISOString() + '] ' : ''
     const message = stamp + compact(turn.message ?? '', limit - stamp.length)
@@ -171,7 +195,9 @@ export function recentPairs(rows: RecordEntry[]) {
     const independent = !turn.message && !!row.replySequence && (deliveredReminder(row) || row.followUp)
     const published = independent && Number.isFinite(Date.parse(deliveredAt)) ? new Date(deliveredAt).toISOString() : undefined
     const notice = deliveredReminder(row) ? '定时提醒已发送' : independent ? '此前已发送的助理消息' : undefined
-    const prefix = notice ? '[' + [published, notice].filter(Boolean).join('，') + '] ' : ''
+    const receipt = row.trace?.replySource === 'tool_receipt' || row.trace?.replySource === 'system'
+    const prefix = notice ? '[' + [published, notice].filter(Boolean).join('，') + '] ' :
+      receipt && turn.reply.text ? '[操作状态] ' : ''
     const outcome = reminderOutcome(row)
     const suffix = (outcome ? '\n[' + outcome + '。]' : '') +
       (row.outputLimit && turn.reply.text ? '\n[上次回复达到输出上限，内容可能未完：' + row.outputLimit + ']' : '')
@@ -179,9 +205,8 @@ export function recentPairs(rows: RecordEntry[]) {
     const room = Math.max(3, limit - prefix.length - suffix.length)
     const excerpt = answerText.length > room ? '[回复摘录]' : ''
     const answer = prefix + excerpt + compact(answerText, Math.max(3, room - excerpt.length)) + suffix
-    const emoji = turn.reactions?.ink?.emoji
-    const question = compact(turn.reactions?.ink?.question ?? '', 100)
-    remaining -= message.length + answer.length + question.length
+    remaining -= message.length + answer.length
+    if (remaining < 0) break
     pairs.push({ message, answer, emoji, question })
   }
   return pairs.reverse()

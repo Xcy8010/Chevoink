@@ -1,3 +1,4 @@
+import { workshopLayout } from '../cover-design.js'
 import { AGENT_FILE_EXTENSIONS, MAX_AGENT_FILE_COUNT, MAX_AGENT_IMAGE_COUNT } from '../../../shared/contracts/agent-attachments.js'
 import { CREATIVE_FREEDOM_LABELS, DEFAULT_CREATIVE_FREEDOM } from '../../../shared/contracts/agent-window-configuration.js'
 import type { InkAction } from '../../../shared/contracts/ink-assistant.js'
@@ -24,7 +25,7 @@ export const topics = {
   writing:
     '长篇可以先用大纲定走向，按卷安排转折，把细纲里的场景写成章节。人物、世界观和资料能随作品整理。' +
     '比如人物突然说出秘密，可让墨域写作助手对照前文，找他第一次知情的段落，再决定是否补一场戏。' +
-    '文笔库能保留喜欢的表达风格，作品技能能复用写作要求。作者可以亲自写，也可以分会话讨论不同方案、让助手续写或复查，核对实际修改再决定取舍。写好后可配封面、分章连载。',
+    '文笔库能保留喜欢的表达风格，作品技能能复用写作要求。作者可以亲自写，也可以分会话讨论不同方案、让助手续写或复查，核对实际修改再决定取舍。写好后可配封面、分章连载。' + workshopLayout,
   companion:
     '小墨可以私下陪用户琢磨一句台词，或从几本书里找回上次讨论结局的对话。开启长期记忆后可以记住偏好和定下的设定，用户能查看、更正、删除或关闭记忆。' +
     '还可以约时间提醒、查用量和未读消息。需要动笔时，小墨能把要求带给指定作品里的写作助手，再跟进结果。换形象仍能接着聊。',
@@ -43,7 +44,7 @@ export const topics = {
   partner:
     '桌面可从 Studio 侧栏打开助理，也可点桌宠开小窗再展开。手动修改时从聊天顶部进「伙伴详情」，选「编辑名字和形象」后保存。也能直接告诉小墨想改成什么。伙伴名、用户公开昵称和私人称呼各自独立。',
   settings:
-    '邮箱验证码注册，邮箱或手机号登录。设备管理由本人查看登录记录和退出设备。创作区设置可调整外观、个性化、模型和伙伴。小墨聊天与创作区分开计量，Free 的小墨体验为一次性，不按日重置。创作任务、联网检索和生图使用创作区额度。套餐、剩余额度、恢复时间和重置卡需查本人当前数据。',
+    '邮箱验证码注册，邮箱或手机号登录。设备管理由本人查看登录记录和退出设备。创作区设置可调整外观、个性化、模型和伙伴。个性化中的基础风格、亲切度、热情、详略、表情、标题列表和回答偏好只用于写作助手。小墨使用独立的私人称呼、伙伴记忆和自定义说明。小墨聊天与创作区分开计量，Free 的小墨体验为一次性，不按日重置。创作任务、联网检索和生图使用创作区额度。套餐、剩余额度、恢复时间和重置卡需查本人当前数据。',
   files:
     'Studio 任务消息最多 ' + MAX_AGENT_IMAGE_COUNT + ' 张图、' + MAX_AGENT_FILE_COUNT + ' 个文件。上传入口扩展名：' +
     AGENT_FILE_EXTENSIONS.join('、') + '。能否解析以校验为准，旧 DOC 可另存 DOCX。导出可选规划、目录、章节和作品信息。封面可生成或上传 PNG、JPEG、WebP，单张最多 10 MiB。这些是创作区入口，和伙伴小窗分开。',

@@ -109,7 +109,7 @@ describe('legacy vocabulary and conversation-only output', () => {
     const result = await f.service.execute('a', parent)
     expect(result).toEqual({ text: '', delivery: 'unanswered' })
     expect(f.store.read().charges).toHaveLength(1)
-    expect((await f.view()).inbox.received).toBe(2)
+    expect((await f.view()).inbox.received).toBe(1)
     const form = await previousForm(f, parent.id, 'remind')
     expect(form.kind).toBe('remind')
     expect(f.store.read().account.agreements).toHaveLength(0)

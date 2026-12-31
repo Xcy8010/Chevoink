@@ -118,6 +118,22 @@ describe('Studio committed changes on the authenticated configuration SSE', () =
     expect(JSON.stringify(tab.events())).not.toMatch(/私密正文|隐藏思考/)
   })
 
+  it('advances all three viewers through the entire same-source final and completion exactly once', () => {
+    const viewers = [vi.fn(), vi.fn(), vi.fn()]
+    const close = viewers.map(listener => observeStudioChanges(listener))
+    const final = event({ type: 'text.final', messageId: 'm', text: '已提交', asReasoning: false }, 11)
+    const finished = event({ type: 'run.finished', status: 'succeeded', outputSummary: '已完成',
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }, artifacts: [] }, 12)
+    const sources = new Map([[11, 'finish'], [12, 'finish']])
+    try {
+      studioEventsCommitted(scope, [final, finished], true, sources)
+      studioEventsCommitted(scope, [finished, final], true, sources)
+      for (const viewer of viewers) expect(viewer).toHaveBeenCalledExactlyOnceWith(scope.userId, { ...hint, runId: 'run', throughSeq: 12 })
+    } finally {
+      for (const stop of close) stop()
+    }
+  })
+
   it('does not publish a legacy event until the journal write succeeds', async () => {
     const tab = connect()
     let finish!: () => void

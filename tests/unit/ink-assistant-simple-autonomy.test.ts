@@ -114,14 +114,30 @@ describe('autonomous private blank novel', () => {
     Object.assign(f.studio, { createBlankBook })
     const request = command({ kind: 'chat', text: '帮我创建一本玄幻类型的小说' })
     queueTools(f, [[discover('novel_blank_create')], [nativeCall('novel_blank_create', { title: '云荒纪', titleSource: 'suggested', genre: '玄幻' })]], '好')
-    expect((await f.service.execute('a', request)).component?.kind).toBe('draftBook')
+    expect(await f.service.execute('a', request)).toMatchObject({ plain: true, component: { kind: 'draftBook' },
+      text: expect.stringContaining('待确认创建《云荒纪》，仅自己可见，分类为玄幻。') })
     const approved = command({ kind: 'draftBook', offerId: request.id, accept: true })
-    expect((await f.service.execute('a', approved)).text).toContain('玄幻')
+    expect(await f.service.execute('a', approved)).toMatchObject({ plain: true, settingsChanged: 'library',
+      text: '《云荒纪》已创建，仅自己可见，分类为玄幻。', links: [{ kind: 'book', novelId: 'book', title: '云荒纪' }] })
     expect(createBlankBook).toHaveBeenLastCalledWith('a', '云荒纪', true, '玄幻')
     expect(createBlankBook).toHaveBeenCalledTimes(2)
     expect(f.review).not.toHaveBeenCalled()
   })
-   it('does not invent a category for an unknown classification', async () => {
+  it('cancels a proposed draft without sending a second creation request', async () => {
+    const f = fixture()
+    await f.adopt()
+    const createBlankBook = vi.fn().mockResolvedValue({ kind: 'confirm' })
+    Object.assign(f.studio, { createBlankBook })
+    const request = command({ kind: 'chat', text: '创建一本《云荒纪》' })
+    queueTools(f, [[discover('novel_blank_create')], [nativeCall('novel_blank_create', { title: '云荒纪', titleSource: 'suggested' })]], '请确认。')
+    expect((await f.service.execute('a', request)).component?.kind).toBe('draftBook')
+    const cancel = command({ kind: 'draftBook', offerId: request.id, accept: false })
+    const reply = await f.service.execute('a', cancel)
+    expect(reply.text).toBe('已取消创建作品。')
+    expect(await f.boot().execute('a', cancel)).toEqual(reply)
+    expect(createBlankBook).toHaveBeenCalledOnce()
+  })
+  it('does not invent a category for an unknown classification', async () => {
     const f = fixture()
     await f.adopt()
     const createBlankBook = vi.fn().mockResolvedValue({ kind: 'created', book: { novelId: 'book', title: '远山' } })

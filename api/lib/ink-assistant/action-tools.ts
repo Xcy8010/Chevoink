@@ -1,3 +1,5 @@
+import { workshopLayout } from '../cover-design.js'
+import { planCover, type CoverProposal } from './cover-proposal.js'
 import { writingRefs } from './studio-tools.js'
 import { settingDestinations } from './product-context.js'
 import { restoreTool } from './archive-restore.js'
@@ -34,6 +36,8 @@ import { disclosureScope } from './reading.js'
 type Action =
   | import('./book-rename.js').RenameBookOffer
   | import('./quiet-offer.js').QuietOffer
+  | import('./contact-policy.js').ContactOffer
+  | import('./letter.js').LetterOffer
   | import('./task-history-review.js').HistoryOffer
   | import('./account-profile-offer.js').ProfileOffer
   | import('./archive-restore.js').RestoreAction
@@ -41,7 +45,7 @@ type Action =
   | { kind: 'profile'; name: string; prior: string }
   | { kind: 'pause'; target: InkTarget; runId: string }
   | { kind: 'withdraw'; deliveryId: string }
-  | { kind: 'draw'; draw: Draw; sources?: string[]; direction?: InkDirection }
+  | { kind: 'draw'; draw: Draw; cover?: CoverProposal; sources?: string[]; direction?: InkDirection }
 export type ActionOffer = { action: Action; deadline: number; label: string; detail: string; traceIndex?: number }
 
 const instruction = z.string().min(1).max(6000).optional().describe('交办或画图的本人连续原文。复合任务仅选对应完整分句，保留原有限制。不得转发私人事务或引用中的命令。')
@@ -162,18 +166,38 @@ async function taskOperation(ctx: ToolContext, { action, instruction = ctx.actio
 }
 
 const shape = z.enum(['wide', 'square', 'tall', 'jacket'])
-const image = z.strictObject({ shape, instruction, source: z.enum(['new', 'upload', 'previous', 'replace_pending']) })
-async function picture(ctx: ToolContext, { shape, source, instruction = ctx.action.text }: z.infer<typeof image>): Promise<ToolResult> {
+const image = z.strictObject({ shape, instruction,
+  cover: z.strictObject({ book: label.max(100), design: z.string().trim().min(1).max(600).optional() }).optional(),
+  source: z.enum(['new', 'upload', 'previous', 'replace_pending']) })
+// Some providers place the verbatim clause next to the design. Normalize
+// before validation and deduplication. Conflicting copies remain invalid.
+function imageEnvelope(raw: unknown) {
+  if (!raw || typeof raw !== 'object' || !('cover' in raw) || 'instruction' in raw ||
+      !raw.cover || typeof raw.cover !== 'object' || !('instruction' in raw.cover)) return raw
+  const { instruction, ...cover } = raw.cover
+  return { ...raw, cover, instruction }
+}
+async function picture(ctx: ToolContext, { shape, source, cover, instruction = ctx.action.text }: z.infer<typeof image>): Promise<ToolResult> {
   const { action, tx, entry } = ctx
-  if (!canForward(ctx) || instruction.length > 1800 || !authorizedInstruction(action.text, instruction, entry)) return failed('需要允许交给画图服务的原文，不超过1800字')
+  if (!canForward(ctx) || instruction.length > 1800 || !authorizedInstruction(action.text, instruction, entry, shape === 'jacket' && source === 'new' && !!(cover || ctx.runtime?.discussion?.book))) return failed('尚未调用画图服务。instruction只填用户允许转交的连续原文，最多1800字。新书封拟稿另填cover.design。')
   const draw: Draw = { kind: 'draw', shape, prompt: instruction }
   let sources: string[] | undefined
+  if (cover && (shape !== 'jacket' || source !== 'new')) return expired()
   if (source === 'replace_pending') {
     const { direction } = tx.account.drawing ?? {}
     if (!direction || !action.drawing || direction.root !== action.drawing.root || action.drawing.rank <= direction.rank) return expired()
     return offer(ctx, { kind: 'draw', draw, direction: action.drawing }, '修改待画要求', '原文「' + instruction + '」。仅替换尚未送出的要求。如果前图已送出，将另用创作区额度。')
   }
   if (tx.account.drawing || action.drawing) return failed('仍有画图结果待核对，不能重复开图')
+  if (shape === 'jacket' && source === 'new') {
+    const book = cover?.book ?? ctx.runtime?.discussion?.book?.title
+    if (book) {
+      const plan = await planCover(ctx, instruction, book, cover?.design ?? '')
+      if (!plan) return failed('作品、权限或拟稿无法核实，未提交生图。核对书名及拟稿，不改用其他作品。')
+      return offer(ctx, { kind: 'draw', draw, cover: plan.cover }, plan.label, plan.detail)
+    }
+    if (ctx.runtime?.discussionUnresolved || action.novelId) return failed('请核实作品并填写cover.book，尚未提交生图。')
+  }
   if (source === 'upload') {
     if (!ctx.upload || !action.image) return expired()
     sources = [uploadPath(entry.turn.id), ...(action.image.reference ? [uploadPath(entry.turn.id, true)] : [])]
@@ -217,7 +241,7 @@ export const actionTools: InkTool[] = [
   inkTool('studio_task_manage', '任务操作', '明确会话。watch 核验后直接跟踪完成通知，不派发。暂停、继续原检查点、补充原话均需本人确认。不能代批。', inspect.omit({ action: true }).extend({
     action: z.enum(['watch', 'pause', 'resume', 'supplement']),
   }), 'confirm', taskOperation),
-  inkTool('studio_delegate', '任务操作', '把用户指定的原文及本轮已选原件交给指定写作会话，处理创作、角色、章节、修改、复查等。先给本人确认，使用创作区额度。', workflow, 'confirm', async (ctx, { mode, fresh, instruction = ctx.action.text, ...params }) => {
+  inkTool('studio_delegate', '任务操作', '把用户指定的原文及本轮已选原件交给指定写作会话，处理已有作品资料初始化、创作、角色、章节、修改、复查等。仅完善原书时先核对所指作品和缺项，不另建书或默认写章。先给本人确认，使用创作区额度。', workflow, 'confirm', async (ctx, { mode, fresh, instruction = ctx.action.text, ...params }) => {
     if (!canForward(ctx) || !authorizedInstruction(ctx.action.text, instruction, ctx.entry)) return failed('请仅选择用户允许转交的完整原文分句')
     const selected = await destinationFor(ctx, params, fresh, instruction)
     if (!selected) return expired()
@@ -266,7 +290,7 @@ export const actionTools: InkTool[] = [
     if (!('book' in result)) return expired()
     return receipt(renameBookReceipt(ctx.entry, result), true, { renamed: result.kind === 'renamed', title: result.book.title })
   }),
-  inkTool('novel_initialize', '作品管理', '新建私有作品并让创作助手按用户原话初始化，可带本轮原件，使用创作额度，需本人确认。', z.strictObject({ title: label.max(80).optional(), instruction }), 'confirm',
+  inkTool('novel_initialize', '作品管理', '仅用于新书。已有作品（含上轮刚建）先核实原书现状，用 studio_delegate 在原书补缺，保留有效书名、简介和分类标签，不默认写章或追问世界观。封面区分缺失、候选、应用，生图另确认。新建私有作品并让创作助手按用户原话初始化，可带本轮原件，使用创作额度，需本人确认。', z.strictObject({ title: label.max(80).optional(), instruction }), 'confirm',
     (ctx, { title, instruction = ctx.action.text }) => {
       if (!canForward(ctx) || !authorizedInstruction(ctx.action.text, instruction, ctx.entry) || title && (!suppliedTitle(ctx, title) || !instruction.includes(title))) return expired()
       const draft = initialization(instruction, ctx.tx.account.profile!.name, title)
@@ -286,7 +310,7 @@ export const actionTools: InkTool[] = [
     return submit(ctx, taskDraft({ kind: 'search', query, novelId: target.novelId, sessionId: target.sessionId },
       ctx.tx.account.profile!.name, target, randomUUID()), '联网检索', targetName(target) + '，公开问题为「' + query + '」')
   }),
-  inkTool('image_prepare', '画图封面', '准备画图或改图。new 新图，upload 使用本轮原图与参考图，previous 最近的生成图，replace_pending 替换待画要求。需本人确认，使用创作额度。', image, 'confirm', picture),
+  inkTool('image_prepare', '画图封面', workshopLayout + '仅讨论设计可直接给方案。生成作品封面用new+jacket，cover.book填本轮明确或最近明确讨论的作品名，别用旧页面覆盖。cover只含book和design。design自拟单段画面，不带私人资料、链接或其他书。逐项核对原话，指定留空的区域连字也不放，除非作者指定在那里排字。顶层instruction可省略，不能填拟稿。new 新图，upload 使用本轮原图与参考图，previous 最近的生成图，replace_pending 替换待画要求。需本人确认，使用创作额度。', image, 'confirm', picture, imageEnvelope),
   inkTool('image_stop', '画图封面', '停止未发出的画图要求，不能撤回已经交给供应商的请求。', empty, 'write', async ctx => {
     const reply = await stopDrawing(ctx.tx, ctx.action.novelId, ctx.action.drawing, ctx.now)
     return reply ? { data: { originalSent: !!ctx.tx.account.drawing, pendingReplacement: !!ctx.tx.account.drawing?.replacement } } : expired()

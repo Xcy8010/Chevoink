@@ -25,7 +25,7 @@ export async function createBlankBook(tx: Prisma.TransactionClient, owner: strin
 export async function openBlankBook({ studio, entry, owner }: PrivateContext, title?: string, approved = false, genre?: string): Promise<InkReply> {
   if (!title) {
     entry.askingBookTitle = true
-    return { text: '新书叫什么名字？发我一个《书名》就好。' }
+    return { text: '未填写书名。' }
   }
   const denied = await studio.access(owner)
   if (denied) {
@@ -42,16 +42,16 @@ export async function openBlankBook({ studio, entry, owner }: PrivateContext, ti
   if (answer.kind === 'confirm') {
     entry.confirmBookTitle = title
     entry.confirmBookGenre = category
-    const description = category ? '，分类为' + category : genre ? '，未找到对应分类，先不设置分类' : ''
-    return { text: '要建一本仅自己可见的《' + title + '》' + description + '吗？', plain: true, component: { kind: 'draftBook' } }
+    const description = category ? '，分类为' + category : genre ? '，未找到对应分类，暂不设置分类' : ''
+    return { text: '待确认创建《' + title + '》，仅自己可见' + description + '。', plain: true, component: { kind: 'draftBook' } }
   }
-  if (answer.kind === 'duplicate') return { text: '你的作品里已有《' + title + '》。新书想换个什么名字？', plain: true }
-  if (answer.kind !== 'created') return { text: '当前权限不允许我新建作品。', links: [{ kind: 'settings', page: 'permissions' }] }
+  if (answer.kind === 'duplicate') return { text: '已有同名作品《' + title + '》，未创建新作品。', plain: true }
+  if (answer.kind !== 'created') return { text: '当前权限不允许新建作品。', links: [{ kind: 'settings', page: 'permissions' }] }
   entry.createdBook = true
   entry.scope = answer.book.novelId
   entry.bookReference = answer.book
   const genreNote = answer.book.genre ? '，分类为' + answer.book.genre
     : genre ? '，暂未设置分类' : ''
-  return { text: '《' + answer.book.title + '》建好了，只有你能看到' + genreNote + '。', plain: true, settingsChanged: 'library',
+  return { text: '《' + answer.book.title + '》已创建，仅自己可见' + genreNote + '。', plain: true, settingsChanged: 'library',
     links: [{ kind: 'book', novelId: answer.book.novelId, title: answer.book.title, label: '打开《' + answer.book.title + '》' }] }
 }

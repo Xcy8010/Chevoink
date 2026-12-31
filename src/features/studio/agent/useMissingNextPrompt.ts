@@ -39,7 +39,7 @@ export function useMissingNextPrompt(sessionId: string | null) {
     const unsubscribe = useAgentStore.subscribe((current, previous) => {
       if (current.phase === 'succeeded' && isRunActive(previous.phase) && current.activeSessionId === sessionId
         && current.runId && current.runId === previous.runId && !current.runGoalId && !current.authorEnded) {
-        requestMissing(current.runId, current.nextPrompt?.text)
+        requestMissing(current.runId, current.nextPrompt?.text, !previous.localAdmission)
       } else if (current.pendingNextPromptRunId !== previous.pendingNextPromptRunId) {
         if (!current.pendingNextPromptRunId) attempt.current?.observer?.abort()
         else observePending(current)

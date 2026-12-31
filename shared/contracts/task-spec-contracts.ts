@@ -69,6 +69,13 @@ export const taskScopeSchema = z.object({
   /** Fresh server-only initialization and volume protocol; absent old tasks retain their authority. */
   novelInitializationProtocol: z.union([z.literal(1), z.literal(2)]).optional(),
   novelInitializationTarget: z.enum(['empty', 'existing']).optional(),
+  /** Fresh existing-work setup only. A missing field hash requires a same-task write. */
+  novelSetupBaseline: z.object({
+    source: z.string().regex(/^[a-f0-9]{64}$/),
+    title: z.string().regex(/^[a-f0-9]{64}$/),
+    summary: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    tags: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  }).strict().optional(),
   novelDirectionRequired: z.literal(true).optional(),
   volumeCreationProtocol: z.literal(1).optional(),
   /** A fresh author confirms only these named empty volumes from this exact conversation. */

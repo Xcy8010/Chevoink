@@ -49,6 +49,7 @@ export const env = {
   yunshuAdminAccessTokenFile: process.env.YUNSHU_ADMIN_ACCESS_TOKEN_FILE ?? '',
   yunshuAdminAccessToken: process.env.YUNSHU_ADMIN_ACCESS_TOKEN ?? '',
   agentGoalEnabled: parseBoolean(process.env.AGENT_GOAL_ENABLED, false),
+  inkBackgroundReviewEnabled: parseBoolean(process.env.INK_BACKGROUND_REVIEW_ENABLED, true),
   appName: process.env.APP_NAME ?? '启创墨域',
   appEnv,
   port: parsePositiveNumber(process.env.APP_PORT, 3001),

@@ -54,11 +54,10 @@ it('captures committed context before opening, and never serializes draft or sta
   route.binding.current = null
   const assistant = visits.route('/studio', true)
   expect(assistant.novelId).toBeUndefined()
-  expect(assistant.situation(false)).toMatchObject({ page: 'assistant', entry: 'pet', previous: 'settings',
-    recent: { novelId: 'story', sessionId: 'first' }, chapter: undefined })
+  expect(assistant.situation(false)).toEqual({ mode: 'full', page: 'assistant', entry: 'pet' })
   expect(inkVisits().route('/studio', true).situation(false).recent).toBeUndefined()
   vi.advanceTimersByTime(30 * 60_000)
-  expect(assistant.situation(false)).toMatchObject({ previous: undefined, recent: undefined })
+  expect(route.situation(true)).toMatchObject({ previous: undefined, recent: undefined })
 })
 
 it('keeps each cancellation on its live server row across later completions, revocation and promotion', () => {

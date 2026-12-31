@@ -152,7 +152,7 @@ export function publicModelAnswer(question: string, answer: string, nickname?: s
   if (!wrongName(answer) && publicIntroduction(answer, subjects, compact(name))) return answer
   // A blocked disclosure can be replaced only by the public identity
   // fields. Never manufacture a conversational answer or erase adjacent help.
-  const identity = ['启创墨域 · 私人助理' + name + '（整个账号）',
+  const identity = ['启创墨域 · 私人助理「' + name + '」（整个账号）',
     ...(subjects.has('team') ? ['启创联科网络科技工作室 · XCY（Xcy8010）'] : []),
     ...(subjects.has('model') || modelName.test(compact(answer)) || compact(answer).includes('小墨模型') ? ['小墨模型'] : [])].join(' · ')
   let inserted = false
@@ -167,7 +167,8 @@ export function publicModelAnswer(question: string, answer: string, nickname?: s
     })
     return kept.length ? [kept.join('\n\n')] : []
   })
-  return (inserted ? paragraphs : [identity, ...paragraphs]).join('\n\n')
+  // Safe model-authored greetings or practical help need no correction.
+  return inserted ? paragraphs.join('\n\n') : answer
 }
 
 // A feedback review may ask about the work, even when it compares models.

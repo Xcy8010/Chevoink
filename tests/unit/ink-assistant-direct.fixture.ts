@@ -12,7 +12,7 @@ export function directReview(f: ReturnType<typeof fixture>, ...decisions: {
   const autonomouslyBound = new Set(['device_settings_cancel', 'book_watch', 'book_attention_set',
     'studio_task_manage', 'ink_pending_cancel', 'image_stop', 'community_send_cancel',
     'reminder_reschedule', 'agreement_cancel'])
-  const independent = decisions.filter(d => !autonomouslyBound.has(d.name))
+  const independent = decisions.filter(d => !autonomouslyBound.has(d.name) || d.name === 'book_watch' && 'milestone' in d.args)
   if (decisions.length && !independent.length) return
   f.review.mockImplementationOnce(async () => {
     const source = f.model.prepare.mock.calls.at(-1)![0].messages.at(-1)!.content

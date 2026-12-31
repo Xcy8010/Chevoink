@@ -1,4 +1,4 @@
-import { contextRevision, recallable } from './archive.js'
+import { contextRevision, currentContextRevision, recallable } from './archive.js'
 import { reservations } from './allowance.js'
 import { digest } from './catalog-access.js'
 import { recordReadTools } from './read-policy.js'
@@ -11,15 +11,40 @@ import type { ChatInput } from './tool-contract.js'
 import { disclosureScope } from './reading.js'
 import { ianaZone, pendingClock } from './schedule-clock.js'
 
+// Normalize once before any scope, memory, retry or tool binding. The
+// launcher (including the pet) says nothing about the active surface.
+export function chatSurface(input: ChatInput): ChatInput {
+  const env = input.situation
+  if (!env) return input
+  const full = env.mode === 'full' || env.page === 'assistant'
+  // A clean legacy assistant page has no mode field. Preserve its exact
+  // fact shape for a verified unsent retry while stripping stale bindings.
+  const situation: NonNullable<ChatInput['situation']> = full
+    ? { ...(env.mode && { mode: 'full' as const }), page: 'assistant', entry: env.entry } : { ...env }
+  const action = { ...input, situation }
+  if (situation.page !== 'settings') delete situation.setting
+  if (situation.page !== 'studio' && situation.page !== 'editor') delete action.novelId
+  if (!action.novelId) {
+    delete action.sessionId
+    delete situation.recent
+  } else if (situation.mode === 'window' && situation.recent &&
+      (situation.recent.novelId !== action.novelId || situation.recent.sessionId && situation.recent.sessionId !== action.sessionId)) {
+    delete situation.recent
+  }
+  if (!action.novelId || situation.page !== 'editor') delete situation.chapter
+  return action
+}
+
 // No identifiers, selected text, document contents, private records, or
 // device state in surface hints. All marked targets require a fresh read.
 export function recentObject(action: ChatInput, at: number) {
-  const recent = action.situation?.recent
+  const recent = chatSurface(action).situation?.recent
   return recent && recent.at <= at && at - recent.at <= 1800000 ? recent : undefined
 }
 
 type Book = NonNullable<RecordEntry['bookCandidates']>['books'][number]
-type DiscussionHint = { 时间: string } & ({ 作品名: string } | { 上轮答复顺序: string[]; 指代: string })
+type DiscussionHint = { 时间: string } & ({ 作品名: string; 建书回执?: true; 指代?: string } | { 上轮答复顺序: string[]; 指代: string })
+const candidateOnly = '仅作待核候选，不授权操作。当次明确指定优先；未指定时结合原话核实，不能因页面打开了其他作品就换书。'
 
 async function sameDiscussionBooks(studio: StudioBridge, owner: string, books: Book[]) {
   if (studio.booksWithTitles) {
@@ -105,25 +130,37 @@ export function finishBookCandidates(row: RecordEntry) {
     ? displayedBooks(row, list.books) : []
 }
 
-// Only the immediately preceding, completed lookup can supply a cross-work
-// hint. Never put its conversation, IDs or query in the model's history.
+// A verified creation or exact single-work receipt may span midnight.
+// Never refresh its clock on follow-up, or disclose its conversation or IDs.
 export async function recentDiscussion(account: ControlAccount, studio: StudioBridge, owner: string,
   row: RecordEntry | null | undefined, at: number, scope?: string) {
   const book = row?.bookReference
   const query = row?.library
-  if (!row || !query?.books || query.titleOnly || query.novelId ||
+  if (!row ||
       row.phase !== 'done' || !row.context || row.turn.reply.delivery || row.answeredBy || row.turn.resultOf ||
       row.outcome === 'cancelled' || row.version !== account.version ||
-      !recallable(account, row, row.scope) || !row.readTools?.includes('account_novels')) return
+      !(row.createdBook ? currentContextRevision : recallable)(account, row, row.scope)) return
   const lookups = row.tools?.steps.filter(step => step.name === 'ink_find')
   const time = Date.parse(row.turn.at)
-  if (!lookups?.length || lookups.some(step => step.state !== 'ok') ||
-      !Number.isFinite(time) || time > at || at - time > 1800000) return
   const list = row.bookCandidates
+  const exact = !list && !!book?.title && query?.titles?.length === 1 && query.titles[0] === book.title &&
+    query.titleIds?.length === 1 && query.titleIds[0] === book.novelId &&
+    row.dependencies?.some(ref => 'book' in ref && ref.novelId === book.novelId)
+  if (!Number.isFinite(time) || time > at || at - time > (row.createdBook || exact ? 86400000 : 1800000)) return
   let books: Book[]
   let hint: DiscussionHint
   const 时间 = new Date(time).toISOString()
-  if (list) {
+  if (row.createdBook) {
+    if (row.privateReceipt || row.communityPrivate || row.bookCandidates ||
+        row.tools?.steps.some(step => step.state !== 'ok' || !['ink_tools', 'novel_blank_create', 'assistant_message_send'].includes(step.name)) ||
+        !book?.title || row.scope !== book.novelId || publicText(book.title) !== book.title ||
+        !row.turn.reply.links?.some(link => link.kind === 'book' && link.novelId === book.novelId && link.title === book.title) ||
+        !await studio.accountAllowed(owner, ['account_novels'])) return
+    books = [book]
+    hint = { 作品名: book.title, 时间, 建书回执: true, 指代: candidateOnly + '完善此书先读原书补缺，保留有效资料，不另建或默认写章。' }
+  } else if (!query?.books || query.titleOnly || query.novelId || !row.readTools?.includes('account_novels') ||
+      !lookups?.length || lookups.some(step => step.state !== 'ok')) return
+  else if (list) {
     if (book || list.lookups !== lookups.length || list.books.length < 2 || list.books.length > 12 ||
         row.turn.reply.component || row.tools?.steps.some(step => step.state !== 'ok' || step.source !== 'model') ||
         new Set(list.books.map(b => b.novelId)).size !== list.books.length) return
@@ -132,11 +169,11 @@ export async function recentDiscussion(account: ControlAccount, studio: StudioBr
     hint = { 上轮答复顺序: books.map(b => b.title), 时间,
       指代: '序号按上轮显示顺序理解，勿用当前页面或重新检索的排序替代。仅供定位，按确切书名核实，不授权操作。' }
   } else {
-    if (!book?.title || book.novelId !== row.scope || row.scope === scope || lookups.length !== 1 ||
+    if (!book?.title || book.novelId !== row.scope || row.scope === scope && !exact || lookups.length !== 1 ||
         !query.keyword && !query.titles?.length || publicText(book.title) !== book.title ||
-        query.titles && (query.titles.length !== 1 || query.titleIds?.length !== 1 || query.titleIds[0] !== book.novelId)) return
+        query.titles && !exact) return
     books = [book]
-    hint = { 作品名: book.title, 时间 }
+    hint = { 作品名: book.title, 时间, ...(exact && { 指代: candidateOnly }) }
   }
   if (!(await visibleContext(studio, owner, [row])).length) return
   // A title can be reused, renamed, archived or ambiguous since the lookup.
@@ -145,17 +182,79 @@ export async function recentDiscussion(account: ControlAccount, studio: StudioBr
   // and presentation timestamps are not changes of authority or content.
   const proof = digest([owner, row.turn.id, row.turn.at, row.turn.message, row.turn.reply, row.fingerprint,
     row.epoch, row.version, row.memoryRevision, row.scope, row.library, row.bookReference, row.bookCandidates,
-    row.tools?.steps, row.readTools, row.dependencies, row.contextRefs, row.referenceSources])
-  return { source: row, binding: { id: row.turn.id, scope, proof }, hint }
+    row.tools?.steps, row.readTools, row.dependencies, row.contextRefs, row.referenceSources, ...(row.createdBook ? [true] : [])])
+  const binding: DiscussionBinding = { id: row.turn.id, scope, proof }
+  if (book) binding.book = { novelId: book.novelId, title: book.title }
+  return { source: row, binding, hint }
 }
 
-export type DiscussionBinding = { id: string; scope?: string; proof: string }
+export type DiscussionBinding = { id: string; scope?: string; proof: string; book?: { novelId: string; title: string } }
+
+// A plain conversational turn can continue a topic, but is not itself
+// evidence of a target. Older rows without a pointer must have inherited
+// the original book's read guard. Never infer a selection from prose.
+function continuesBook(row: RecordEntry, account: ControlAccount, at: number, source: RecordEntry) {
+  const book = source.bookReference
+  if (!book || row.phase !== 'done' || !row.context || !row.chatBubbles || !row.turn.message || row.turn.replyTo ||
+      row.turn.reply.delivery || row.answeredBy || row.outcome === 'cancelled' || row.version !== account.version ||
+      !(Date.parse(row.turn.at) <= at) || !currentContextRevision(account, row, row.scope) ||
+      row.bookCandidates || row.createdBook || row.contextRefs || row.communityPrivate || row.tools?.private ||
+      row.turn.image || row.turn.attachmentNames || row.passage || row.sessionReference || row.picture) return false
+  if (row.discussionSource ? row.discussionSource.id !== source.turn.id :
+    !source.createdBook || !row.readTools?.includes('account_novels') ||
+      row.scope !== book.novelId && !row.dependencies?.some(ref => 'book' in ref && ref.novelId === book.novelId)) return false
+  if (row.library || row.bookReference) {
+    const query = row.library
+    if (!query?.books || query.titleOnly || row.scope !== book.novelId ||
+        row.bookReference?.novelId !== book.novelId || row.bookReference.title !== book.title ||
+        query.titles?.length !== 1 || query.titles[0] !== book.title ||
+        query.titleIds?.length !== 1 || query.titleIds[0] !== book.novelId) return false
+  }
+  const action = row.actionOffer?.action
+  const sameTask = action?.kind === 'submit' && action.delivery.mode === 'delegate' &&
+    !action.delivery.initialize && action.delivery.target.novelId === book.novelId
+  if (action && !sameTask) return false
+  const card = row.turn.reply.component
+  if (card && !(card.kind === 'action' && sameTask || card.kind === 'book' && card.novelId === book.novelId)) return false
+  return !row.tools?.steps.some(step => step.name === 'studio_delegate' ? !sameTask || step.state !== 'pending' :
+    step.state !== 'ok' || !['ink_tools', 'assistant_message_send'].includes(step.name) && !(step.name === 'ink_find' && row.library))
+}
+
+// Consult just one receipt from the already bounded, server-ordered page.
+// A newer ambiguous, invalid or inaccessible work fences off older books.
+export async function conversationDiscussion(account: ControlAccount, studio: StudioBridge, owner: string,
+  recent: RecordEntry[], at: number, scope?: string): Promise<{
+    discussion?: Awaited<ReturnType<typeof recentDiscussion>>; discussionUnresolved?: true
+  }> {
+  if (account.assistantMemoryDisabled) return {}
+  const unresolved = { discussionUnresolved: true as const }
+  const rows = recent.filter(row => row.turn.message || !(row.notification || row.trace?.kind === 'notice')).reverse()
+  const index = rows.findIndex(row => row.createdBook || row.bookCandidates || row.bookReference && !row.privateReceipt)
+  if (index < 0) return rows.some(row => row.discussionSource) ? unresolved : {}
+  const source = rows[index]
+  // A same-page keyword lookup uses the ordinary, access-filtered history.
+  // A failed cross-work check must not advertise its older page as "latest".
+  if (!index) {
+    const discussion = await recentDiscussion(account, studio, owner, source, at, scope)
+    if (discussion) return { discussion }
+    return source.createdBook || source.bookCandidates || source.scope !== scope || source.library?.titles?.length ? unresolved : {}
+  }
+  const follow = rows.slice(0, index)
+  if (follow.some(row => row.discussionSource && row.discussionSource.id !== source.turn.id)) return unresolved
+  if (!source.createdBook && !source.library?.titles?.length) return source.bookCandidates || source.scope !== scope ? unresolved : {}
+  if (!follow.every(row => continuesBook(row, account, at, source))) return unresolved
+  const discussion = await recentDiscussion(account, studio, owner, source, at, scope)
+  if (!discussion?.binding.book || follow.some(row => row.discussionSource && row.discussionSource.proof !== discussion.binding.proof) ||
+      (await visibleContext(studio, owner, follow)).length !== follow.length) return unresolved
+  return { discussion }
+}
 
 export async function liveDiscussion(tx: Pick<ControlJournal, 'entry' | 'account'>, studio: StudioBridge, owner: string,
   binding: DiscussionBinding, now: number) {
   const source = await tx.entry(binding.id)
   const current = await recentDiscussion(tx.account, studio, owner, source, now, binding.scope)
-  return !!current && current.binding.proof === binding.proof
+  return !!current && current.binding.proof === binding.proof && current.binding.id === binding.id &&
+    current.binding.book?.novelId === binding.book?.novelId && current.binding.book?.title === binding.book?.title
 }
 
 // Only a concurrent plain chat can contribute wording to a follow-up.
@@ -221,8 +320,9 @@ export function undoFacts(account: Account, action: ChatInput, at: number, sessi
     操作: 'device_settings_apply.undo，仅按授权范围，冲突时不自动部分撤销。' }
 }
 
-export function contextFacts(account: Account, action: ChatInput, history: RecordEntry[], at: number, scope?: string,
-  subject?: RecordEntry['privateQuestion'], discussion?: DiscussionHint, active: RecordEntry[] = [], session?: string) {
+export function contextFacts(account: Account, input: ChatInput, history: RecordEntry[], at: number, scope?: string,
+  subject?: RecordEntry['privateQuestion'], discussion?: DiscussionHint, active: RecordEntry[] = [], session?: string, discussionUnresolved?: true) {
+  const action = chatSurface(input)
   const env = action.situation
   const zone = ianaZone(action.zone) ?? null
   if (!action.text) return { 当前时间: new Date(at).toISOString(), 时区: zone, 直接附图: !!action.image }
@@ -237,7 +337,8 @@ export function contextFacts(account: Account, action: ChatInput, history: Recor
   const recent = recentObject(action, at)
   return {
     当前时间: new Date(at).toISOString(), 时区: zone,
-    界面线索: env && { page: env.page, entry: env.entry, previous: env.previous, setting: env.setting,
+    ...(action.locale && { 客户端语言: action.locale }),
+    界面线索: env && { mode: env.mode, page: env.page, entry: env.entry, previous: env.previous, setting: env.setting,
       编辑章节: chapter && { savedAt: chapter.savedAt, 选中字符数: chapter.start !== undefined && chapter.end !== undefined &&
         chapter.end > chapter.start ? chapter.end - chapter.start : undefined },
       最近浏览: recent && { at: recent.at, task: !!recent.sessionId } },
@@ -248,7 +349,7 @@ export function contextFacts(account: Account, action: ChatInput, history: Recor
     约定数: account.agreements.filter(a => !a.novelId || a.novelId === scope).length,
     待补提醒: subject?.kind === 'subject' ? subject :
       subject?.kind === 'time' ? { ...pendingClock(subject, action.zone), text: subject.text } : undefined,
-    最近引用: discussion ? undefined : history.at(-1)?.bookReference?.title,
+    最近引用: discussion || discussionUnresolved ? undefined : history.at(-1)?.bookReference?.title,
     最近明确讨论: discussion,
     直接附图: !!action.image, 改图参考: !!action.image?.reference, 附件: action.attachments?.map(a => a.name),
     ...(action.localOriginals && { 本机原件: { 数量: action.localOriginals, 状态: '原件尚未上传。仅独立写作交办经本人确认后可转交；不要假称读过原件。' } }),

@@ -99,7 +99,7 @@ export async function profileAvatarAction(db: Db, owner: string, input: ProfileA
   const previous = previousStamp(profile.avatarUrl)
   if (input.kind === 'preview') {
     const source = chosen(input)
-    if (!source) return rejected('请上传一张图片，或直接引用要用的那张图。我会先给你看公开头像预览。')
+    if (!source) return rejected('请上传一张图片或引用原图，以生成公开头像预览。')
     const prepared = await prepare(db, owner, source, input.upload)
     if (!prepared) return rejected('这张图片已不可用，请重新上传或选择一张可查看的图片。')
     const offer = { owner, turnId: input.turnId, deadline: now + duration, source, stamp: prepared.stamp, previous }

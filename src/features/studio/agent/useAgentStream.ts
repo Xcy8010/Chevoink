@@ -2,12 +2,13 @@ import { mergePendingEvents } from '../../../../shared/agent-stream-batch.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { isNativeApp } from '@/lib/native-app'
+import { useShellStore } from '@/store/useShellStore'
 import { subscribeNativeAppActivity } from '../platform-capabilities'
 import type { AgentStreamEvent } from '../../../../shared/contracts/index.js'
 import { buildAgentStreamUrl, stopDisconnectedAgentRun } from './agentApi'
 import { AGENT_RECONNECT_INTERVAL_MS, AGENT_RECONNECT_LIMIT } from '../../../../shared/agent-reconnect.js'
-import { isRunActive, useAgentStore } from './agentStore'
-import { connectionObservation } from './connection-owner'
+import { clearAgentAccountState, isRunActive, useAgentStore } from './agentStore'
+import { clearConnectionObservations, connectionObservation } from './connection-owner'
 import { isDeltaEvent, openAgentEventSource, type AgentStreamMessage } from './agent-stream-event-source'
 
 /**
@@ -20,6 +21,14 @@ import { isDeltaEvent, openAgentEventSource, type AgentStreamMessage } from './a
 
 export type AgentReconnectStatus = 'retrying' | 'stop_pending' | 'observer' | 'changed'
 
+// The store survives panel unmounts. Clear it even if the account changes on
+// another route and React batches a sign-out and a sign-in in one render.
+useShellStore.subscribe((current, prior) => {
+  if (prior.sessionUser && prior.sessionUser.id !== current.sessionUser?.id) {
+    clearConnectionObservations()
+    clearAgentAccountState()
+  }
+})
 
 function isTerminalEvent(event: AgentStreamEvent): boolean {
   return (
@@ -193,6 +202,7 @@ export function useAgentStream(
       const onTransportError = onActiveConnectionErrorRef.current
       let retrying = false
       let attempts = 0
+      let repairCursor: number | undefined
       const native = isNativeApp()
       let nativeActive = true
       const canConnect = () => !native || (nativeActive && !document.hidden && navigator.onLine !== false)
@@ -267,6 +277,11 @@ export function useAgentStream(
       }
 
       function open(afterSeq: number, sync = true) {
+        // Worker batches can contain several deltas before the store flushes.
+        // Only the live tail is contiguous. A trusted replay may omit transient
+        // preparations or the pause of an already resumed attempt.
+        let receivedThrough = Math.max(afterSeq, useAgentStore.getState().lastSeq)
+        let checkTail = keepsObserving
         if (sync && useAgentStore.getState().motionAfterSeq !== null) settleHistory(runId, afterSeq)
         const source = openStream(buildAgentStreamUrl(runId, afterSeq, sync), message => {
           if (sourceRef.current !== source) return
@@ -288,7 +303,9 @@ export function useAgentStream(
             if (message.runId !== runId) return
             const state = useAgentStore.getState()
             if (state.runId !== runId) return
-            const events = message.events.filter(event => event.runId === runId && Number.isSafeInteger(event.seq) && event.seq > state.lastSeq)
+            const events = message.events.filter(event => event.runId === runId && Number.isSafeInteger(event.seq) && event.seq > receivedThrough)
+              .sort((a, b) => a.seq - b.seq)
+            checkTail = true
             settleHistory(runId, events.at(-1)?.seq ?? afterSeq)
             // Keep the final text delta in the same turn as its tools and receipts.
             for (const event of events) handleEvent(event, true)
@@ -321,8 +338,27 @@ export function useAgentStream(
         }
 
         function handleEvent(event: AgentStreamEvent, historical = false) {
-          if (sourceRef.current !== source || event.runId !== runId) return
+          if (sourceRef.current !== source || event.runId !== runId || !Number.isSafeInteger(event.seq) || event.seq <= receivedThrough) return
           if (retryTimer.current !== null) connected()
+          if (checkTail && !historical && event.seq > receivedThrough + 1) {
+            flushPending()
+            const current = useAgentStore.getState()
+            if (sourceRef.current !== source || current.runId !== runId || !isRunActive(current.phase)) return
+            if (!canConnect()) { suspend(); return }
+            source.close()
+            sourceRef.current = null
+            setWait(null)
+            const cursor = Math.max(sinceSeq, current.lastSeq)
+            // One immediate replay per missing prefix. A repeatedly incomplete
+            // transport uses the existing retry clock instead of spinning.
+            if (repairCursor !== cursor) {
+              repairCursor = cursor
+              open(cursor)
+            }
+            scheduleRetry()
+            return
+          }
+          receivedThrough = event.seq
 
           if (isDeltaEvent(event)) {
             pendingRef.current.push({ event, onEvent: onConnectionEvent })
@@ -444,6 +480,12 @@ export function useAgentStream(
   )
 
   useEffect(() => disconnect, [disconnect])
+
+  useEffect(() => useShellStore.subscribe((current, prior) => {
+    if (current.sessionUser?.id === prior.sessionUser?.id) return
+    pendingRef.current = []
+    disconnect()
+  }), [disconnect])
 
   useEffect(() => {
     // A frame scheduled in the foreground can be suspended when the window is

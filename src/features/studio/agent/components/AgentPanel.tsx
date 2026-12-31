@@ -74,6 +74,7 @@ import { getNovelSkills } from '../../api'
 
 import {
   AgentApiError,
+  agentAccountGuard,
   enqueueAgentRequest,
   fetchAgentQueue,
   actOnAgentQueue,
@@ -603,12 +604,15 @@ export function AgentPanel({
     const remoteActive = ['running', 'queued', 'awaiting_approval'].includes(head.latestRunStatus ?? '')
     const liveKey = head.liveInputMessageId && JSON.stringify([sessionId, latestId, head.liveInputMessageId, head.liveInputRevision ?? 0])
     const missingLiveInput = Boolean(liveKey && observedLiveInput.current !== liveKey)
-    if (sameActive && (!head.latestRunStatus || remoteActive) && !missingLiveInput) { appliedHistory.current = revision; return }
-    if (!head.historyRevision && (!latestId || live.messages.some(message => message.runId === latestId))) return
+    // EventSource cannot surface a rejected HTTP cursor. Only probe on a
+    // repeated handshake failure, using the existing authenticated history GET.
+    const verifyCursor = sameActive && remoteActive && reconnectingRunId === latestId && reconnectAttempt === 2 && live.lastSeq > 0
+    if (sameActive && (!head.latestRunStatus || remoteActive) && !missingLiveInput && !verifyCursor) { appliedHistory.current = revision; return }
+    if (!head.historyRevision && (!latestId || live.messages.some(message => message.runId === latestId)) && !verifyCursor) return
     // A pause and same-id resume may both happen between two observer polls.
     const stopped = lastTerminal.current
     const verifyResume = remoteActive && !sameActive && stopped?.runId === latestId && queueQuery.dataUpdatedAt > (stopped?.observedAt ?? 0)
-    if (appliedHistory.current === revision && !verifyResume && !missingLiveInput) return
+    if (appliedHistory.current === revision && !verifyResume && !missingLiveInput && !verifyCursor) return
     if (!latestId && !live.messages.length) { appliedHistory.current = revision; return }
     const pendingRetry = pendingHistoryRetry.current
     if (pendingRetry?.revision === revision && !verifyResume && !missingLiveInput) {
@@ -618,7 +622,7 @@ export function AgentPanel({
     let cancelled = false
     // A slow history read survives repeated wakeups. The scoped key prevents old sessions sharing results.
     void queryClient.fetchQuery({
-      queryKey: ['agent', 'observed-run-history', sessionId, revision, liveKey],
+      queryKey: ['agent', 'observed-run-history', sessionId, revision, liveKey, verifyCursor ? live.lastSeq : null],
       queryFn: async () => {
         const generation = streamGeneration.current
         const loadedRuns = new Set(live.messages.map(message => message.runId))
@@ -638,7 +642,10 @@ export function AgentPanel({
       if (payload.activeRunId && payload.activeRunId !== latestId) return
       const now = useAgentStore.getState()
       if (now.loadedSessionId !== sessionId || (now.runId !== live.runId && isRunActive(now.phase))) return
-      if (payload.activeRunId && now.runId === payload.activeRunId && isRunActive(now.phase)) {
+      const expiredCursor = verifyCursor && now.lastSeq === live.lastSeq && payload.observerIndependent
+        && payload.activeRunId === now.runId && payload.historyHead?.latestRunId === now.runId
+        && payload.activeRunLastSeq !== undefined && payload.activeRunLastSeq < now.lastSeq && !payload.historySyncPending
+      if (!expiredCursor && payload.activeRunId && now.runId === payload.activeRunId && isRunActive(now.phase)) {
         const existing = new Map(now.messages.map(message => [message.id, message]))
         if (payload.messages.some(message => message.liveInput && message.role === 'user' &&
           (!existing.has(message.id) || message.inkSender && existing.get(message.id)?.inkSender !== message.inkSender))) {
@@ -670,6 +677,10 @@ export function AgentPanel({
       recordHistoryRead(sessionId, revision, payload.historySyncPending)
       if (payload.activeRunId) {
         // A continued run keeps its id. Replaying a previous pause would close the new subscription.
+        if (expiredCursor) {
+          disconnect()
+          lastTerminal.current = null
+        }
         const cursor = Math.max(payload.activeRunReplayAfterSeq ?? 0, lastTerminal.current?.runId === payload.activeRunId ? lastTerminal.current.seq : 0)
         restoreActiveRunHistory(history, payload.activeRunId, sessionId, payload.todoSnapshot, payload.runGoalId, payload.activeRunLastSeq, payload.activeRunHistoryThroughSeq)
         connect(payload.activeRunId, cursor, undefined, payload.observerIndependent)
@@ -678,7 +689,7 @@ export function AgentPanel({
         now.restoreMessages(history, sessionId, payload.todoSnapshot, payload.nextPrompt,
           head.latestRunStatus === 'completed' ? latestId : undefined, payload.pendingNextPromptRunId)
         if (latestId && head.latestRunStatus === 'completed' && now.runId === latestId && isRunActive(now.phase)
-          && !now.runGoalId && !payload.authorEnded) requestMissingNextPrompt(latestId, payload.nextPrompt?.text)
+          && !now.runGoalId && !payload.authorEnded) requestMissingNextPrompt(latestId, payload.nextPrompt?.text, !now.localAdmission)
         now.setAuthorEnded(payload.authorEnded ?? null)
         now.setRunOutcome(payload.outcome ?? null)
         now.noteResumeableRun(payload.resumeRunId ?? null, payload.interruption, payload.resumeInputSupported)
@@ -688,7 +699,7 @@ export function AgentPanel({
       }
     }).catch(() => { /* Next queue poll retries; never erase existing history. */ })
     return () => { cancelled = true }
-  }, [sessionId, storeLoadedSessionId, hydratingSessionId, phase, queueQuery.data, queueQuery.dataUpdatedAt, queryClient, connect, disconnect, onRemoteTurnCompleted, captureRemoteViewport, requestMissingNextPrompt, recordHistoryRead])
+  }, [sessionId, storeLoadedSessionId, hydratingSessionId, phase, queueQuery.data, queueQuery.dataUpdatedAt, queryClient, connect, disconnect, reconnectingRunId, reconnectAttempt, onRemoteTurnCompleted, captureRemoteViewport, requestMissingNextPrompt, recordHistoryRead])
 
   // 开始/结束时仅同步当前任务清单；请求期间有新待办事件或切换任务则丢弃响应。
   const todoSyncStage = phase === 'starting' ? null : isRunActive(phase) ? 'active' : 'settled'
@@ -1140,6 +1151,7 @@ export function AgentPanel({
   }, [goal, goalBusy, sessionId, setGoalSnapshot])
 
   const handleGoalSubmit = useCallback(async (objective: string, attachments: AgentAttachmentMeta[], freedom: CreativeFreedom, selectedQualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string) => {
+    const checkAccount = agentAccountGuard()
     if (goal && goal.status !== 'cancelled' && goal.status !== 'completed') {
       openGoalEditor(objective)
       return
@@ -1149,6 +1161,7 @@ export function AgentPanel({
     setActionError(null)
     try {
       await windowConfiguration.ready()
+      checkAccount()
       const picked = modelPreference.hasPickedModel()
       const input = {
         requestId: deviceRequestId(),
@@ -1173,6 +1186,7 @@ export function AgentPanel({
       const snapshot = sessionId
         ? await createAgentGoal(sessionId, input)
         : await createAgentGoalForNovel(novelId, input)
+      checkAccount()
       if (picked) modelPreference.acknowledgePick()
       setGoalSnapshot(snapshot, snapshot.sessionId, 0, true)
       setGoalMode(false)
@@ -1180,9 +1194,11 @@ export function AgentPanel({
         // Creation already succeeded; a preference save failure must not replay it.
         try { await windowConfiguration.promote(snapshot.sessionId, modelPreference.fallback) }
         catch (error) { setActionError(error instanceof Error ? error.message : '窗口配置保存失败。') }
+        checkAccount()
         onGoalSessionCreated?.(snapshot.sessionId, objective)
       }
     } catch (error) {
+      checkAccount()
       const message = error instanceof Error ? error.message : '目标创建失败，请稍后重试。'
       setGoalError(message)
       setActionError(message)
@@ -1414,6 +1430,9 @@ export function AgentPanel({
 
   const handleSend = useCallback(
     async (prompt: string, attachments: AgentAttachmentMeta[], freedom: CreativeFreedom, selectedQualityMode: StoryCompilerMode, pinnedSkillIds: string[], pinnedSubagentId?: string, publicWebQuestion?: string, taskApprovalTools?: string[], contextRefs?:import('../../../../../shared/contracts/context-refs').ContextRef[]) => {
+      // View refs on an unmounted panel still describe the departed account.
+      // Check its shell generation before a follow-up write or local receipt.
+      const checkAccount = agentAccountGuard()
       setActionError(null)
       setActionNotice(null)
       deliveryErrorRef.current = null
@@ -1453,10 +1472,13 @@ export function AgentPanel({
         if (cardCommand || resumeRunId) queueRetry.current = { signature: retryKey, id: clientRequestId }
         if (!unconfirmed && !cardCommand && !targetRunId && modelPreference.unavailable) throw new Error('暂无可用模型，请先选择已配置的模型。')
         await windowConfiguration.ready()
+        checkAccount()
         if (!ensuredSessionId) {
           ensuredSessionId = await ensureSession()
+          checkAccount()
           useOutgoingMessages.getState().update(outgoingId, { sessionId: ensuredSessionId })
           await windowConfiguration.promote(ensuredSessionId, modelPreference.fallback)
+          checkAccount()
           if (viewScope.current === voiceScopeKey || viewSession.current === ensuredSessionId) lazySessionRef.current = ensuredSessionId
         }
         const resolvedSessionId = ensuredSessionId
@@ -1498,6 +1520,7 @@ export function AgentPanel({
             queueRetry.current = { signature: retryKey, id: clientRequestId }
             const receipt = await enqueueAgentRequest({ id: clientRequestId, input: requireActiveOnly && (targetRunId || !taskApprovalTools?.length) ? liveInputRequest(input) : input,
               ...(requireActiveOnly && targetRunId ? { targetRunId } : requireActiveOnly && !taskApprovalTools?.length ? { requireActiveOnly: true } : {}) })
+            checkAccount()
             if (picked && !requireActiveOnly && !receipt.targetRunId) modelPreference.acknowledgePick()
             const sent = useOutgoingMessages.getState().items.find(message => message.id === outgoingId)
             if (receipt.targetRunId && receipt.messageId) {
@@ -1519,6 +1542,7 @@ export function AgentPanel({
           if (!cardCommand && !resumeRunId && !stopped && (queueQuery.data?.items.length ?? 0) > 0) return enqueue(false)
           try { return await startAgentLoopRun(input) }
           catch (error) {
+            checkAccount()
             if (!cardCommand && (!(error instanceof AgentApiError) || error.status >= 500 || error.status < 300 || error.status === 408)) {
               unconfirmed = { signature, input }
             }
@@ -1531,6 +1555,7 @@ export function AgentPanel({
         try {
           result = await startRun(requestChapterId)
         } catch (error) {
+          checkAccount()
           // 当前打开的章节被回退删除等导致 chapterId 失效：丢弃失效章节重试一次。
           // 与会话删除严格区分（此前两者共用 404 NOT_FOUND，章节 404 会被误判成
           // 「会话已被删除」而清空整段对话并新建会话——P0 数据丢失事故根因）
@@ -1545,6 +1570,7 @@ export function AgentPanel({
             throw error
           }
         }
+        checkAccount()
         if (!result) { useOutgoingMessages.getState().remove(outgoingId); return }
         if (queueRetry.current?.id === clientRequestId) queueRetry.current = null
         unconfirmed = undefined
@@ -1593,8 +1619,9 @@ export function AgentPanel({
         if (viewScope.current !== voiceScopeKey && viewSession.current !== ensuredSessionId) return
         useAgentStore.getState().beginRun(result.runId, prompt, ensuredSessionId, attachments, result.runGoalId, outgoingId, previousRunId, result.requestModel, contextLabels)
         const admittedState = useAgentStore.getState()
-        if (admittedState.runId === result.runId && isRunActive(admittedState.phase)) connect(result.runId, 0, result.connectionStopToken)
+        if (admittedState.runId === result.runId && isRunActive(admittedState.phase)) connect(result.runId, 0, result.observerIndependent ? undefined : result.connectionStopToken)
       } catch (error) {
+        checkAccount()
         const observedState = useAgentStore.getState()
         const observedHistory = ensuredSessionId
           ? observedState.loadedSessionId === ensuredSessionId ? observedState.messages : readSessionMessagesCache(ensuredSessionId) ?? [] : []

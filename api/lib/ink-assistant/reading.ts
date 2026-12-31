@@ -87,7 +87,7 @@ export async function readChapter(db: Prisma.TransactionClient, owner: string, n
   // resolves to two volumes is not enough authority to read either text.
   const matches = focus.index ? await db.chapter.findMany({ where, take: 2, select: { id: true } }) : undefined
   if (matches && !matches.length) return
-  if (matches && matches.length > 1) return { problem: '有几卷都有这一章。请告诉我是第几卷、第几章。' }
+  if (matches && matches.length > 1) return { problem: '多个分卷中存在同名章节，请指定第几卷、第几章。' }
   const row = await db.chapter.findFirst({
     where: { ...where, id: matches?.[0].id },
     select: { id: true, novelId: true, updatedAt: true, title: true, content: !focus.titleOnly, orderInVolume: true,

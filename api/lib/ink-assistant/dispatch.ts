@@ -3,7 +3,7 @@ import type { createInkService } from './service.js'
 import { inkStorageReady } from './availability.js'
 import { createTraceRetention } from './trace-retention.js'
 
-type Work = Pick<ReturnType<typeof createInkService>, 'status' | 'due' | 'observe' | 'review'>
+type Work = Pick<ReturnType<typeof createInkService>, 'status' | 'due' | 'observe' | 'review'> & Partial<Pick<ReturnType<typeof createInkService>, 'queueObservation' | 'runObservation'>>
 type Save = { owner: string; novelId: string; chapterId: string; revision: number }
 type Authorize = (owner: string) => Promise<unknown>
 
@@ -31,7 +31,11 @@ export async function claimChecks(db: PrismaClient) {
 export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize, now = Date.now, notices?: () => Promise<void>) {
   const recent = new Map<string, Save & { at: number }>()
   const retain = createTraceRetention(db, now)
-  let stopped = false
+  // A restored database cannot attest to external effects after its snapshot.
+  // Read once at startup so a held worker never resumes from a stale queue.
+  const mode = process.env.INK_DISPATCH_MODE
+  let stopped = mode !== undefined && mode !== 'live'
+  if (stopped) console.warn('[ink] 后台调度处于恢复隔离状态，不领取或投递任务')
   const active = new Set<string>()
   const once = (key: string, next: () => Promise<unknown>) => {
     if (stopped || active.has(key)) return
@@ -69,36 +73,42 @@ export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize
 
   async function consider() {
     let count = 0
-    for (const [key, row] of recent) {
+    for (const [key, row] of [...recent]) {
       if (stopped || count === 8) break
-      if (now() - row.at < 45_000) continue
+      if (!work.queueObservation && now() - row.at < 45_000) continue
+      if (recent.get(key) !== row) continue
       recent.delete(key)
       if (now() - row.at > 1_800_000) continue
       count++
-      const { owner, novelId, chapterId, revision } = row
-      const [account] = await db.$queryRaw<{ epoch: number }[]>`
-        SELECT (data->>'epoch')::int AS epoch FROM ink_assistant_accounts
-        WHERE owner = ${owner} AND data->>'profile' IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(data->'bookAttention') rule
-            WHERE rule->>'novelId' = ${novelId} AND (rule->>'muted' = 'true' OR (rule->>'since')::bigint >= ${row.at}))
-          AND COALESCE((data->>'observationsAfter')::bigint, 0) < ${row.at}
-          AND COALESCE((data->>'observedAt')::bigint, 0) <= ${now() - 21_600_000}
-          -- A missing receipt is retained under the account lock, but must
-          -- not block all future saves after its spend window has expired.
-          AND (data#>>'{budget,hold}' IS NULL OR data#>>'{budget,hold,phase}' = 'unresolved' AND data->>'proof' IS NULL)
-          AND (data#>>'{platform,budget,hold}' IS NULL OR
-               data#>>'{platform,budget,hold,phase}' = 'unresolved' AND data#>>'{platform,proof}' IS NULL)
-      `
-      if (!account || stopped) continue
-      try { await allow(owner) } catch { continue }
-      const chapter = await db.chapter.findFirst({
-        where: { id: chapterId, authorId: owner, novelId, volume: { novelId, archivedAt: null }, archivedAt: null, revision },
-        select: { updatedAt: true },
-      })
-      if (chapter && !stopped) {
-        await work.observe(owner, { novelId, chapterId, epoch: account.epoch,
-          savedAt: chapter.updatedAt.getTime(), reason: 'revision' })
+      try {
+        await considerSave(row)
+      } catch {
+        // A failed persistence attempt must not discard a newer revision or
+        // cause an unbounded retry in this tick. Never retry a direct call.
+        if (!stopped && work.queueObservation && !recent.has(key) && recent.size < 512) recent.set(key, row)
       }
+    }
+  }
+
+  async function considerSave(row: Save & { at: number }) {
+    const { owner, novelId, chapterId, revision } = row
+    const [account] = await db.$queryRaw<{ epoch: number }[]>`
+      SELECT (data->>'epoch')::int AS epoch FROM ink_assistant_accounts
+      WHERE owner = ${owner} AND data->>'profile' IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(data->'bookAttention') rule
+          WHERE rule->>'novelId' = ${novelId} AND (rule->>'muted' = 'true' OR (rule->>'since')::bigint >= ${row.at}))
+        AND COALESCE((data->>'observationsAfter')::bigint, 0) < ${row.at}
+        AND COALESCE((data->>'observedAt')::bigint, 0) <= ${now() - 21_600_000}
+    `
+    if (!account || stopped) return
+    try { await allow(owner) } catch { return }
+    const chapter = await db.chapter.findFirst({
+      where: { id: chapterId, authorId: owner, novelId, volume: { novelId, archivedAt: null }, archivedAt: null, revision },
+      select: { updatedAt: true },
+    })
+    if (chapter && !stopped) {
+      await (work.queueObservation ?? work.observe)(owner, { novelId, chapterId, epoch: account.epoch,
+        savedAt: chapter.updatedAt.getTime(), reason: 'revision' })
     }
   }
 
@@ -118,7 +128,17 @@ export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize
         console.warn('[ink] 暂时无法核对存储状态，等待下次核对')
         return
       }
-      await Promise.all([once('due', () => work.due()), once('receipts', reconcile), once('saves', consider), once('review', review), notices && once('notices', notices)])
+      await Promise.all([once('due', () => work.due((owner, id) => {
+        // One optional call per process. A stalled provider must not hold
+        // the reminder tick. Unclaimed work remains indexed for the next pass.
+        void once('observation', async () => {
+          await allow(owner)
+          if (!stopped) await work.runObservation?.(owner, id)
+        })
+      }, () => !stopped && !active.has('observation'), {
+        free: kind => !stopped && !active.has(kind),
+        start: (kind, job) => { void once(kind, job) },
+      })), once('receipts', reconcile), once('saves', consider), once('review', review), notices && once('notices', notices)])
       if (!stopped) await once('trace-retention', retain)
     },
     stop() {

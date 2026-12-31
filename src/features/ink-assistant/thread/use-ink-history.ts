@@ -5,7 +5,7 @@ import { inkApi } from '../ink-client'
 import type { DraftScope } from './use-ink-draft'
 import { accessLost, historyChecks, verified } from './history-checks'
 
-type Pages = { turns: InkTurn[]; before?: string; gap?: Pages }
+type Pages = { turns: InkTurn[]; before?: string; gap?: Pages; unread?: InkView['unread'] }
 type History = Pages & { owner: string; head?: InkView }
 type Archive = { history?: History; closed?: number }
 type ArchiveReference = { deref(): Archive | undefined }
@@ -24,6 +24,12 @@ function cursor(page: InkView) {
   return page.history ? page.history.before : page.turns.length === 40 ? page.turns[0].id : undefined
 }
 
+function receiptsFor(turns: InkTurn[], rows: InkView['unread']) {
+  if (!rows?.length) return []
+  const ids = new Set(turns.map(turn => turn.id))
+  return rows.filter(row => ids.has(row.key.split(':')[0]))
+}
+
 export function join(page: Pages, previous?: Pages): Pages {
   if (!page.before || !previous?.turns.length) return page
   const first = page.turns[0]
@@ -38,17 +44,18 @@ export function join(page: Pages, previous?: Pages): Pages {
   const live = new Set(page.turns.map(turn => turn.id))
   const prefix = previous.turns.slice(0, index).filter(turn => !live.has(turn.id))
   const turns = prefix.concat(page.turns)
-  return { turns, before: previous.before && turns[0]?.id, gap: previous.gap }
+  const unread = receiptsFor(prefix, previous.unread).concat(page.unread ?? [])
+  return { turns, before: previous.before && turns[0]?.id, gap: previous.gap, ...(unread.length && { unread }) }
 }
 
 function newest(owner: string, head?: InkView, previous?: History): History {
   const turns = head?.turns ?? []
   const before = head && cursor(head)
-  const fresh = { owner, head, turns, before }
+  const fresh = { owner, head, turns, before, unread: head?.unread }
   if (!head?.profile || !before || !previous?.head || previous.owner !== owner ||
     previous.head.epoch !== head.epoch || (previous.head.version !== head.version &&
       !previous.turns.every(turn => turn.stamp))) return fresh
-  return { owner, head, ...join({ turns, before }, previous) }
+  return { owner, head, ...join(fresh, previous) }
 }
 
 function prepend(history: History, before: string, page: InkView): History {
@@ -56,7 +63,8 @@ function prepend(history: History, before: string, page: InkView): History {
   const ids = new Set(history.turns.map(turn => turn.id))
   const older = page.turns.filter(turn => !ids.has(turn.id))
   const next = cursor(page)
-  const joined = join({ turns: older.concat(history.turns), before: next !== before ? next : undefined }, history.gap)
+  const unread = receiptsFor(older, page.unread).concat(history.unread ?? [])
+  const joined = join({ turns: older.concat(history.turns), unread, before: next !== before ? next : undefined }, history.gap)
   return { ...history, gap: undefined, ...joined }
 }
 
@@ -75,7 +83,7 @@ function applyDelta(current: History, sent: Map<string, InkTurn>, delta: InkHist
       if (!edit?.resentAt || edit.resentAt === turn.resentAt) turns.push(edit ?? turn)
     }
   }
-  return { ...current, turns, before: current.before && turns[0]?.id }
+  return { ...current, turns, unread: receiptsFor(turns, current.unread), before: current.before && turns[0]?.id }
 }
 
 // Only the newest page is live. Older turns and their cursor belong to this
@@ -90,6 +98,10 @@ export function useInkHistory(owner: string, view: InkView | undefined, refresh:
   const history = saved.owner === owner && saved.head === view ? saved : newest(owner, view, saved)
   if (saved !== history) update(history)
   const persisted = useMemo(() => new Map(history.turns.map(turn => [turn.id, turn])), [history.turns])
+  // A late answer to an older turn can follow a newer turn's delivery.
+  // Keep the page boundary independent from the inbox's sequence order.
+  const unread = useMemo(() => history.unread?.filter(row => view && row.sequence > view.inbox.seen &&
+    row.sequence <= view.inbox.received).sort((a, b) => a.sequence - b.sequence), [history.unread, view])
   const flight = useRef<AbortController>()
   const checks = useRef<AbortController>()
   const [status, setStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
@@ -222,6 +234,6 @@ export function useInkHistory(owner: string, view: InkView | undefined, refresh:
       return { ...current, turns: current.turns.map(turn => turn.id === id ? found : turn) }
     })
   }
-  return { persisted, recheck, watchHistory: scanner.watch, older: before && status !== 'loading' ? older : undefined,
+  return { persisted, unread, recheck, watchHistory: scanner.watch, older: before && status !== 'loading' ? older : undefined,
     loadingOlder: status === 'loading', olderFailed: status === 'failed' }
 }

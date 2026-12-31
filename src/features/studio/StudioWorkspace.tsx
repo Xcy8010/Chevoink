@@ -166,7 +166,7 @@ function MobileNovelActionHandoff({ run }: { run: () => void }) {
   return null
 }
 
-export default function StudioWorkspace() {
+export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: string }) {
   const desktopLayout = useDesktopStudioLayout()
   const nativeTabletLandscape = useNativeAndroidTabletLandscape()
   const { novelId } = useParams()
@@ -175,7 +175,7 @@ export default function StudioWorkspace() {
   const navigationType = useAppNavigationType()
   const toast = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
-  const activeNovelId = novelId ?? DEFAULT_NOVEL_ID
+  const activeNovelId = novelId ?? inkHostNovelId ?? DEFAULT_NOVEL_ID
   const workspaceOwnerRef = useRef({ novelId: activeNovelId, epoch: 0 })
   if (workspaceOwnerRef.current.novelId !== activeNovelId) workspaceOwnerRef.current = { novelId: activeNovelId, epoch: workspaceOwnerRef.current.epoch + 1 }
   const [pendingMobileNovelAction, setPendingMobileNovelAction] = useState<{ novelId: string; epoch: number; key: string } | null>(null)
@@ -1183,13 +1183,13 @@ export default function StudioWorkspace() {
   }, [activeNovelId, flushPlanServerSync])
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !currentNovel?.id) {
+    if (inkHostNovelId || typeof window === 'undefined' || !currentNovel?.id) {
       return
     }
 
     if (currentNovel.status !== 'archived') window.localStorage.setItem(STUDIO_LAST_NOVEL_STORAGE_KEY, currentNovel.id)
     else if (window.localStorage.getItem(STUDIO_LAST_NOVEL_STORAGE_KEY) === currentNovel.id) window.localStorage.removeItem(STUDIO_LAST_NOVEL_STORAGE_KEY)
-  }, [currentNovel?.id, currentNovel?.status])
+  }, [inkHostNovelId, currentNovel?.id, currentNovel?.status])
 
   useEffect(() => {
     setNovelDirty(isNovelFormDirty(currentNovel, novelForm))
@@ -4391,7 +4391,7 @@ export default function StudioWorkspace() {
     const params = new URLSearchParams(searchParams)
     params.delete('session')
     params.delete('assistant')
-    navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash },
+    navigate({ pathname: inkHostNovelId ? '/studio/novel/' + activeNovelId : location.pathname, search: params.toString(), hash: location.hash },
       { state: { ...location.state, workspaceVisit: target, studioSurface: undefined }, preventScrollReset: true })
   }
 

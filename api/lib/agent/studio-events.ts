@@ -58,7 +58,7 @@ export function studioMetadataCommitted(scope: StudioSession, action: string, op
 export function studioEventsCommitted(scope: StudioSession | undefined, events: readonly AgentStreamEvent[], durable = false,
   sources?: ReadonlyMap<number, string>) {
   if (!listeners.size || !scope) return
-  let changed = false
+  const fresh = new Set<string>()
   let library = false
   let activity: { runId: string; throughSeq: number } | undefined
   for (const event of events) {
@@ -78,12 +78,15 @@ export function studioEventsCommitted(scope: StudioSession | undefined, events: 
       (event.type !== 'run.started' || durable)) continue
     const source = sources?.get(event.seq)
     const key = source ? 'outbox:' + source : 'event:' + event.runId + ':' + event.seq
-    if (firstReceipt(scope.userId, scope, key)) {
-      changed = true
-      if (event.type === 'text.final' || event.type === 'run.finished' || event.type === 'permission.ask' ||
+    // A single committed outbox source can project both text.final and
+    // run.finished. Deduplicate batches without truncating the first batch.
+    if (fresh.has(key) || firstReceipt(scope.userId, scope, key)) {
+      fresh.add(key)
+      if ((event.type === 'text.final' || event.type === 'run.finished' || event.type === 'permission.ask' ||
           event.type === 'run.question_wait' || event.type === 'tool.call' && event.toolName === 'ask_user')
+          && (activity?.runId !== event.runId || event.seq > activity.throughSeq))
         activity = { runId: event.runId, throughSeq: event.seq }
     }
   }
-  if (changed) studioCommitted(scope.userId, { novelId: scope.novelId, sessionId: scope.sessionId, ...(library && { library: true }), ...activity })
+  if (fresh.size) studioCommitted(scope.userId, { novelId: scope.novelId, sessionId: scope.sessionId, ...(library && { library: true }), ...activity })
 }

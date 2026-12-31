@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { startTrace } from './run-trace.js'
 import type { Prisma } from '@prisma/client'
-import type { InkReply, InkTarget } from '../../../shared/contracts/ink-assistant.js'
+import type { InkReply, InkTarget, InkTurn } from '../../../shared/contracts/ink-assistant.js'
 import { MAIN_RUN_FILTER } from '../agent/main-run-filter.js'
 import { visible } from './catalog-access.js'
 import { accountToolsAllowed } from './account-context.js'
@@ -14,8 +14,8 @@ type State = { runId: string; queueId?: string; target: InkTarget; state: 'live'
 const taskList = ['task_context_list']
 const active = ['queued', 'running', 'awaiting_approval'] as const
 const prompt = (title: string, request: Waiting) => request.kind === 'question'
-  ? '「' + title + '」有个问题等你回答。'
-  : '「' + title + '」有一步需要你确认。'
+  ? '「' + title + '」有问题待回答。'
+  : '「' + title + '」待确认。'
 
 // Bind to a specific main run, not a session's changing "latest" pointer.
 // Rechecking cannot activate a paused run, authorize a tool or submit work.
@@ -52,22 +52,22 @@ export async function followTask(tx: ControlJournal, entry: RecordEntry, task: S
   ;(entry.dependencies ??= []).push({ novelId: target.novelId, sessionId: target.sessionId })
   // A previously delegated run already has a durable result delivery.
   // It remains the only producer even if a few other turns intervened.
-  if (task.queueId && await tx.tracking(task.queueId)) return { text: '好，「' + target.title + '」有结果我就告诉你。' }
+  if (task.queueId && await tx.tracking(task.queueId)) return { text: '' }
   const { account } = tx
   let watch = account.agreements.find(item => item.kind === 'watch' && item.follow?.runId === runId)
   if (!watch) {
     watch = { id: randomUUID(), kind: 'watch', novelId: target.novelId, anchor: entry.turn.id,
-      text: '「' + target.title + '」完成时提醒我',
+      text: '「' + target.title + '」完成提醒',
       follow: { sessionId: target.sessionId, runId, next: now + 30000, interval: 30000 } }
     account.agreements.push(watch)
     account.version++
   } else entry.followUp = true
   if (task.waiting && watch.kind === 'watch' && watch.follow) {
     watch.follow.waitingKey = task.waiting.key
-    return { text: prompt(target.title, task.waiting) + '有结果我再告诉你。',
+    return { text: '',
       component: { kind: 'session', novelId: target.novelId, sessionId: target.sessionId } }
   }
-  return { text: '好，等「' + target.title + '」完成我就告诉你。',
+  return { text: '',
     component: { kind: 'watch', agreementId: watch.id, text: watch.text } }
 }
 
@@ -85,8 +85,8 @@ export async function checkTaskWatch(tx: ControlJournal, studio: StudioBridge, o
     follow.waitingKey = waiting.key
     const { title, novelId, sessionId } = current.target
     const id = randomUUID()
-    const turn = { id, at: new Date(now).toISOString(), reply: { text: prompt(title, waiting),
-      component: { kind: 'session' as const, novelId, sessionId } } }
+    const turn: InkTurn = { id, at: new Date(now).toISOString(), reply: { plain: true, text: prompt(title, waiting),
+      component: { kind: 'session', novelId, sessionId } } }
     await publish(tx, { turn, version: account.version, epoch: account.epoch, phase: 'done', scope: novelId,
       trace: startTrace('notice', now), watchId: item.id, approvalKey: waiting.key, readTools: taskList, notification: 'attention', fingerprint: 'waiting:' + id }, now)
     return { keep: true, id }
@@ -102,8 +102,8 @@ export async function checkTaskWatch(tx: ControlJournal, studio: StudioBridge, o
   if (!done) return { keep: false }
   const id = randomUUID()
   const { sessionId, novelId, title } = current.target
-  const turn = { id, at: new Date(now).toISOString(), reply: { text: '「' + title + '」已经完成了。', component: {
-    kind: 'session' as const, novelId, sessionId,
+  const turn: InkTurn = { id, at: new Date(now).toISOString(), reply: { plain: true, text: '「' + title + '」已完成。', component: {
+    kind: 'session', novelId, sessionId,
   } } }
   await publish(tx, { turn, version: account.version, epoch: account.epoch, phase: 'done', scope: novelId,
     trace: startTrace('result', now), completedRun: follow.runId, readTools: taskList, notification: 'result', fingerprint: 'complete:' + id }, now)

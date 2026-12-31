@@ -5,8 +5,10 @@ import { gfm } from 'micromark-extension-gfm'
 
 const options = { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }
 
-// Some assistants place a space after a Chinese label's colon, inside its
-// closing delimiters. Only repair literal, unescaped text left by the parser.
+// A title's brackets count as punctuation. Adjacent Han characters or
+// padding inside ** can leave both delimiters in a literal text node.
+const highlight = /(?<!\*)\*\*(?:[ \t\u3000]*《[^*《》\r\n]+》[ \t\u3000]*|(?![\s*])[^*\r\n]+[。！？；，：、][ \t]*)\*\*(?!\*)/gu
+
 function appendText(parent: HTMLElement, node: Extract<Nodes, { type: 'text' }>, source: string) {
   const { value, position } = node
   const start = position?.start.offset
@@ -15,14 +17,34 @@ function appendText(parent: HTMLElement, node: Extract<Nodes, { type: 'text' }>,
     parent.append(value)
     return
   }
+  appendHighlights(parent, value)
+}
+
+function appendHighlights(parent: HTMLElement, value: string) {
   let offset = 0
-  for (const m of value.matchAll(/(?<!\*)\*\*(?![\s*])([^*\r\n]+[。！？；，：、])([ \t]*)\*\*(?!\*)/gu)) {
+  for (const m of value.matchAll(highlight)) {
     const bold = parent.ownerDocument.createElement('strong')
-    bold.textContent = m[1]
-    parent.append(value.slice(offset, m.index), bold, m[2])
+    const text = m[0].slice(2, -2)
+    bold.textContent = text.trim()
+    const leading = text.slice(0, text.length - text.trimStart().length)
+    parent.append(value.slice(offset, m.index) + leading, bold, text.slice(text.trimEnd().length))
     offset = m.index + m[0].length
   }
   parent.append(value.slice(offset))
+}
+
+// CommonMark can instead bold the separator in **《书》**和**作者**.
+// Reassociate only three exact literal siblings, never escapes or markup.
+function adjacentTitle(left: Nodes, middle: Nodes | undefined, right: Nodes | undefined, source: string) {
+  if (left.type !== 'text' || middle?.type !== 'strong' || right?.type !== 'text' ||
+      middle.children.length !== 1 || middle.children[0].type !== 'text') return
+  const first = /(?<!\*)\*\*[ \t\u3000]*《[^*《》\r\n]+》[ \t\u3000]*$/u.exec(left.value)
+  const last = /^(?!\s)([^*\r\n]+)\*\*(?!\*)/u.exec(right.value)
+  if (!first || !last || /\s$/u.test(last[1])) return
+  const between = middle.children[0].value
+  if (source.slice(left.position?.start.offset, right.position?.end.offset) !==
+      left.value + '**' + between + '**' + right.value) return
+  return { before: left.value + '**', between, next: last[1], after: right.value.slice(last[0].length) }
 }
 
 function external(href: string) {
@@ -45,7 +67,21 @@ export function inkMessage(doc: Document, source: string) {
       return el
     }
     const descend = (el: HTMLElement) => {
-      if ('children' in node) for (const next of node.children) append(el, next, level + 1)
+      if (!('children' in node)) return
+      const items = node.children
+      for (let i = 0; i < items.length; i++) {
+        const pair = adjacentTitle(items[i], items[i + 1], items[i + 2], source)
+        if (!pair) {
+          append(el, items[i], level + 1)
+          continue
+        }
+        appendHighlights(el, pair.before)
+        const strong = doc.createElement('strong')
+        strong.textContent = pair.next
+        el.append(pair.between, strong)
+        appendHighlights(el, pair.after)
+        i += 2
+      }
     }
     if (level > 48) {
       parent.append(source.slice(node.position?.start.offset, node.position?.end.offset))

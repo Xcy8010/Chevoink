@@ -15,6 +15,7 @@ const shelf = z.enum(['skill', 'style'])
 const keyword = label.max(100).optional()
 const archived = z.boolean().optional().describe('查询最近整理中仍可恢复的条目')
 const memoryGroup = '创作区全局记忆'
+const requestedAt = ({ entry }: ToolContext) => entry.trace?.startedAt ?? Date.parse(entry.turn.at)
 
 async function writingModel(ctx: ToolContext, command: ModelCommand) {
   if (!ctx.studio.authorModel) return failed('当前环境无法管理写作模型')
@@ -106,10 +107,10 @@ export const writingTools: InkTool[] = [
   inkTool('writing_memory_save', memoryGroup, '按本人要求保存跨作品的写作偏好原文，可固定。不要保存推测、敏感信息、作品设定或小墨的私人称呼，权限可能要求另行确认。', z.strictObject({
     text: agentPersonalizationMemoryTextSchema, pinned: z.boolean().optional(),
   }), 'write', (ctx, { text, pinned }) => !supplied(ctx, text) || privateGlobalText(text) ? failed('只接受本轮明确提供的非敏感原文')
-    : globalMemory(ctx, { action: 'save', text, pinned: !!pinned })),
+    : globalMemory(ctx, { action: 'save', text, pinned: !!pinned, requestedAt: requestedAt(ctx) })),
   inkTool('writing_memory_toggle', memoryGroup, '开启或关闭写作助手全局记忆。关闭需本人点击确认，保留已有条目。', z.strictObject({
     enabled: z.boolean(),
-  }), 'write', (ctx, { enabled }) => globalMemory(ctx, { action: 'toggle', enabled })),
+  }), 'write', (ctx, { enabled }) => globalMemory(ctx, { action: 'toggle', enabled, requestedAt: requestedAt(ctx) })),
   inkTool('writing_memory_item', memoryGroup, '按上次列表的本页序号或独立关键词选择一条写作记忆，预览编辑、固定、删除或恢复。更改需本人确认。', z.strictObject({
     operation: z.enum(['edit', 'pin', 'unpin', 'delete', 'restore']), index: z.int().min(1).max(6).optional(),
     keyword, archived, text: agentPersonalizationMemoryTextSchema.optional(),

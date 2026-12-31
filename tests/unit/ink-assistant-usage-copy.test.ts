@@ -99,5 +99,5 @@ it.each(['墨域是个能写小说的地方。', '在墨域，你能读书，也
 
 it.each(['星海墨域是另一个平台。', '我是星海墨域平台的助手。', '墨域不是我的平台。', '墨域的开发者是星海。',
   '墨域是个好地方，我来自星海平台。', '墨域的底层模型是 GPT。', '我叫墨域。'])('does not treat %s as proof of affiliation', text => {
-  expect(publicModelAnswer('介绍一下墨域', text, 'Nova')).toBe('启创墨域 · 私人助理Nova（整个账号）' + (text.includes('GPT') ? ' · 小墨模型' : ''))
+  expect(publicModelAnswer('介绍一下墨域', text, 'Nova')).toBe('启创墨域 · 私人助理「Nova」（整个账号）' + (text.includes('GPT') ? ' · 小墨模型' : ''))
 })

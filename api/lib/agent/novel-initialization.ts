@@ -5,7 +5,8 @@ import { readOriginalTaskRequest, originalTaskRunIds } from './original-request.
 import { isExplicitNovelMetadataRequest, isNovelDirectionSetup, requiresManuscriptDelivery } from './task-spec.js'
 import { taskSpecSchema, type TaskSpec } from '../../../shared/contracts/task-spec-contracts.js'
 import { BOOTSTRAP_NOVEL_SUMMARY } from '../../../shared/contracts/novel-publish.js'
-import { runtimeJson } from './runtime-common.js'
+import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS, PRIMARY_CATEGORIES } from '../../../shared/contracts/novel-tags.js'
+import { runtimeJson, runtimeJsonHash } from './runtime-common.js'
 import { lexAuthorWritingRequest } from './author-writing-request.js'
 import type { ToolContext } from './tools/types.js'
 
@@ -17,6 +18,19 @@ type DirectionChoice = { question: string; answer: string; purpose?: unknown }
 type Subject = Pick<ToolContext, 'userId' | 'novelId' | 'runId'>
 type Original = Awaited<ReturnType<typeof readOriginalTaskRequest>>
 type SetupObservation = { name: string; args: unknown; display: unknown; snapshot: unknown }
+type SetupBaseline = NonNullable<TaskSpec['scope']['novelSetupBaseline']>
+
+/** A named private draft can have a null displayTitle and a system synopsis.
+ * Only the server takes this snapshot, never a model or a resumed attempt. */
+export function novelSetupBaseline(novel: Pick<NovelMetadata, 'title' | 'displayTitle' | 'summary' | 'tagNames'>): SetupBaseline | undefined {
+  const { title, displayTitle = null, summary, tagNames } = novel
+  if (!title?.trim() || !displayTitle?.trim() && (title === '未命名作品' || title === '我的第一部作品')) return
+  const classified = tagNames.length <= MAX_NOVEL_TAGS && tagNames.some(tag => PRIMARY_CATEGORIES.includes(tag))
+    && tagNames.every(tag => ALL_NOVEL_TAGS.includes(tag))
+  return { source: runtimeJsonHash({ title, displayTitle, summary, tagNames }), title: runtimeJsonHash({ title, displayTitle }),
+    ...(summary.trim() && summary.trim() !== BOOTSTRAP_NOVEL_SUMMARY ? { summary: runtimeJsonHash({ summary }) } : {}),
+    ...(classified ? { tags: runtimeJsonHash(tagNames) } : {}) }
+}
 
 export function isEmptyNovelMetadata(novel: NovelMetadata): boolean {
   return novel.chapterCount === 0 && novel.wordCount === 0 && novel.tagNames.length === 0
@@ -150,6 +164,9 @@ async function assertDirectionChoice(db: Prisma.TransactionClient, ctx: ToolCont
 
 export async function assertNovelInitializationDirection(db: Prisma.TransactionClient, ctx: ToolContext) {
   const original = await readOriginalTaskRequest(db, ctx)
+  if (taskSpecSchema.safeParse(original.spec).data?.scope.novelSetupBaseline) {
+    throw new DataAccessError(409, 'NOVEL_SETUP_AUTHORITY_REQUIRED', '原任务只补已有作品的缺项，不能创建新作品。')
+  }
   assertFreshPlanSetup(ctx, original.spec)
   if (!original.prompt) throw new DataAccessError(409, 'NOVEL_SETUP_AUTHORITY_REQUIRED', '当前作品初始化缺少可核实的原作者请求。')
   const choice = isNovelDirectionSetup(original.prompt) ? await assertDirectionChoice(db, ctx, original) : await readDirectionChoice(db, ctx, original)
@@ -157,9 +174,17 @@ export async function assertNovelInitializationDirection(db: Prisma.TransactionC
   return setupPreferences(original.prompt, choice)
 }
 
+export async function assertNovelRenameScope(db: Prisma.TransactionClient, ctx: ToolContext) {
+  const original = await readOriginalTaskRequest(db, ctx)
+  if (taskSpecSchema.safeParse(original.spec).data?.scope.novelSetupBaseline) {
+    throw new DataAccessError(409, 'NOVEL_SETUP_AUTHORITY_REQUIRED', '原任务只补已有作品的缺项，不能修改原书名。')
+  }
+}
+
 /** Current saved fields plus this task's real successful writes. */
 export async function readNovelInitializationCompletion(db: Prisma.TransactionClient, ctx: Subject, options?: { includeRecap: true }): Promise<
-  { status: 'complete'; title: string; missing: []; recap?: NovelSetupRecap } | { status: 'declined' | 'incomplete'; missing: string[] }> {
+  { status: 'complete'; title: string; missing: []; recap?: NovelSetupRecap; retained?: string[]; written?: string[] }
+  | { status: 'declined' | 'incomplete'; missing: string[] }> {
   const original = await readOriginalTaskRequest(db, ctx)
   const [novel, observations] = await Promise.all([
     db.novel.findFirst({ where: { id: ctx.novelId, authorId: ctx.userId }, select: {
@@ -169,7 +194,8 @@ export async function readNovelInitializationCompletion(db: Prisma.TransactionCl
   ])
   const choices = observations.filter(observation => observation.name === 'ask_user')
     .flatMap(observation => observedChoice(observation.display, observation.args))
-  const choice = latestDirectionChoice(choices, taskSpecSchema.safeParse(original.spec).data?.scope.novelInitializationProtocol === 2)
+  const scope = taskSpecSchema.safeParse(original.spec).data?.scope
+  const choice = latestDirectionChoice(choices, scope?.novelInitializationProtocol === 2)
   if (choice && declined(choice.answer)) return { status: 'declined', missing: [] }
   const writes: Record<string, unknown> = {}
   for (const observation of observations) {
@@ -177,6 +203,24 @@ export async function readNovelInitializationCompletion(db: Prisma.TransactionCl
     const fields = asRecord(observation.args)
     if (!fields) continue
     for (const field of ['title', 'summary', 'tags']) if (fields[field] !== undefined) writes[field] = fields[field]
+  }
+  const baseline = scope?.novelSetupBaseline
+  if (baseline) {
+    const current = novel && novelSetupBaseline(novel)
+    const retained: string[] = [], written: string[] = [], missing: string[] = []
+    for (const [field, label] of [['title', '书名'], ['summary', '简介'], ['tags', '标签']] as const) {
+      const value = writes[field]
+      if (baseline[field]) {
+        if (current?.[field] === baseline[field] && value === undefined) retained.push(label)
+        else missing.push(label)
+      } else if (current?.[field] && (field === 'summary'
+        ? typeof value === 'string' && value.trim() === novel?.summary
+        : Array.isArray(value) && JSON.stringify([...new Set(value.map(tag => String(tag).trim()).filter(Boolean))]) === JSON.stringify(novel?.tagNames))) {
+        written.push(label)
+      } else missing.push(label)
+    }
+    if (!novel || missing.length) return { status: 'incomplete', missing }
+    return { status: 'complete', title: novel.displayTitle?.trim() || novel.title, missing: [], retained, written }
   }
   const missing = [
     !novel?.displayTitle?.trim() || typeof writes.title !== 'string' || writes.title.trim() !== novel.title ? '书名' : '',
@@ -202,7 +246,7 @@ async function hasSameTaskPlaceholderRename(db: Prisma.TransactionClient, ctx: T
 }
 
 export async function assertNovelMetadataIntent(db: Prisma.TransactionClient, ctx: ToolContext, novel: NovelMetadata):
-  Promise<{ completeInitialization: boolean; canOmitTitle?: boolean } & ReturnType<typeof setupPreferences>> {
+  Promise<{ completeInitialization: boolean; canOmitTitle?: boolean; baseline?: SetupBaseline } & ReturnType<typeof setupPreferences>> {
   const original = await readOriginalTaskRequest(db, ctx)
   assertFreshPlanSetup(ctx, original.spec)
   const spec = taskSpecSchema.safeParse(original.spec).data
@@ -213,7 +257,11 @@ export async function assertNovelMetadataIntent(db: Prisma.TransactionClient, ct
   if (original.prompt && isExplicitNovelMetadataRequest(original.prompt)) {
     const choice = await readDirectionChoice(db, ctx, original)
     if (choice && declined(choice.answer)) throw new DataAccessError(409, 'NOVEL_DIRECTION_REQUIRED', '作者已选择暂不初始化，未覆盖作品信息。')
-    return { completeInitialization, ...setupPreferences(original.prompt, choice) }
+    const baseline = spec?.scope.novelSetupBaseline
+    if (baseline && (!completeInitialization || spec?.scope.novelId !== ctx.novelId || novelSetupBaseline(novel)?.source !== baseline.source)) {
+      throw new DataAccessError(409, 'METADATA_BASELINE_REQUIRED', '原书资料已变化，本次未修改，请核对最新内容，勿覆盖他人编辑。')
+    }
+    return { completeInitialization, baseline, ...setupPreferences(original.prompt, choice) }
   }
   if (original.prompt && isNovelDirectionSetup(original.prompt) && spec?.scope.novelInitializationTarget !== 'existing') {
     const empty = isEmptyNovelMetadata(novel)

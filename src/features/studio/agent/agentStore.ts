@@ -307,6 +307,8 @@ type AgentStoreState = {
   textRevealTargets: Record<string, string>
   motionAfterSeq: number | null
   trackLocalRequestTiming: boolean
+  /** Only a start or explicit continuation admitted from this view may request a missing suggestion. */
+  localAdmission: boolean
   resumeAwaitingOutput: boolean
   inPlaceResumeRunId?: string
   liveToolCallIds: ReadonlySet<string>
@@ -747,6 +749,15 @@ export function readSessionMessagesCache(sessionId: string): AgentUIMessage[] | 
   return sessionMessagesCache.get(sessionId)?.messages ?? null
 }
 
+/** Signing out must not save the departing transcript into the window-switch cache. */
+export function clearAgentAccountState() {
+  authorTextStreams.clear()
+  restoredMessageReplay.clear()
+  sessionMessagesCache.clear()
+  useAgentStore.setState(useAgentStore.getInitialState(), true)
+  useOutgoingMessages.setState(useOutgoingMessages.getInitialState(), true)
+}
+
 export const useAgentStore = create<AgentStoreState>((set, get) => ({
   runId: null,
   runGoalId: null,
@@ -791,6 +802,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   textRevealTargets: {},
   motionAfterSeq: null,
   trackLocalRequestTiming: false,
+  localAdmission: false,
   resumeAwaitingOutput: false,
   liveToolCallIds: new Set<string>(),
   liveToolReceiptIds: new Set<string>(),
@@ -900,6 +912,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       textRevealTargets: {},
       motionAfterSeq: 0,
       trackLocalRequestTiming: true,
+      localAdmission: true,
       resumeAwaitingOutput: false,
       inPlaceResumeRunId: undefined,
       liveToolCallIds: new Set<string>(),
@@ -947,6 +960,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       textRevealTargets: {},
       motionAfterSeq: typeof motionBoundary === 'number' ? motionBoundary : motionBoundary?.historyThrough ?? null,
       trackLocalRequestTiming: typeof motionBoundary === 'number',
+      localAdmission: typeof motionBoundary === 'number' || motionBoundary?.explicitResume === true || Boolean(questionSourceRunId),
       resumeAwaitingOutput: typeof motionBoundary === 'number' || motionBoundary?.explicitResume === true,
       inPlaceResumeRunId: typeof motionBoundary === 'number' && (state.runId === runId || state.resumeableRunId === runId) ? runId : undefined,
       liveToolCallIds: new Set<string>(),
@@ -1009,6 +1023,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       textRevealTargets,
       motionAfterSeq: null,
       trackLocalRequestTiming: false,
+      localAdmission: false,
       resumeAwaitingOutput: false,
       inPlaceResumeRunId: undefined,
       liveToolCallIds: new Set<string>(),
@@ -1142,6 +1157,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       textRevealTargets: {},
       motionAfterSeq: null,
       trackLocalRequestTiming: false,
+      localAdmission: false,
       resumeAwaitingOutput: false,
       inPlaceResumeRunId: undefined,
       liveToolCallIds: new Set<string>(),

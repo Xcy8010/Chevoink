@@ -1,4 +1,4 @@
-import { command, fixture, receipt } from './ink-assistant.fixture.js'
+import { command, fixture, origin, receipt } from './ink-assistant.fixture.js'
 import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { noAction, project } from './ink-assistant-personal.fixture.js'
 import type { Prisma } from '@prisma/client'
@@ -13,13 +13,13 @@ const fake = vi.hoisted(() => ({
 vi.mock('../../api/lib/app-releases.js', () => ({ hasAgentPersonalizationCapability: fake.available }))
 vi.mock('../../api/lib/agent/personalization.js', () => ({
   readPersonalizationRules: fake.rules, listPersonalizationMemories: fake.list,
-  getAgentPersonalization: fake.settings, getPersonalizationMemoryEpoch: fake.epoch,
+  getAgentPersonalization: fake.settings,
   createPersonalizationMemory: fake.save, patchAgentPersonalization: fake.patch, clearPersonalizationMemories: fake.erase,
   deletePersonalizationMemory: fake.remove, restorePersonalizationMemory: fake.restore, updatePersonalizationMemory: fake.edit,
 }))
 
 const at = Date.parse('2026-12-29T00:01:00Z')
-const tx = {} as Prisma.TransactionClient
+const tx = { agentPersonalization: { findUnique: fake.epoch } } as unknown as Prisma.TransactionClient
 const owner = 'author'
 const row = { id: 'private-id', revision: 2, text: '喜欢短句', pinned: false, recoveryUntil: null }
 const archived = { ...row, id: 'old-id', text: '喜欢倒叙', recoveryUntil: '2027-01-10T12:00:00Z' }
@@ -40,7 +40,7 @@ beforeEach(() => {
   fake.rules.mockResolvedValue([])
   fake.settings.mockResolvedValue({ revision: 4, settings: { memoryEnabled: true } })
   fake.list.mockResolvedValue(snapshot)
-  fake.epoch.mockResolvedValue(2)
+  fake.epoch.mockResolvedValue({ memoryEpoch: 2, memoryEpochChangedAt: null })
 })
 
 it.each(['我的全局记忆都有哪些', '查看我已保存的全局记忆', '查看创作区保存的记忆', '看看创作区全局记忆的内容',
@@ -88,6 +88,32 @@ it('uses owner-supplied text only, leaves disabled memory off and never modifies
   expect(fake.patch).not.toHaveBeenCalled()
   expect((await ask('开启全局记忆', 'toggle', { enabled: true })).changed).toBe(true)
   expect(fake.patch).toHaveBeenCalledWith(owner, { memoryEnabled: true, expectedRevision: 5 }, tx)
+})
+
+it.each([0, 1])('rejects a late save after deletion or a toggle cycle, even in the same millisecond (+%i)', async delta => {
+  fake.epoch.mockResolvedValue({ memoryEpoch: 3, memoryEpochChangedAt: new Date(origin + delta) })
+  const save = () => ask('记住我喜欢倒叙', 'save', { text: '我喜欢倒叙' })
+  expect(await save()).toMatchObject({ error: 'conflict' })
+  expect(fake.save).not.toHaveBeenCalled()
+  fake.epoch.mockResolvedValue({ memoryEpoch: 3, memoryEpochChangedAt: new Date(origin - 1) })
+  expect((await save()).changed).toBe(true)
+  expect(fake.save).toHaveBeenCalledOnce()
+})
+
+it('cannot reopen Studio memory from an older in-flight request after another device closed it', async () => {
+  fake.settings.mockResolvedValue({ revision: 6, settings: { memoryEnabled: false } })
+  fake.epoch.mockResolvedValue({ memoryEpoch: 3, memoryEpochChangedAt: new Date(origin + 100) })
+  expect(await ask('开启全局记忆', 'toggle', { enabled: true })).toMatchObject({ error: 'conflict' })
+  expect(fake.patch).not.toHaveBeenCalled()
+})
+
+it('rejects a save confirmed against a superseded memory epoch even if the profile revision is unchanged', async () => {
+  fake.rules.mockResolvedValue([{ toolName: 'account_memory_save', permission: 'ask' }])
+  const pending = await ask('请保存我喜欢留白', 'save', { text: '我喜欢留白' })
+  expect(pending.confirm).toBeDefined()
+  fake.epoch.mockResolvedValue({ memoryEpoch: 3, memoryEpochChangedAt: null })
+  expect(await decide(pending)).toMatchObject({ error: 'conflict' })
+  expect(fake.save).not.toHaveBeenCalled()
 })
 
 it('requires a separate owner action before disabling and does not infer clearance from a generic yes or an expired token', async () => {

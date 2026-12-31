@@ -12,13 +12,18 @@ type Props = { chapter?: InkSituation['chapter']; setting?: string; phone?:boole
 export function InkWorkspace({ chapter, setting, phone, onOpen, onSettings, sessionId, workspace, onFollow, prewarm }: Props) {
   const ink = useInk()
   const binding = ink?.binding
+  // A backdrop restored for navigation does not identify the author's
+  // current session, chapter, selection or editable task settings.
+  const current = !ink?.full && !!ink?.novelId && (!workspace || workspace.novelId === ink.novelId && workspace.owner === ink.owner)
+  const task = current && (!workspace || workspace.ready && workspace.sessionId === sessionId) ? sessionId : undefined
   useLayoutEffect(() => {
     if (!binding) return
-    const hooks = { open: onOpen, settings: onSettings, sessionId, chapter, setting, follow: onFollow }
+    const hooks = { open: onOpen, settings: onSettings, follow: onFollow,
+      ...(current && { sessionId: task, chapter, setting }) }
     binding.current = hooks
     return () => { if (binding.current === hooks) binding.current = null }
-  }, [binding, onOpen, onSettings, sessionId, chapter, setting, onFollow])
-  const controls = binding && workspace && <InkWindowControls binding={binding} source={workspace}/>
+  }, [binding, current, onOpen, onSettings, task, chapter, setting, onFollow])
+  const controls = current && binding && workspace && <InkWindowControls binding={binding} source={workspace}/>
   const parked = !!prewarm && !ink?.full && !!ink?.identity?.profile && !ink.mini
   if (!ink || !ink.full && !parked) return controls ?? null
   return <>{controls}<div id="ink-studio-outlet" data-pocket-parked={parked ? '' : undefined} ref={node => { if (node) node.inert = parked }} aria-hidden={parked || undefined} className="absolute inset-0 z-10 overflow-hidden bg-[var(--studio-canvas)]">

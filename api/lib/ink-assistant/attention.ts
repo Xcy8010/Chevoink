@@ -1,3 +1,5 @@
+import { contactWindow } from './contact-policy.js'
+import { contextRevision } from './archive.js'
 import { dialogueCopy } from './conversation-copy.js'
 import { memoryRead, startTrace } from './run-trace.js'
 import { createHash } from 'node:crypto'
@@ -10,6 +12,7 @@ import type { InkStore, Observation, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
 
 export type ChapterSignal = {
+  queueId?: string
   novelId: string
   chapterId: string
   savedAt: number
@@ -82,12 +85,18 @@ function observationDraft(text: string, watches: Watch[], facts: string[][], tar
 // The caller is the trusted Studio event consumer. No arbitrary prompt,
 // passage, author-supplied importance flag or external recipient is accepted.
 export async function planObservation(store: InkStore, studio: StudioBridge, model: InkModel, policy: Policy,
-  owner: string, signal: ChapterSignal, now: number) {
+  owner: string, signal: ChapterSignal, now: number, clock: () => number = () => now) {
   const { novelId, chapterId, savedAt, epoch } = signal
   if (!Number.isSafeInteger(savedAt) || savedAt > now || now - savedAt > 30 * 60000) return null
-  return store.locked(owner, async tx => {
+  const snapshot = await store.locked(owner, async tx => {
     const a = tx.account
-    if (epoch !== a.epoch || !a.profile || a.observedAt && now - a.observedAt < windowMs) return null
+    if (signal.queueId) {
+      const queued = a.queuedObservation
+      if (!queued || queued.lease !== signal.queueId || queued.next <= now || hasActiveRequest(a.budget) ||
+          hasActiveRequest(a.platform.budget) || a.platform.proof) return null
+      if (queued.revision !== contextRevision(a) || a.pendingInsight) return null
+    }
+    if (epoch !== a.epoch || !a.profile || !contactWindow(a, now) || a.observedAt && now - a.observedAt < windowMs) return null
     const setting = a.bookAttention?.find(rule => rule.novelId === novelId)
     if (setting && (setting.muted || savedAt <= setting.since)) return null
     deferUnknown(a)
@@ -95,7 +104,7 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
     if (hasActiveRequest(a.budget) || a.platform.budget.hold) return null
     // "Tell me when this run finishes" is checked against its queue
     // receipt. It must never trigger a paid reading of chapter contents.
-    const interests = a.agreements.filter(w => w.kind === 'watch' && !w.follow && w.novelId === novelId)
+    const interests = a.agreements.filter(w => w.kind === 'watch' && !w.follow && !w.milestone && w.novelId === novelId)
     if (signal.reason === 'watched' && !interests.length) return null
     if (signal.reason === 'revision' && (savedAt <= (a.observationsAfter ?? 0) ||
       !interests.length && (a.assistantMemoryDisabled || !a.notes.some(n => n.scope.kind === 'work' && n.scope.novelId === novelId && n.updated < savedAt)))) return null
@@ -106,21 +115,44 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
     const hex = digest(JSON.stringify(['saved', owner, novelId, chapterId, savedAt]))
     const id = [hex.slice(0, 8), hex.slice(8, 12), '5' + hex.slice(13, 16), 'a' + hex.slice(17, 20), hex.slice(20, 32)].join('-')
     if (await tx.issued(id) || await tx.entry(id)) return null
-    const chapter = await studio.chapter(owner, signal)
-    if (!chapter) return null
-    const tariff = await model.current()
-    if (!tariff) return null
-    const started = performance.now()
-    const confirmed = a.assistantMemoryDisabled ? [] : await relevantNotes(studio, owner, a.notes, chapter.text, novelId, 5, true)
-    const readMs = Math.round(performance.now() - started)
-    const facts = confirmed.map(n => [n.label, Array.from(n.value).slice(0, 150).join('')])
-    const bounded = observationDraft(chapter.text, watchTopics(interests, chapter.text, savedAt), facts, tariff, pool.free)
-    if (!bounded) return null
-    const { draft, length, watchIds, factCount } = bounded
-    const { ceiling } = draft
-    if (!reserve(a.platform.budget, { request: id, epoch, version: a.version, started: now, plan, cap: pool.cap,
+    return { id, hex, plan, pool, interests, version: a.version, revision: contextRevision(a),
+      notes: a.assistantMemoryDisabled ? null : a.notes }
+  })
+  if (!snapshot) return null
+  // No owner lock during source reads, tariff lookup or prompt preparation.
+  // Recheck the original snapshot and available funds before reserving.
+  const { id, hex, plan, pool, interests, notes } = snapshot
+  const chapter = await studio.chapter(owner, signal)
+  if (!chapter) return null
+  const tariff = await model.current()
+  if (!tariff) return null
+  const started = performance.now()
+  const confirmed = !notes ? [] : await relevantNotes(studio, owner, notes, chapter.text, novelId, 5, true)
+  const readMs = Math.round(performance.now() - started)
+  const facts = confirmed.map(n => [n.label, Array.from(n.value).slice(0, 150).join('')])
+  const bounded = observationDraft(chapter.text, watchTopics(interests, chapter.text, savedAt), facts, tariff, pool.free)
+  if (!bounded) return null
+  const { draft, length, watchIds, factCount } = bounded
+  const { ceiling } = draft
+  // The save timestamp deduplicates transport retries. The actual bounded
+  // evidence deduplicates no-op saves even after cooldown and restarts.
+  const evidenceKey = digest(JSON.stringify([owner, epoch, novelId, chapterId, watchIds, draft.messages]))
+  return store.control(owner, async tx => {
+    const a = tx.account
+    const at = clock()
+    if (a.observedEvidence?.includes(evidenceKey) || at - savedAt > 1800000 || at < savedAt || epoch !== a.epoch || !a.profile ||
+        a.version !== snapshot.version || !contactWindow(a, at) || contextRevision(a) !== snapshot.revision ||
+        a.observedAt && at - a.observedAt < windowMs || hasActiveRequest(a.budget) ||
+        a.platform.budget.hold || !dialogueCapacity(a.budget, plan, policy, at).free ||
+        await tx.issued(id) || await tx.entry(id)) return null
+    if (signal.queueId) {
+      const queued = a.queuedObservation
+      if (queued?.lease !== signal.queueId || queued.next <= at || a.pendingInsight) return null
+      delete a.queuedObservation
+    }
+    if (!reserve(a.platform.budget, { request: id, epoch, version: a.version, started: at, plan, cap: pool.cap,
       pool: 'proactive', ceiling, tariff }, policy)) return null
-    const check: Observation = { novelId, chapterId, savedAt, digest: digest(chapter.text), length,
+    const check: Observation = { evidenceKey, received: a.inbox?.received ?? 0, novelId, chapterId, savedAt, digest: digest(chapter.text), length,
       ...(watchIds.length && { watchIds }) }
     await tx.issue(id)
     const entry: RecordEntry = { turn: { id, at: new Date(now).toISOString(), reply: { text: '' } }, epoch, version: a.version,
@@ -129,7 +161,6 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
     if (!a.assistantMemoryDisabled) memoryRead(entry, readMs)
     includeNoteSources(entry, confirmed.slice(0, factCount))
     await tx.save(entry)
-    a.observedAt = now
     return { id, draft }
   })
 }

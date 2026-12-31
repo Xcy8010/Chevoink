@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { InkContext, type InkSessionState } from '@/features/ink-assistant/ink-context'
 import type { ComponentProps } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -7,6 +8,24 @@ import type { Novel } from '../../shared/contracts'
 import { useAgentStore } from '@/features/studio/agent/agentStore'
 import { useShellStore } from '@/store/useShellStore'
 import { markAgentSessionRead, rememberAgentNotice } from '@/features/notifications/agent-unread'
+
+it('keeps global Ink above scrolling works and releases only the visual book selection', () => {
+  const view = (full: boolean) => <InkContext.Provider value={{ full, unread: 0, identity: { profile: { name: 'Nova' } } } as InkSessionState}>
+    <Fixture currentNovelId="n" />
+  </InkContext.Provider>
+  const result = render(view(true))
+  const selected = () => screen.getByText('海边').closest('button')!.classList.contains('text-[var(--text-primary)]')
+  expect(selected()).toBe(false)
+  expect(screen.getByText('Nova').closest('button')?.getAttribute('aria-current')).toBe('page')
+  const list = screen.getByText('海边').closest('.overflow-y-auto')
+  expect(list).toBeTruthy()
+  const actions = screen.getByText('Nova').closest<HTMLElement>('[data-studio-work-actions]')!
+  expect(list?.contains(actions)).toBe(false)
+  for (const item of ['作品', '新对话', 'Nova']) expect(within(actions).getByText(item)).toBeTruthy()
+  expect(list?.contains(screen.getByRole('button', { name: '新建作品' }))).toBe(false)
+  result.rerender(view(false))
+  expect(selected()).toBe(true)
+})
 
 const remote = vi.hoisted(() => ({ items: [] as unknown[], draft: false }))
 vi.mock('@tanstack/react-query', () => ({

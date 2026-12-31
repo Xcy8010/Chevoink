@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { InkComposer } from '@/features/ink-assistant/InkComposer'
 import { useShellStore } from '@/store/useShellStore'
 import { inkApi } from '@/features/ink-assistant/ink-client'
+import { inkVisits } from '@/features/ink-assistant/ink-situation'
 import { InkContext, type InkSessionState } from '@/features/ink-assistant/ink-context'
 import { useInkThread, type InkThread } from '@/features/ink-assistant/use-ink-thread'
 import { useInkDraftScope } from '@/features/ink-assistant/thread/use-ink-draft'
@@ -15,6 +16,7 @@ import { useMessageSequence } from '@/features/ink-assistant/thread/use-message-
 import { prepareArrival } from '@/features/ink-assistant/thread/message-motion'
 import { transcript } from '@/features/ink-assistant/thread/transcript'
 import type { InkCommand, InkReply, InkSource, InkTurn, InkView } from '../../shared/contracts/ink-assistant'
+import { inkCommand } from '../../shared/contracts/ink-assistant'
 
 const at = '2026-12-27T12:00:00.000Z'
 const first = { id: 'first', at, reply: { text: '在呢。' } }
@@ -31,6 +33,8 @@ function deferred<T>() {
 }
 
 function session() {
+  const visits = inkVisits()
+  let route: ReturnType<typeof visits.route> | undefined
   let current!: InkThread
   let page = head()
   let replyTo: InkSource | undefined
@@ -52,7 +56,9 @@ function session() {
   }
   function Host({ owner, epoch, full }: { owner: string; epoch: number; full: boolean }) {
     const draft = useInkDraftScope(owner, epoch)
-    const value = { owner, draft, identity: head(epoch), refresh, updated, full, binding: { current: null } } as unknown as InkSessionState
+    const value = { owner, draft, identity: head(epoch), refresh, updated, full, mini: !full,
+      novelId: route?.novelId, binding: route?.binding ?? { current: null },
+      situation: route && (() => route!.situation(!full)) } as unknown as InkSessionState
     return createElement(QueryClientProvider, { client }, createElement(InkContext.Provider, { value },
       createElement(Window, { key: owner + epoch + full })))
   }
@@ -84,7 +90,15 @@ function session() {
     }
     ui.rerender(createElement(Host, { owner, epoch, full: true }))
   }
-  return { requests, type, send, input, echo, publish, change, refresh, client, read,
+  function visit(path: string, full: boolean, sessionId?: string, setting?: string) {
+    if (full) visits.fromPet()
+    route = visits.route(path, full)
+    route.visit()
+    if (sessionId) route.binding.current = { open: vi.fn(), settings: vi.fn(), sessionId, setting,
+      chapter: { id: 'ch-' + sessionId, savedAt: 123, start: 4, end: 9 } }
+    ui.rerender(createElement(Host, { owner: 'writer', epoch: 1, full }))
+  }
+  return { requests, type, send, input, echo, publish, change, visit, refresh, client, read,
     target: (source?: InkSource) => { replyTo = source },
     current: () => current, messages: () => current.turns.map(t => t.message).filter(Boolean) }
 }
@@ -114,6 +128,64 @@ afterEach(() => {
 })
 
 describe('independent assistant messages', () => {
+  it('snapshots the real popup, sheds workspace bindings on expansion, and uses the new page on return', () => {
+    vi.stubGlobal('innerWidth', 390)
+    const ui = session()
+    const payload = (i: number) => JSON.parse(JSON.stringify(ui.requests[i].command.action))
+    ui.visit('/studio/novel/old', false, 'task1')
+    ui.send('当前选中的句子')
+    expect(payload(0)).toMatchObject({ novelId: 'old', sessionId: 'task1',
+      situation: { mode: 'window', page: 'editor', chapter: { id: 'ch-task1', savedAt: 123, start: 4, end: 9 } } })
+    ui.type('放大后的草稿')
+    ui.visit('/studio/novel/old', true, 'task1', 'appearance')
+    expect(ui.input().value).toBe('放大后的草稿')
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    expect(payload(1).surface).toBe('narrow')
+    expect(payload(1).situation).toEqual({ mode: 'full', page: 'assistant', entry: 'pet' })
+    expect(payload(1)).not.toHaveProperty('novelId')
+    expect(payload(1)).not.toHaveProperty('sessionId')
+    ui.target(question)
+    ui.send('读一下这条引用')
+    expect(payload(2)).toMatchObject({ replyTo: question, situation: { mode: 'full', page: 'assistant' } })
+    ui.target()
+    ui.visit('/studio/novel/new', false, 'task2')
+    ui.send('当前文稿')
+    expect(payload(3)).toMatchObject({ novelId: 'new', sessionId: 'task2',
+      situation: { mode: 'window', page: 'editor', chapter: { id: 'ch-task2' } } })
+    ui.visit('/community', false)
+    ui.send('现在在哪')
+    expect(payload(4).situation).toMatchObject({ mode: 'window', page: 'community' })
+    expect(payload(4).situation).not.toHaveProperty('recent')
+    expect(payload(4)).not.toHaveProperty('novelId')
+    expect(payload(4)).not.toHaveProperty('sessionId')
+  })
+
+  it('retains an explicitly selected chapter and document without the background work', () => {
+    const ui = session()
+    ui.visit('/studio/novel/old', true, 'task1')
+    const document = { name: '提示.md', text: '保留原设定' }
+    const contextRefs = [{ kind: 'chapter' as const, id: 'selected', novelId: 'new', offset: 0, version: 'v2' }]
+    act(() => { expect(ui.current().send({ kind: 'chat', text: '照此核对', document, contextRefs })).toBe(true) })
+    const packet = inkCommand.parse(JSON.parse(JSON.stringify(ui.requests[0].command)))
+    expect(packet.action).toMatchObject({ document, contextRefs, situation: { mode: 'full', page: 'assistant' } })
+    expect(packet.action).not.toHaveProperty('novelId')
+    expect(packet.action).not.toHaveProperty('sessionId')
+  })
+
+  it('keeps the original popup request on retry and scopes a full-page quick reply to its explicit source', async () => {
+    const ui = session()
+    vi.spyOn(inkApi, 'status').mockResolvedValue({ text: '', absent: true })
+    ui.visit('/studio/novel/old', false, 'task1')
+    ui.send('刚才画线的部分')
+    const before = structuredClone(ui.requests[0].command)
+    await act(async () => ui.requests[0].fail())
+    ui.visit('/studio/novel/new', true, 'task2')
+    await act(async () => { ui.current().retry!() })
+    expect(ui.requests[1].command).toEqual(before)
+    act(() => { expect(ui.current().send({ kind: 'chat', text: '继续', replyTo: question })).toBe(true) })
+    expect(ui.requests[2].command.action).toMatchObject({ replyTo: question, situation: { mode: 'full', page: 'assistant' } })
+  })
+
   it('renders every delivery in the same real snapshot immediately without inventing waiting dots or timers', () => {
     vi.useFakeTimers()
     const panel = paper()

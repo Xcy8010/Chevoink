@@ -40,6 +40,7 @@ export type ToolRuntime = {
   quoteTargets?: string[]
   active?: string[]
   discussion?: DiscussionBinding
+  discussionUnresolved?: true
   discussionWithdrawn?: true
   memory?: MemoryTurn
   personalLabels?: { version: number; labels: string[] }
@@ -68,6 +69,7 @@ export type ToolRuntime = {
 
 export const toolRegistry: InkTool[] = [...identityTools, ...personalTools, ...actionTools, ...deviceTools, assistantMessage]
 const byName = new Map(toolRegistry.map(tool => [tool.definition.function.name, tool]))
+const letterName = 'assistant_letter_prepare'
 const groups = [...new Set(toolRegistry.map(t => t.group))]
 const core = ['assistant_profile_get', 'assistant_profile_update', 'assistant_look_update', 'user_address_preference_update']
 const taskModes = { watch: 'write', pause: 'confirm', resume: 'confirm', supplement: 'confirm' }
@@ -88,7 +90,7 @@ function capability(name: string, ctx: ToolContext) {
 }
 
 const catalog = inkTool('ink_tools', '目录',
-  '只加载工具，不会执行。空参数列目录，names 传英文工具名，groups 传中文组名。下轮直接调用已加载的函数，勿重复加载。read 查询、write 直接写入、confirm 只发起本人确认。' +
+  '封面默认排版查 platform_help 的 writing，生图拟稿用 image_prepare 的 cover.design。只加载工具，不会执行。空参数列目录，names 传英文工具名，groups 传中文组名。下轮直接调用已加载的函数，勿重复加载。read 查询、write 直接写入、confirm 只发起本人确认。' +
   '伙伴记忆是你自己的长期记忆，含用户的写作偏好和按作品区分的设定。创作偏好、创作区全局记忆仅供另一位写作助手使用。区分用户让谁记住、给谁改设置。' +
   groups.map(group => group + ' ' + toolRegistry.filter(t => t.group === group).map(t => t.definition.function.name).join(' ')).join('；'),
   z.strictObject({ groups: z.array(z.enum(['创作', ...groups])).max(3).optional(), names: z.array(z.string().max(64)).max(8).optional() }),
@@ -260,8 +262,8 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
   const taskPage = taskReads.some(r => r.page)
   const taskGap = taskReads.some(r => !r.page && (steps[r.index].state === 'ok' || results.has('ink_find:' + steps[r.index].target)))
   const pendingEmpty = taskReads.some(r => r.pendingEmpty)
-  const taskLimit = !taskPage ? '这次未能核实创作任务历史。' : taskGap ?
-    '只核实了部分创作任务历史，其他记录还没查清。' : '本次查询只覆盖所选范围内的任务记录。'
+  const taskLimit = !taskPage ? '创作任务历史 · 未核实' : taskGap ?
+    '创作任务历史 · 仅部分记录已核实' : '创作任务历史 · 仅限所选范围'
   let correctedTaskHistory = false
   const privateProgress = entry.tools?.private && entry.tools.steps.some(step => step.name === 'studio_progress')
   const normalize = (value: string) => value.normalize('NFKC').replace(/[\s*「」“”『』_]/gu, '')
@@ -386,17 +388,17 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
     if (state === 'ok' && reported.has(name) && !paired) return []
     if (name === 'assistant_memory_toggle' && correctedMemory && memory && state !== 'unknown') {
       if (safe.some(s => memoryStatus(s, facts, succeeded.has(name)) && /关闭|关掉|开启|打开|启用/u.test(s))) return []
-      return [memory.enabled ? '小墨记忆目前开启。' : '小墨记忆目前已关闭。']
+      return [memory.enabled ? '小墨记忆 · 已开启' : '小墨记忆 · 已关闭']
     }
     if (name === 'assistant_memory_forget' && state === 'ok') {
       if (safe.some(s => memoryStatus(s, facts, succeeded.has('assistant_memory_toggle')) && /删|移除|忘记/u.test(s))) return []
-      return ['已核实删除一条记忆。']
+      return memory?.removed.length ? ['记忆 · 已删除 ' + memory.removed.length + ' 条'] : ['删除记忆 · 结果待核对']
     }
     if (name === 'assistant_memory_save' && state === 'ok' && facts?.saved && !unresolved) {
-      return savedBody ? [] : [facts.saved.replaced ? '已更正原来的那条记忆。' : '已保存一条新记忆。']
+      return savedBody ? [] : [facts.saved.replaced ? '记忆 · 已更正' : '记忆 · 已新增']
     }
     if (name === 'reminder_reschedule' && state === 'ok' && correctedReminder && facts?.reminder) {
-      return ['提醒已改期，时间以这张提醒卡为准。']
+      return ['提醒 · 已改期']
     }
     if (identityLines.length && (name === 'assistant_profile_update' || name === 'user_address_preference_update')) return []
     const fields = name === 'assistant_profile_update' && state === 'ok' ? profileFields : undefined
@@ -404,42 +406,46 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
       name === 'assistant_profile_update' && state !== 'ok' ? '伙伴名字' : subjects[name] ?? byName.get(name)?.group
     const source = steps.find(s => s.name === name && s.state === state && (s.target ?? 0) === Number(target))
     if (name === 'ink_find' && historyFailed && source?.subject === 'memory' && state === 'failed') {
-      return [historyPartial ? '只核实了部分对话，其他记录暂时没能查清。' : '这次没能核实之前的对话。']
+      return [historyPartial ? '历史对话 · 仅部分记录已核实' : '历史对话 · 未核实']
     }
     if (state === 'failed' && (name === 'ink_find' || name === 'ink_studio')) {
       if (name === 'ink_find' && taskTargets.has(Number(target)) && source?.error !== 'denied') return [taskLimit]
-      return [source?.error === 'denied' ? '有些资料未获准查看。' : '部分查询没能完成。']
+      return [source?.error === 'denied' ? '资料查询 · 未获准' : '资料查询 · 未完成']
     }
     // Keep a private card's own explanation. It is not proof of approval.
     if (!label || state === 'pending' && (pending.has(name) || entry.tools?.presentation?.component?.kind === 'target' ||
         entry.tools?.private && entry.tools.presentation?.text)) return []
     if (state === 'pending') return [label + ' · 暂无有效确认']
-    if (name === 'user_address_preference_update' && state === 'ok' && !address) return ['现在无法核实私人称呼。']
-    if (name === 'assistant_profile_update' && fields?.has('name') && identity && results.size === 1) return ['好，那我以后就叫「' + identity.name + '」了。']
-    if (name === 'assistant_look_update' && state === 'ok' && identity && results.size === 1) return ['换成' + inkLookLabel(identity.look) + '了。']
-    if ((name === 'assistant_profile_update' || name === 'assistant_look_update') && results.size === 1 && state !== 'ok')
-      return [state === 'unknown' ? '我还不能确定这次修改是否成功。' : '这次没改成。']
+    if (name === 'user_address_preference_update' && state === 'ok') {
+      if (!address) return ['私人称呼 · 未核实']
+      if (!unresolved && results.size === 1) return confirmedIdentity(undefined, address)
+    }
+    if (name === 'assistant_profile_update' && fields?.has('name') && identity && results.size === 1) return confirmedIdentity(identity.name)
+    if (name === 'assistant_look_update' && state === 'ok' && identity && results.size === 1) return ['伙伴形象 · ' + inkLookLabel(identity.look)]
     const scoped = [...results.keys()].filter(id => id.startsWith(name + ':')).length > 1
     const detail = fields?.size === 1 && fields.has('name') ? '（仅名字）' + (identity?.name ?? '') : ''
     return [label + (scoped && !fields ? ' ' + target : '') + ' · ' + states[state] + detail]
   })
   if (correctedTaskHistory) lines.push(taskLimit)
   if (correctedName && identity && !reported.has('assistant_profile_update') && !succeeded.has('assistant_profile_update') &&
-      !unresolvedTools.has('assistant_profile_update')) lines.push('当前伙伴显示名：' + identity.name)
+      !unresolvedTools.has('assistant_profile_update')) lines.push(...confirmedIdentity(identity.name))
   if (correctedMemory && memory && ![...results.keys()].some(k => k.startsWith('assistant_memory_toggle:')) &&
       (withdrawn || steps.some(s => s.name === 'assistant_memory_toggle'))) {
-    lines.push(memory.enabled ? '小墨记忆目前开启。' : '小墨记忆目前已关闭。')
+    lines.push(memory.enabled ? '小墨记忆 · 已开启' : '小墨记忆 · 已关闭')
   }
   if (disputedRemoval && !memory?.removed.length && !steps.some(s => s.name === 'assistant_memory_forget')) {
-    lines.push('这次没有删除记忆的回执。')
+    lines.push('删除记忆 · 无回执')
   }
   const answer = [...identityLines, safe.join('').trim(), incorrectCount && '全库作品 ' + books + ' 本',
     ...new Set(lines)].filter(Boolean).join('\n')
-  return answer || (entry.tools?.presentation?.component || entry.tools?.presentation?.text ? '' : '这次操作没有可核实的成功回执。')
+  return answer || (entry.tools?.presentation?.component || entry.tools?.presentation?.text ? '' : '操作结果 · 无成功回执')
 }
 
 export function presentTools(entry: RecordEntry, generated: InkReply, transportFailure = false): InkReply {
   const effects = entry.tools?.presentation
+  // A sealed offer carries only the server's receipt. Never merge prose,
+  // suggestions or reactions from the model that wrote the letter.
+  if (entry.actionOffer?.action.kind === 'letter') return effects ?? { text: '', delivery: 'unanswered' }
   if (!effects) return generated
   if (transportFailure) return { ...generated,
     ...(effects.memoryChanged && { memoryChanged: true }),
@@ -462,8 +468,9 @@ export function presentTools(entry: RecordEntry, generated: InkReply, transportF
 }
 
 function operationKey(name: string, args: unknown) {
-  return JSON.stringify([name, args], (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+  const key = JSON.stringify([name, args], (_, v) => v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v)
+  return name === letterName ? createHash('sha256').update(key).digest('hex') : key
 }
 
 const invalid = (error: string): ToolResult => ({ status: 'failed', data: { error } })
@@ -666,6 +673,7 @@ function independentOfDiscussion(call: ToolCall, text: string) {
 export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' | 'runtime' | 'upload'>,
   draft: Draft, calls: ToolCall[], available: number): Promise<Draft | null> {
   const { entry, tx, now } = base
+  if (entry.actionOffer?.action.kind === 'letter') return null
   const review = draft.runtime?.review
   if (review) {
     if (!review.draft.runtime || review.owner !== base.owner || review.epoch !== tx.account.epoch ||
@@ -711,20 +719,27 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     return additionalProperties === false && properties && typeof properties === 'object' && !Object.keys(properties).length
       ? { ...call, function: { name, arguments: '{}' } } : call
   })
-  const messages: Message[] = structuredClone([...draft.messages, { role: 'assistant', content: '', tool_calls: calls }])
+  // Inspect the whole batch before even the first message can be published.
+  // Siblings can echo the draft through arbitrary fields, including choices.
+  // Keep their failed ledger steps, but never forward this batch for review,
+  // device execution or another chat completion, even on malformed input.
+  const letters = calls.filter(call => call.function.name === letterName)
+  const sealed = letters.length > 0
+  const messages: Message[] = sealed ? [] : structuredClone([...draft.messages, { role: 'assistant', content: '', tool_calls: calls }])
   if (runtime.memory && (runtime.memory.owner !== base.owner || runtime.memory.epoch !== tx.account.epoch ||
       runtime.memory.epoch !== entry.epoch || runtime.memory.turn !== entry.turn.id)) return null
   const prior = scope === 'normal' && runtime.prior && !entry.tools?.memoryState?.closed ? await tx.entry(runtime.prior) : undefined
   const ctx: ToolContext = { ...base, runtime, action: runtime.action, prior: prior ?? undefined, upload: draft.image }
   // Never drop a model proposal from the ledger. Only eligible calls can
   // resolve prior objects, trigger a reviewer or reach an executor.
-  const permitted = scope === 'normal' ? calls : calls.filter(({ function: { name, arguments: raw } }) => {
+  const candidates = sealed ? (letters.length === 1 ? letters : []) : calls
+  const permitted = scope === 'normal' ? candidates : candidates.filter(({ function: { name, arguments: raw } }) => {
     const tool = name === 'ink_tools' ? catalog : byName.get(name)
     let args: unknown
     try { args = tool?.normalize(JSON.parse(raw)) } catch { return false }
     return permitsProjection(scope, name, tool?.source ?? 'workspace', args)
   })
-  if (scope !== 'normal') {
+  if (!sealed && scope !== 'normal') {
     const current = messages.at(-1)!.tool_calls!
     for (const [index, call] of calls.entries()) if (!permitted.includes(call)) current[index].function.arguments = '{}'
   }
@@ -829,7 +844,8 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     if (eligible && allowed.has(name) && name === 'assistant_memory_save') {
       try { redundant = duplicatePreference(name, byName.get(name)?.normalize(JSON.parse(key))) } catch { /* Executor reports invalid input. */ }
     }
-    const result = redundant ? { unchanged: true as const, data: { changed: false, reason: '本轮同一长期设定由说明工具维护，以该工具回执为准。' } } :
+    const result: ToolResult & { reused?: true } = sealed && !eligible ? invalid('incompatible_context') :
+      redundant ? { unchanged: true as const, data: { changed: false, reason: '本轮同一长期设定由说明工具维护，以该工具回执为准。' } } :
       cached ? { ...reads.get(key)!, reused: true } : await run(ctx, call, allowed, eligible)
     const durationMs = Math.round(performance.now() - started)
     // A previously successful view or ordinal may no longer be eligible.
@@ -845,7 +861,7 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     let targetKey = name
     let input: unknown
     try {
-      const args = JSON.parse(call.function.arguments)
+      const args = sealed && !eligible ? {} : JSON.parse(call.function.arguments)
       input = byName.get(name)?.normalize(args) ?? args
       targetKey = operationKey(name, input)
     } catch { /* Invalid JSON already has a failed tool receipt. */ }
@@ -970,9 +986,17 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     }
     // Only compare successive observations after performing the reads.
     // New matching records or actual writes are progress even on identical calls.
-    const shape = status === 'failed' || result.private || name === 'ink_tools' ? name : targetKey
+    const shape = status === 'failed' || result.private || name === 'ink_tools' ? name :
+      name === assistantMessage.definition.function.name && result.data && typeof result.data === 'object' &&
+        'messageId' in result.data ? name + ':' + result.data.messageId : targetKey
     observations.set(shape, createHash('sha256').update(content).update(String(tx.account.version)).digest('hex'))
     messages.push({ role: 'tool', tool_call_id: call.id, content })
+  }
+  if (sealed) {
+    if (!entry.preparedLetter) {
+      ledger.presentation = combine(ledger.presentation, { text: '定时信件 · 准备失败，未安排投递' })
+    }
+    return null
   }
   // Refresh the identity after a write. The next provider call is made
   // only after the new profile and this round's receipt are committed.

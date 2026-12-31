@@ -10,7 +10,7 @@ import { selectWeightedModelRuntime } from '../model-weighted-routing.js'
 import { freezeWritingScope } from './writing-scope.js'
 import { enableAgentWritingScope } from './agent-writing-scope.js'
 import { readLegacyAttachmentResumeNote } from './legacy-attachment-resume.js'
-import { hasNovelDirectionDelivery, isEmptyNovelMetadata } from './novel-initialization.js'
+import { hasNovelDirectionDelivery, isEmptyNovelMetadata, novelSetupBaseline } from './novel-initialization.js'
 import { isInternalAgentArtifact } from './artifact-visibility.js'
 import { syncBuiltinSkillCatalog } from './skills/service.js'
 import { readAuthorEnded } from './author-ended.js'
@@ -776,7 +776,7 @@ export async function startLoopRunLocked(
       throw new DataAccessError(409, 'MODEL_SELECTION_REQUIRED', '定时任务的已选模型与本次运行不一致，请重新选择模型。')
     }
     const goalAdmission = options.goal ? await admitGoalRun(tx, userId, session.id, session.novelId, options.goal, input.prompt) : null
-    const manuscript = await tx.novel.findFirst({ where: { id: session.novelId, authorId: userId }, select: { manuscriptRevision: true, chapterCount: true, wordCount: true, summary: true, tagNames: true, displayTitle: true } })
+    const manuscript = await tx.novel.findFirst({ where: { id: session.novelId, authorId: userId }, select: { manuscriptRevision: true, chapterCount: true, wordCount: true, title: true, summary: true, tagNames: true, displayTitle: true } })
     if (!manuscript) throw new DataAccessError(404, 'NOVEL_NOT_FOUND', '作品不存在或无权访问。')
     if (chapterId && !await tx.chapter.findFirst({ where: { id: chapterId, authorId: userId, ...activeChapterScope(session.novelId) }, select: { id: true } })) {
       throw new DataAccessError(404, 'CHAPTER_NOT_FOUND', '章节已归档或不属于当前稿件。')
@@ -865,6 +865,7 @@ export async function startLoopRunLocked(
       await syncBuiltinSkillCatalog(tx)
       const volumeCreateIntent = options.humanOrigin === 'http' && !options.goal
         ? await (await import('./volume-create-intent.js')).readVolumeCreateIntent(tx, { userId, novelId: session.novelId, sessionId: session.id, runId: created.id, prompt: input.prompt }) : undefined
+      const baseline = !options.goal && !scheduled ? () => novelSetupBaseline(manuscript) : undefined
       let fresh = buildTaskSpec({ runId: created.id, clientTimeZone: input.clientTimeZone, novelId: session.novelId, chapterId,
         prompt: input.prompt, selection: input.selection, ...(input.selection ? { manuscriptProtocol: 1 } : {}), reviewProtocol: 1, localEditProtocol: 1, continuityEvidenceProtocol: 1,
         // A delayed first goal start retains its creation-time contract. The
@@ -872,7 +873,8 @@ export async function startLoopRunLocked(
         ...(!options.goal || freshGoal?.continuityReportProtocol === 5 ? { continuityReportProtocol: 5 as const } : {}),
         terminalEvidenceProtocol: 2, terminalQuoteAddressProtocol: 1, terminalCoverageProtocol: 2,
         researchAdmission, researchNavigationAdmission: researchAdmission, networkAdmission, authorWritingProtocol: 2, novelInitializationProtocol: 2,
-        novelInitializationTarget: isEmptyNovelMetadata(manuscript) ? 'empty' : 'existing', volumeCreationProtocol: 1, volumeCreateIntent, creativeFreedom, qualityMode: input.qualityMode })
+        novelInitializationTarget: isEmptyNovelMetadata(manuscript) ? 'empty' : 'existing', novelSetupBaseline: baseline,
+        volumeCreationProtocol: 1, volumeCreateIntent, creativeFreedom, qualityMode: input.qualityMode })
       if (options.humanOrigin === 'http' && !options.goal && !options.completedQuestion) {
         fresh = { ...fresh, scope: { ...fresh.scope, ...await readAdmittedWritingWorkflows(userId, tx) } }
       } else if (freshGoal?.agentReviewReadback || scheduled && (await readAdmittedWritingWorkflows(userId, tx)).agentReviewReadback) {

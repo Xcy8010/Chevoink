@@ -107,7 +107,7 @@ export function useLiveConfiguration(client: QueryClient, authStatus: string, vi
         retryNeeded = false
         refresh('all')
         studio?.recover()
-        if (studio) wakeInk()
+        if (studio) window.dispatchEvent(new CustomEvent('chevoink:ink-updated', { detail: 'reconnect' }))
       }
       connection.onerror = () => {
         if (source !== connection) return

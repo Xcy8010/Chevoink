@@ -72,7 +72,7 @@ describe('private assistant dispatch and recovery', () => {
     const old = command({ kind: 'chat', text: '你会啥' })
     expect((await f.service.execute('a', old)).delivery).toBe('unanswered')
     const { inbox, turns } = await f.view()
-    expect(inbox.received).toBe(3)
+    expect(inbox.received).toBe(2)
     expect(turns.at(-1)?.reply).toEqual({ text: '', delivery: 'unanswered' })
     const ceiling = f.store.read().account.budget.hold!.ceiling
     const next = receipt('我想用一枚邮戳开场。')
@@ -162,7 +162,7 @@ describe('private assistant dispatch and recovery', () => {
     for (const [id, expected] of [[a.id, lateA.answer], [b.id, lateB.answer], [current.id, answer.answer]]) {
       expect(turns.filter(t => t.reply.text === expected && (t.resultOf ?? t.id) === id)).toHaveLength(1)
     }
-    expect(inbox.received).toBe(5)
+    expect(inbox.received).toBe(4)
   })
   it('closes a stale reservation before dispatch and fences the late sender', async () => {
     const f = fixture()

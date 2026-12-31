@@ -68,6 +68,7 @@ export async function stopDrawing(tx: Journal,
       direction.rank <= active.direction.rank)) return
   const source = await tx.entry(active.request)
   if (!source || !currentPicture(source, tx.account.epoch, scope, active.operation)) return
+  const hadReplacement = !!active.replacement
   if (active.replacement) {
     const next = await tx.entry(active.replacement)
     if (!next || next.waitingForPicture?.parent !== active.request || next.epoch !== source.epoch) return
@@ -77,10 +78,10 @@ export async function stopDrawing(tx: Journal,
   if (active.preparing) {
     await retire(tx, source, at)
     delete tx.account.drawing
-    return { text: '好，先不画了。' }
+    return { text: '图片生成请求已取消，未提交。' }
   }
   active.direction = direction
-  return { text: '已经送去画的那张没法撤回了。我不会再开新图。' }
+  return { text: '上一张图片的生成请求已提交，无法撤回。' + (hadReplacement ? '待提交的新请求已取消。' : '') }
 }
 
 export async function steerDrawing(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
@@ -114,9 +115,6 @@ export async function steerDrawing(tx: Journal, studio: StudioBridge, owner: str
   entry.picture = picture
   entry.waitingForPicture = { parent: active.request, plan, ...receipt }
   entry.phase = 'pending'
-  const topic = picture.prompt.replace(/^(?:给我|帮我)?(?:画|生成|绘制)(?:一[幅张])?/u, '').replace(/(?:的?(?:图片|照片|插画|图像))?吧?[。！!]?$/u, '').trim()
-  const change = /^[\p{L}\p{N} ]{1,16}$/u.test(topic) ? '改画' + topic : '按这次的要求画'
-  entry.turn.acknowledgement = prior === source ? '上一张已经送出，' + change + '会另用创作区额度。' : '好，那就' + change + '。'
   entry.turn.reply = { text: '' }
   await publish(tx, entry)
   return { queued: true }
@@ -138,7 +136,7 @@ export async function settleDrawing(tx: ControlJournal, request: string, termina
   if (!terminal || !allowNext) {
     next.phase = 'done'
     if (next.trace) next.trace.error = 'interrupted'
-    next.turn.reply = { text: '上一张的结果没能确认，新图还没提交。' }
+    next.turn.reply = { text: terminal ? '新图未提交。' : '上一张图片的结果尚未确认，新图未提交。' }
     await publish(tx, next, at)
     return
   }

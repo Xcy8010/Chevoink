@@ -135,6 +135,13 @@ function toolPresentation(tool: Pick<AgentTool, 'name' | 'description' | 'parame
     return { description: tool.description, parameters: { ...parameters, properties: { ...properties,
       boundary: modelFields.boundary } } }
   }
+  if (tool.name === 'novel_update_meta' && scope?.novelSetupBaseline) {
+    const baseline = scope.novelSetupBaseline
+    const fields = [!baseline.summary && 'summary', !baseline.tags && 'tags'].filter(Boolean)
+    return { description: '仅补当前原书的缺项，保留原书名和已有有效资料。' + (fields.length
+      ? '一次仅传 ' + fields.join('、') + '。如需补标签，保留已有有效标签，至少包含一个站内分类。'
+      : '资料已齐，无需写入。') + (fields.includes('tags') ? '\n' + TAG_LIBRARY_DIGEST : ''), parameters }
+  }
   if (tool.name === 'novel_update_meta' && scope?.novelInitializationProtocol && scope.novelInitializationTarget === 'empty') {
     return { description: `${tool.description} 完整初始化时一次提供title、summary与tags；缺字段不会保存任何内容。单项修改任务仍可只传所需字段。`, parameters }
   }

@@ -2,17 +2,19 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import type { InkAction, InkReply } from '../../../shared/contracts/ink-assistant.js'
+import { coverByline } from '../cover-design.js'
 import { localCover } from './results.js'
 import { coverPath, currentCoverPath, hasPrivateArt, validPreview } from './private-art.js'
 
 export type Draw = Extract<InkAction, { kind: 'draw' }>
 export type PictureProof = { operation: string; stamp: string }
-export type Picture = PictureProof & { prompt: string; shape: Draw['shape']; sources?: string[]; asset?: Asset }
+export type Picture = PictureProof & { prompt: string; shape: Draw['shape']; sources?: string[]; asset?: Asset; coverTarget?: import('./cover-proposal.js').CoverIdentity }
 export type Asset = { id: string; url: string }
 export type ArtState =
   | { state: 'ready'; asset: Asset }
   | { state: 'pending' | 'stopped' | 'refused' | 'credits' | 'reserved' | 'unavailable' }
 export type Gallery = {
+  coverIdentity?(title: string): Promise<import('./cover-proposal.js').CoverIdentity | undefined>
   books(filter?: string, currentBook?: string, exact?: boolean): Promise<Book[]>
   assign(asset: Asset, expected: Book): Promise<'set' | 'changed' | 'unavailable'>
 }
@@ -37,13 +39,13 @@ export function newPicture(action: Draw, sources?: string[]): Picture {
 }
 export function imageReply(outcome: ArtState): InkReply {
   switch (outcome.state) {
-    case 'ready': return { text: '画好啦，点开就能看大图。', component: { kind: 'picture', url: outcome.asset.url } }
-    case 'pending': return { text: '我还没拿到这张图。先核对原来的请求，不会再画一张。', component: { kind: 'recheck' } }
-    case 'refused': return { text: '这张图暂时没法按原要求画。换个构图或描述试试吧。' }
-    case 'stopped': return { text: '这次没拿到图片。我没有重新提交，费用情况可以到用量设置查看。' }
-    case 'reserved': return { text: '另一项任务还在结算。等它结束后再看看，先不用重置卡。' }
-    case 'credits': return { text: '当前创作额度不够画这张图。可以先看看用量。', component: { kind: 'studio-limit', next: ['usage'] } }
-    case 'unavailable': return { text: '现在没法画这张图。描述留在对话里，晚些时候还可以用。' }
+    case 'ready': return { text: '图片已生成。', component: { kind: 'picture', url: outcome.asset.url } }
+    case 'pending': return { text: '图片结果待核对，未重复提交。', component: { kind: 'recheck' } }
+    case 'refused': return { text: '图片生成请求被拒绝。' }
+    case 'stopped': return { text: '图片未返回，没有重新提交。费用可在用量设置中核对。' }
+    case 'reserved': return { text: '另一项任务还在结算，未使用重置卡。' }
+    case 'credits': return { text: '当前创作额度不足，请查看用量。', component: { kind: 'studio-limit', next: ['usage'] } }
+    case 'unavailable': return { text: '图片生成暂不可用，描述保留在对话里。' }
   }
 }
 
@@ -125,6 +127,14 @@ export function gallery(tx: Prisma.TransactionClient, owner: string): Gallery {
   const select = { id: true, title: true, displayTitle: true, updatedAt: true, coverAssetId: true,
     coverAsset: { select: { imageUrl: true } }, visibility: true, status: true } as const
   return {
+    async coverIdentity(title) {
+      const rows = await tx.novel.findMany({ where: { ...where, OR: [{ title }, { displayTitle: title }] },
+        select: { id: true, title: true, displayTitle: true, updatedAt: true, author: { select: { nickname: true } } }, take: 2 })
+      if (rows.length !== 1) return
+      const row = rows[0]
+      return { id: row.id, title: row.displayTitle?.trim() || row.title, revision: row.updatedAt.toISOString(),
+        byline: coverByline(row.author.nickname) }
+    },
     async books(filter, currentBook, exact) {
       const title = exact ? filter : { contains: filter }
       const rows = await tx.novel.findMany({ where: { ...where, ...(currentBook && { id: currentBook }),

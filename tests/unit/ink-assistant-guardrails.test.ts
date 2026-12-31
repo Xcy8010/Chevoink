@@ -1,12 +1,47 @@
 import { memoryReview, workNote } from './ink-assistant-memory.fixture.js'
 import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { describe, it, expect } from 'vitest'
-import { fixture, origin, address, receipt } from './ink-assistant.fixture.js'
+import { fixture, origin, address, receipt, target } from './ink-assistant.fixture.js'
 import { paidCaps, day, cost } from '../../api/lib/ink-assistant/allowance.js'
 import { finalCopy } from '../../api/lib/ink-assistant/results.js'
 import { minimumChat, modelReply, readMeter } from '../../api/lib/ink-assistant/model.js'
 
 describe('real Studio and companion boundaries', () => {
+  it('reports real task states without speaking on behalf of the companion', async () => {
+    const f = fixture()
+    await f.adopt()
+    const runId = 'watched-run'
+    await f.store.locked('a', async ({ account }) => {
+      account.agreements.push({ kind: 'watch', id: 'task-watch', novelId: target.novelId, text: target.title,
+        follow: { runId, sessionId: target.sessionId, next: origin, interval: 30000 } })
+    })
+    const title = '第 **三** 章'
+    const current = { runId, target: { ...target, title } }
+    for (const [kind, expected] of [['approval', '待确认'], ['question', '有问题待回答'], ['done', '已完成']] as const) {
+      f.studio.taskState.mockResolvedValueOnce(kind === 'done' ? { ...current, state: 'done' }
+        : { ...current, state: 'live', waiting: { key: kind, kind } })
+      expect(await f.boot().due()).toHaveLength(1)
+      expect((await f.view()).turns.at(-1)?.reply).toMatchObject({ text: '「' + title + '」' + expected + '。', plain: true,
+        component: { kind: 'session', sessionId: target.sessionId, novelId: target.novelId } })
+      f.state.now += 180000
+    }
+    expect(await f.boot().due()).toEqual([])
+    expect(f.post).not.toHaveBeenCalled()
+  })
+
+  it('keeps literal reminder data and emits a single settings receipt for each direct operation', async () => {
+    const f = fixture()
+    await f.adopt()
+    const text = '检查 **第 1 章**'
+    const due = new Date(origin + 3600000).toISOString()
+    const reminder = await f.act({ kind: 'remind', due, zone: 'UTC', text })
+    expect(reminder).toMatchObject({ plain: true, component: { kind: 'reminder', text, due, zone: 'UTC' } })
+    expect(reminder.text).toContain('提醒已设置')
+    expect(reminder.text).toContain(text)
+    const { agreements, version } = f.store.read().account
+    expect((await f.act({ kind: 'cancel', agreementId: agreements[0].id, version })).text).toBe('提醒已取消。')
+    expect(f.post).not.toHaveBeenCalled()
+  })
   it('checks the Studio identity before both typed and direct effects, allowing private chat', async () => {
     const f = fixture()
     await f.adopt()

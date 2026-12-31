@@ -74,6 +74,7 @@ it('backs off one CLOSED stream, reconciles the missed queue and inbox once, the
   sources[6].open()
   await tick(100)
   expect(wake).toHaveBeenCalledOnce()
+  expect(wake.mock.calls[0][0]).toMatchObject({ detail: 'reconnect' })
   expect(read).toHaveBeenCalledOnce()
   sources[6].fail()
   await tick(5_000)

@@ -96,6 +96,20 @@ function send(plan: DevicePlan, input: InkAction, id: string = crypto.randomUUID
 }
 
 describe('Studio work and writing modes', () => {
+  it('never exposes the previous task undo or applies a task setting behind the full conversation', async () => {
+    const host = open()
+    host.change.mockImplementation(perspective => host.update({ perspective }))
+    const write = send(editor, chat('切换到 Editor'))
+    await waitFor(() => expect(write.input).toMatchObject({ device: { modified: true } }))
+    const action: InkAction = { kind: 'chat', text: '查看当前模式', situation: { mode: 'full', page: 'assistant', entry: 'pet' } }
+    const prepared = prepareInkSettings(ink, action, '阿蓝', crypto.randomUUID())
+    expect(prepared.input).not.toHaveProperty('device.undoOf')
+    const checked = send(viewWork, action)
+    await waitFor(() => expect(checked.result).toEqual({ issue: 'missing' }))
+    expect(host.change).toHaveBeenCalledTimes(1)
+    expect(api.requestJson).not.toHaveBeenCalled()
+  })
+
   it('reads the two active modes and local controls together without applying changes', async () => {
     const host = open()
     vi.mocked(api.requestJson).mockResolvedValue(before)

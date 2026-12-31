@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { useShellStore } from '@/store/useShellStore'
 
 import type { AgentGoalSnapshot } from '../../../../shared/contracts/agent-goal.js'
 import { buildAgentGoalStreamUrl, type AgentGoalEvent } from './agentApi'
@@ -57,10 +58,11 @@ export function useAgentGoalStream(onSnapshot?: GoalSnapshotHandler, onConversat
       sourceRef.current = source
       const handle = (eventType: string) => (raw: MessageEvent) => {
         if (sourceRef.current !== source) return
+        const parsed = readEvent(parseSnapshot(raw.data), eventType)
+        if (!parsed) return
         const id = Number(raw.lastEventId)
         if (Number.isSafeInteger(id) && id > cursor) cursor = id
-        const parsed = readEvent(parseSnapshot(raw.data), eventType)
-        if (parsed) callbackRef.current?.(sessionId, parsed.goal, parsed.sequence)
+        callbackRef.current?.(sessionId, parsed.goal, parsed.sequence)
       }
       source.addEventListener('conversation', () => {
         if (sourceRef.current === source) conversationCallback.current?.(sessionId)
@@ -78,6 +80,9 @@ export function useAgentGoalStream(onSnapshot?: GoalSnapshotHandler, onConversat
   }, [disconnect])
 
   useEffect(() => disconnect, [disconnect])
+  useEffect(() => useShellStore.subscribe((current, prior) => {
+    if (current.sessionUser?.id !== prior.sessionUser?.id) disconnect()
+  }), [disconnect])
 
   return { connect, disconnect }
 }

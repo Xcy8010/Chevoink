@@ -1,6 +1,6 @@
 import type { InkScope } from '../../../shared/contracts/ink-assistant.js'
 import { visibleContext, inheritAccess, privateReceipt } from './history.js'
-import { compact, recallTopicTerms } from './memory-context.js'
+import { matchedExcerpt, recallTopicTerms } from './memory-context.js'
 import { relevantNotes, includeNoteSources } from './memory-notebook.js'
 import type { Account, ControlAccount, Journal, Recall, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
@@ -11,6 +11,7 @@ export function advanceMemory(account: Account, previous: number, revoked?: InkS
   const floor = account.recallFloor ??= { personal: previous, works: [] }
   account.memoryRevision = account.version
   if (!revoked) return
+  delete account.observedEvidence
   if (revoked.kind === 'personal') {
     floor.personal = account.version
     floor.works = []
@@ -27,25 +28,24 @@ function earliest(account: ControlAccount, scope?: string) {
 
 // In-flight inference still requires the exact revision. For completed
 // history, appending a new note does not invalidate preceding conversations.
-export function recallable(account: ControlAccount, row: RecordEntry, scope?: string) {
-  if (account.assistantMemoryDisabled || row.epoch !== account.epoch || row.scope !== scope || row.hidden || privateReceipt(row) || row.noArchive || row.accountContext) return false
+export function recallable(account: ControlAccount, row: RecordEntry, scope?: string, namedBook = false) {
+  // A turn can contain a lookup from another readable book. Its answer is
+  // stored as a whole, so a book-only search cannot safely excerpt it.
+  if (namedBook && row.dependencies?.some(ref => ref.novelId !== scope)) return false
+  return !privateReceipt(row) && !row.noArchive && currentContextRevision(account, row, scope)
+}
+
+// A visible book link can identify an object without archiving or replaying the private turn.
+export function currentContextRevision(account: ControlAccount, row: RecordEntry, scope?: string) {
+  if (account.assistantMemoryDisabled || row.epoch !== account.epoch || row.scope !== scope || row.hidden || row.accountContext) return false
   const stamp = row.memoryRevision ?? row.version
   return stamp >= earliest(account, scope) &&
     !row.dependencies?.some(ref => stamp < earliest(account, ref.novelId))
 }
 
-function centered(text: string, terms: string[], length: number) {
-  const lower = text.toLowerCase()
-  const term = terms.find(t => lower.includes(t))
-  if (!term || text.length <= length) return compact(text, length)
-  const start = Math.max(0, lower.indexOf(term) - Math.floor(length / 3))
-  return (start ? '…' : '') + text.slice(start, start + length).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, '') +
-    (start + length < text.length ? '…' : '')
-}
-
 export function recallExcerpt(matched: RecordEntry[], terms: string[]) {
   return matched.map(({ turn }) => ({
-    时间: turn.at, 作者: centered(turn.message ?? '', terms, 190), 助理: centered(turn.reply.text, terms, 110),
+    时间: turn.at, 作者: matchedExcerpt(turn.message ?? '', terms, 190), 助理: matchedExcerpt(turn.reply.text, terms, 110),
   }))
 }
 
@@ -77,10 +77,10 @@ export function recallScore(search: Pick<Recall, 'terms' | 'exact' | 'minimumMat
 // The caller binds the previous visible turn. Never substitute a ranked
 // search hit, or let older matches push this reply out of the search window.
 export async function priorReplyPage(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
-  id: string, keyword: string, page: number) {
+  id: string, keyword: string, page: number, namedBook = false) {
   const row = await tx.entry(id)
   if (!row?.context || row.phase !== 'done' || row.communityPrivate || !row.turn.reply.text ||
-      !recallable(tx.account, row, entry.scope) || !(await visibleContext(studio, owner, [row])).length) return
+      !recallable(tx.account, row, entry.scope, namedBook) || !(await visibleContext(studio, owner, [row])).length) return
   const term = keyword.toLowerCase()
   if (![row.turn.message, row.turn.reply.text].some(s => s?.toLowerCase().includes(term))) return
   const chars = Array.from(row.turn.reply.text)
@@ -92,14 +92,14 @@ export async function priorReplyPage(tx: Journal, studio: StudioBridge, owner: s
 }
 
 export async function recoverConversation(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
-  scope: string | undefined, query: string) {
+  scope: string | undefined, query: string, namedBook = false) {
   if (tx.account.assistantMemoryDisabled) return
   const search = recallTerms(query)
   if (!search) return
   const { terms } = search
   const { account } = tx
   const rows = await tx.recall({ scope, epoch: account.epoch, floor: earliest(account, scope), ...search })
-  const candidates = rows.filter(row => recallable(account, row, scope))
+  const candidates = rows.filter(row => recallable(account, row, scope, namedBook))
     .map(row => ({ row, score: recallScore(search, row.turn.message, row.turn.reply.text) }))
     .filter(item => item.score > 0).sort((a, b) => a.score - b.score).map(item => item.row)
   const visible = await visibleContext(studio, owner, candidates)
@@ -110,14 +110,16 @@ export async function recoverConversation(tx: Journal, studio: StudioBridge, own
     unique.add(key)
     return true
   }).slice(0, 3).reverse()
+  // A named book is an explicit search boundary, even if it happens to
+  // match the current editor. Only ambient recall includes personal notes.
   const notes = await relevantNotes(studio, owner, account.notes.filter(n =>
-    recallScore(search, n.label, n.value) > 0), query, scope, 4)
+    recallScore(search, n.label, n.value) > 0), query, scope, 4, namedBook)
   if (!matched.length && !notes.length) return
   inheritAccess(entry, matched)
   includeNoteSources(entry, notes)
   if (notes.length && scope && scope !== entry.scope) (entry.dependencies ??= []).push({ book: true, novelId: scope })
   return {
-    ...(notes.length && { 已确认: notes.map(n => [n.label, centered(n.value, terms, 200), { 范围: n.scope.kind === 'work' ? '作品' : '个人',
+    ...(notes.length && { 已确认: notes.map(n => [n.label, matchedExcerpt(n.value, terms, 200), { 范围: n.scope.kind === 'work' ? '作品' : '个人',
       来源: n.basis ? '已核对章节版本' : n.origin ? '对话' : '笔记', 更新时间: new Date(n.updated).toISOString() }]) }),
     之前的对话: recallExcerpt(matched, terms),
   }

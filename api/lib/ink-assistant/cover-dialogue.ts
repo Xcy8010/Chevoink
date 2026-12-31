@@ -3,6 +3,7 @@ import { inheritAccess, readableSource } from './history.js'
 import { validPreview } from './private-art.js'
 import { actionFailure, actionReceipt } from './run-trace.js'
 import type { ControlJournal, Journal, RecordEntry } from './store.js'
+import { currentCoverTarget } from './cover-proposal.js'
 import type { StudioBridge } from './workspace.js'
 
 type CoverAction = Extract<InkAction, { kind: 'choose-book' | 'apply-cover' }>
@@ -21,7 +22,7 @@ export async function updateCoverQuestion(tx: ControlJournal, entry: RecordEntry
   else delete tx.account.coverQuestionId
 }
 
-export const closedSelection = { text: '这次选书已经结束了。想换封面的话，请在原图下点「用作封面」重新选。' }
+export const closedSelection = { text: '选书已结束。可在原图下点击「用作封面」重新选择。' }
 
 export async function coverDialogue(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
   action: CoverAction & { currentBook?: string; exactTitle?: boolean }, now: number): Promise<InkReply | undefined> {
@@ -35,23 +36,30 @@ export async function coverDialogue(tx: Journal, studio: StudioBridge, owner: st
   if (!await readableSource(studio, owner, source)) return
   entry.scope = source.scope
   inheritAccess(entry, [source])
+  const target = source.picture?.coverTarget
+  if (target && (source.scope !== target.id || !await studio.accountAllowed(owner, ['account_novels']) ||
+      !await currentCoverTarget(tx.gallery, target))) return { text: '原作品、署名或权限已变更，封面未更换。' }
   if (action.kind === 'choose-book') {
-    const matches = (await tx.gallery.books(action.filter, action.currentBook, action.exactTitle))
+    if (target && (action.filter && action.filter !== target.title || action.currentBook && action.currentBook !== target.id)) {
+      return { text: '该候选仅适用于原作品，封面未更换。' }
+    }
+    const matches = (await tx.gallery.books(target?.title ?? action.filter, target?.id ?? action.currentBook, target ? true : action.exactTitle))
+      .filter(b => !target || b.id === target.id && b.title === target.title && b.revision === target.revision)
       .filter(b => !action.currentBook || b.id === action.currentBook)
     const exact = action.filter ? matches.filter(b => b.title === action.filter) : []
     const books = action.exactTitle || exact.length ? exact : matches
     if (!books.length) {
-      if (!action.filter && !action.currentBook) return { text: '没找到能使用这张图的作品。图片还在这里。' }
+      if (!action.filter && !action.currentBook) return { text: '未找到可应用该图片的作品。原图已保留。' }
       entry.choice = { source: imageId, books: [], deadline: now + 15 * 60000 }
-      return { text: '我没找到这本书。把完整书名放在《》里发给我吧。' }
+      return { text: '未找到该作品。请输入完整书名。' }
     }
     entry.choice = { source: imageId, books, deadline: now + 15 * 60000 }
     const book = books[0]
     const text = books.length === 1
-      ? '要把这张图设为《' + book.title + '》的封面吗？' + (book.public ? '这本书已公开，读者也会看到新封面。' : '')
-      : exact.length > 1 ? '有几本书同名。打开要换封面的那一本，再告诉我「就这本」吧。'
-      : '想给哪本书换封面？把书名发给我就好。'
-    return { text, component: { kind: 'books', url: asset.url, ...(books.length > 1 && { askTitle: true }),
+      ? '待确认将这张图片设为《' + book.title + '》的封面。' + (book.public ? '作品已公开，确认后读者将看到新封面。' : '')
+      : exact.length > 1 ? '存在同名作品。请先打开目标作品，再选择当前作品。'
+      : '请选择作品或输入完整书名。'
+    return { text, plain: true, component: { kind: 'books', url: asset.url, ...(books.length > 1 && { askTitle: true }),
       options: books.map(b => ({ id: b.id, title: b.title, public: b.public, current: b.url })) } }
   }
 
@@ -59,13 +67,12 @@ export async function coverDialogue(tx: Journal, studio: StudioBridge, owner: st
       !choice || choice.books.length !== 1 || choice.used ||
       choice.deadline <= now || !await readableSource(studio, owner, offer)) return
   const book = choice.books[0]
-  if (book.id !== action.novelId) return
+  if (book.id !== action.novelId || target && (book.id !== target.id || book.title !== target.title || book.revision !== target.revision)) return
   const result = await tx.gallery.assign(asset, book)
-  entry.turn.acknowledgement = '我来换封面。'
   if (result === 'set') actionReceipt(entry, 'cover-applied')
   else actionFailure(entry, result === 'changed' ? 'conflict' : 'unavailable')
   if (result !== 'set') return { text: result === 'changed'
-    ? '这本书刚有变化，我没换封面。可以再对比一次。' : '这张图现在不能用在这本书上。原封面没变。' }
-  return { text: '我把《' + book.title + '》的封面换好了，原图也给你留着。',
+    ? '作品已更新，封面未更换。请重新对比。' : '图片不可用，封面未更换。' }
+  return { text: '《' + book.title + '》的封面已更新。原图已保留。', plain: true,
     component: { kind: 'applied', novelId: book.id, title: book.title, url: asset.url } }
 }

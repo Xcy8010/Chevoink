@@ -25,9 +25,9 @@ describe('one private assistant per owner', () => {
     expect((await f.say('你好')).text).toContain('领养')
     await f.adopt()
     expect((await f.view()).turns).toMatchObject([{
-      acknowledgement: '嗨，我是你的私人助理小墨 👋，我不只是普通的助理，我可以帮你干很多事情。',
-      reply: { text: '初次见面，你想让我怎么称呼你？', component: { kind: 'greeting' } },
+      reply: { text: '私人助理「小墨」已启用。可设置私人称呼。', component: { kind: 'greeting' } },
     }])
+    expect((await f.view()).turns[0].acknowledgement).toBeUndefined()
     expect((await f.view('b')).turns).toEqual([])
     expect(f.post).not.toHaveBeenCalled()
   })
@@ -112,7 +112,7 @@ describe('one private assistant per owner', () => {
     expect(context).not.toMatch(/沈遥|邮戳/)
     f.state.allowed = false
     expect(await f.service.workMemory('a', 'book', 'thread')).toBeNull()
-    expect((await f.say('正文', 'book')).text).toContain('看不到')
+    expect((await f.say('正文', 'book')).text).toContain('暂不可用')
     expect(f.post).toHaveBeenCalledTimes(6)
   })
   it('prevents a stale device reverting a decision or a prior chat reviving a forgotten fact', async () => {
@@ -393,7 +393,7 @@ describe('author handoffs and Studio credit recovery', () => {
     await f.act(confirm(msg.id), 0, 'b')
     expect(f.studio.redeem).not.toHaveBeenCalled()
     const result = await Promise.all([f.act(confirm(msg.id)), f.act(confirm(msg.id))])
-    expect(result.filter(x => x.text.includes('用好'))).toHaveLength(1)
+    expect(result.filter(x => x.text.includes('已使用一张重置卡'))).toHaveLength(1)
     expect(f.studio.redeem).toHaveBeenCalledOnce()
     const next = command(cover)
     await f.service.execute('a', next)
@@ -412,7 +412,7 @@ describe('author handoffs and Studio credit recovery', () => {
     f.studio.redeem.mockRejectedValueOnce(Error('lost'))
     await f.service.execute('a', use)
     f.studio.used.mockResolvedValueOnce(true)
-    expect((await f.boot().status('a', use.id)).text).toContain('用好')
+    expect((await f.boot().status('a', use.id)).text).toContain('已使用一张重置卡')
     await f.service.execute('a', use)
     expect(f.studio.redeem).toHaveBeenCalledOnce()
     expect(f.studio.used.mock.calls[0][1]).toBe(use.id)

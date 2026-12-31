@@ -31,6 +31,7 @@ function loadCallback(name: string, context: Record<string, unknown>) {
 }
 function sending(overrides: Record<string, unknown> = {}) {
   const context = {
+    agentAccountGuard: () => () => {},
     localContextLabels, unconfirmedStart, continueModelRef: { current: null }, goalView: { goal: null }, isContinuationRequest, handleGoalResume: vi.fn().mockResolvedValue(true),
     setActionError: vi.fn(), setActionNotice: vi.fn(), readSessionMessagesCache, deliveryErrorRef: { current: null as null | { clientRequestId: string; scope: string; sessionId: string | null; message: string } }, pinnedToBottomRef: { current: false }, useOutgoingMessages,
     sendScope: 'u:a:local-task', novelId: 'a', sessionId: null, voiceScopeKey: 'u:a:local-task',
@@ -47,6 +48,46 @@ function sending(overrides: Record<string, unknown> = {}) {
   const send = loadCallback('handleSend', context) as (prompt: string, attachments: [], freedom: string, quality: string, skills: []) => Promise<void>
   return { context, send: (prompt = '合成请求') => send(prompt, [], 'balanced', 'premium', []) }
 }
+
+it.each(['configuration', 'started', 'resumed', 'conflict', 'chapter', 'queued'] as const)(
+  'does not apply, resend or requeue a previous account request after switching during %s', async stage => {
+    const ready = deferred<void>()
+    const receipt = deferred<{ runId: string; status: string; resumed: boolean }>()
+    const entered = deferred<void>()
+    const start = vi.fn(() => { entered.resolve(); return receipt.promise })
+    let generation = 1
+    const agentAccountGuard = () => {
+      const original = generation
+      return () => { if (generation !== original) throw new DOMException('switched', 'AbortError') }
+    }
+    if (stage === 'queued') useAgentStore.getState().beginRun('existing', '先前任务', 's')
+    const { send, context } = sending({
+      sessionId: 's', viewSession: { current: 's' }, chapterId: 'chapter', agentAccountGuard,
+      windowConfiguration: { ready: () => ready.promise }, startAgentLoopRun: start,
+      ...(stage === 'queued' ? { enqueueAgentRequest: start } : {}),
+    })
+    const sendingNow = send()
+    if (stage !== 'configuration') { ready.resolve(); await entered.promise }
+    // The old panel's own view refs are unchanged when the shell unmounts it.
+    generation += 2
+    useAgentStore.getState().resetRun()
+    useOutgoingMessages.setState({ items: [], requestClocks: [] })
+    if (stage === 'conflict' || stage === 'chapter') {
+      receipt.reject(Object.assign(new context.AgentApiError(), stage === 'conflict'
+        ? { code: 'RUN_IN_PROGRESS', status: 409 } : { code: 'CHAPTER_NOT_FOUND', status: 404 }))
+    } else {
+      ready.resolve()
+      receipt.resolve({ runId: 'departed', status: 'running', resumed: stage === 'resumed' })
+    }
+    await expect(sendingNow).rejects.toMatchObject({ name: 'AbortError' })
+    expect(start).toHaveBeenCalledTimes(stage === 'configuration' ? 0 : 1)
+    if (stage !== 'queued') expect(context.enqueueAgentRequest).not.toHaveBeenCalled()
+    expect(context.queueQuery.refetch).not.toHaveBeenCalled()
+    expect(context.connect).not.toHaveBeenCalled()
+    expect(context.setActionError.mock.calls).toEqual([[null]])
+    expect(useAgentStore.getState()).toMatchObject({ runId: null, messages: [] })
+  },
+)
 it.each([200, 502])('rechecks the same request after an incomplete HTTP %i receipt even if the stream starts', async status => {
   const { context, send } = sending({ sessionId: 's', viewSession: { current: 's' } })
   context.startAgentLoopRun.mockRejectedValueOnce(Object.assign(new context.AgentApiError('truncated'), { status }))

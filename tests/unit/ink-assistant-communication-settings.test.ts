@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
+import { directReview } from './ink-assistant-direct.fixture.js'
 import { fixture } from './ink-assistant.fixture.js'
 import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { INK_CUSTOM_INSTRUCTIONS_MAX, inkCommand } from '../../shared/contracts/ink-assistant.js'
@@ -17,6 +18,24 @@ async function preference(f: ReturnType<typeof fixture>, source: string, label: 
 }
 
 describe('account-scoped long-term communication settings', () => {
+  it('does not mirror communication notes into the writing agent or its style into private chat', async () => {
+    const f = fixture()
+    await f.adopt()
+    await preference(f, '以后我和你闲聊时语气放松一点。', '闲聊方式', '闲聊时语气放松一点')
+    expect(f.studio.account).not.toHaveBeenCalled()
+    const before = (await f.boot().memories('a')).items
+    expect(before).toMatchObject([{ preference: 'communication', value: '闲聊时语气放松一点' }])
+    const args = { style: 'professional' }
+    directReview(f, { name: 'writing_preferences_update', args })
+    queueTools(f, [[discover('writing_preferences_update')], [nativeCall('writing_preferences_update', args)]], '已更新写作助手偏好。')
+    await f.say('请将写作助手的风格改成专业。')
+    expect(f.studio.account).toHaveBeenCalledExactlyOnceWith('a', { settings: { preferences: args } }, f.state.now)
+    expect((await f.boot().memories('a')).items).toEqual(before)
+    await f.say('今天散步看见了小松鼠。')
+    expect(reference(f).长期设定).toEqual([['闲聊方式', '闲聊时语气放松一点']])
+    expect(reference(f).自定义说明).toBeUndefined()
+  })
+
   it('persists independent situational communication rules immediately, without a second review, across unrelated chat and ranked notes', async () => {
     const f = fixture()
     await f.adopt()
@@ -41,6 +60,15 @@ describe('account-scoped long-term communication settings', () => {
     expect((await f.boot().memories('a')).items.slice(0, 2).every(n => n.preference === 'communication')).toBe(true)
     expect((await f.boot().memories('b')).items).toEqual([])
     f.studio.hasBook.mockImplementation(async (owner, id) => owner === 'a' && ['book', 'book-b'].includes(id))
+    // The second book must pass both initial access and the notebook's
+    // independent source recheck. Simulate revocation between the two below.
+    let readable = true
+    const original = f.studio.readable.getMockImplementation()!
+    f.studio.readable.mockImplementation(async (owner, query) => {
+      const result = await original(owner, query)
+      if (owner === 'a' && readable) result.books.add('book-b')
+      return result
+    })
     await f.store.locked('a', async tx => {
       for (const [novelId, value] of [['book', '旧灯属于船长'], ['book-b', '旧灯属于巡夜人']]) tx.account.notes.push({
         id: randomUUID(), scope: { kind: 'work', novelId }, label: '旧灯', value, updated: f.state.now,
@@ -53,6 +81,10 @@ describe('account-scoped long-term communication settings', () => {
     await f.say('旧灯是谁的？', 'book-b')
     expect(JSON.stringify(reference(f).memory)).toContain('旧灯属于巡夜人')
     expect(JSON.stringify(reference(f).memory)).not.toContain('旧灯属于船长')
+    expect(reference(f).长期设定).toEqual(durable)
+    readable = false
+    await f.say('旧灯是谁的？', 'book-b')
+    expect(JSON.stringify(reference(f).memory)).not.toContain('旧灯属于巡夜人')
     expect(reference(f).长期设定).toEqual(durable)
   })
 

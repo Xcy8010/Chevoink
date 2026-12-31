@@ -71,9 +71,10 @@ export function prepareInkSettings(ink: InkSessionState, action: InkAction, name
   const cancelled = () => !!requestId && !!stopped.get(history)?.has(requestId)
   const previous = history.last
   const version = displayVersion()
-  const undoOf = previous?.id
+  const globalInk = ink.full || action.situation?.mode === 'full'
+  const undoOf = globalInk && previous?.kind === 'mode' ? undefined : previous?.id
   if (undoOf) initial.undoOf = undoOf
-  const host = inkWindowHosts.get(ink.binding)
+  const host = globalInk ? undefined : inkWindowHosts.get(ink.binding)
   function sameSession() {
     const shell = useShellStore.getState()
     const live = client.getQueryData<{ epoch: number }>(['ink', ink.owner, 'identity'])

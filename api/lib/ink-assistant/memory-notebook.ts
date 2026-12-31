@@ -45,6 +45,7 @@ export async function previousPersonalNote({ tx, entry, now, owner, action }: To
 }
 
 function current(note: Note, available: Readable) {
+  if (note.scope.kind === 'work' && !available.books.has(note.scope.novelId)) return false
   if (!note.basis) return true
   const { chapterId, savedAt } = note.basis
   const chapter = available.chapters.get(chapterId)
@@ -60,20 +61,24 @@ export async function relevantNotes(studio: Reader, owner: string, notes: Note[]
   const visible = includeCommunication ? permitted.filter(note => !isCommunicationPreference(note)) : permitted
   const lookupTerms = !includeUnmatched && !includeCommunication ? recallTopicTerms(text.toLowerCase()) : undefined
   const ranked = selectedNotes(visible, text, limit, includeUnmatched, lookupTerms)
+  // The chat projection ranks its input again, using newest-last journal
+  // order to break exact ties. Direct lookups already need best-first order.
+  const project = (matches: Note[]) => includeCommunication ? [...pinned, ...matches.reverse()] : matches
+  const books = new Set(ranked.flatMap(n => n.scope.kind === 'work' ? [n.scope.novelId] : []))
   const chapters = new Set(ranked.flatMap(n => n.basis ? [n.basis.chapterId] : []))
-  if (!chapters.size) return [...pinned, ...ranked]
-  const read = (ids: Set<string>) => studio.readable(owner, { books: new Set(), sessions: new Set(), chapters: ids })
+  if (!chapters.size && !books.size) return project(ranked)
+  const read = (ids: Set<string>) => studio.readable(owner, { books, sessions: new Set(), chapters: ids })
   const available = await read(chapters)
-  if (ranked.every(n => current(n, available))) return [...pinned, ...ranked]
-  // Fill holes from a second bounded shortlist. Do not read the chapters of
-  // every unrelated note merely because one top entry was superseded.
-  const reserve = selectedNotes(visible.filter(n => !ranked.includes(n)), text, Math.max(limit * 3, 12), includeUnmatched, lookupTerms)
-  const missing = new Set(reserve.flatMap(n => n.basis && !chapters.has(n.basis.chapterId) ? [n.basis.chapterId] : []))
-  if (missing.size) {
-    const other = await read(missing)
-    for (const [id, chapter] of other.chapters) available.chapters.set(id, chapter)
-  }
-  return [...pinned, ...[...ranked, ...reserve].filter(n => current(n, available)).slice(0, limit)]
+  const retained = ranked.filter(n => current(n, available))
+  if (retained.length === ranked.length) return project(retained)
+  // Keep the second read bounded, validating all finalists together. A
+  // chapter from the first read may have changed or disappeared meanwhile.
+  const reserve = selectedNotes(visible.filter(n => !ranked.includes(n) &&
+    (n.scope.kind !== 'work' || available.books.has(n.scope.novelId))), text, Math.max(limit * 3, 12) - retained.length, includeUnmatched, lookupTerms)
+  const finalists = [...retained, ...reserve]
+  const latest = reserve.some(n => n.basis && !chapters.has(n.basis.chapterId))
+    ? await read(new Set(finalists.flatMap(n => n.basis ? [n.basis.chapterId] : []))) : available
+  return project(finalists.filter(n => current(n, latest)).slice(0, limit))
 }
 
 // A remembered decision can point to a specific revision without copying

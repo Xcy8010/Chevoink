@@ -4,12 +4,13 @@ import type { RecordEntry } from './store.js'
 // The provider may narrow an instruction to an exact, visible author clause.
 // Never take an isolated quotation, code sample or a suffix inside a negation.
 // Confirm the same fragment again after the entire tool round has settled.
-export function authorizedInstruction(text: string, instruction: string, entry?: RecordEntry) {
+export function authorizedInstruction(text: string, instruction: string, entry?: RecordEntry, cover = false) {
   if (!instruction.trim() || instruction.length > 6000 || !text.includes(instruction)) return false
   const { masked, quoted } = maskAuthorQuotations(text)
   if (!masked.trim() || quoted.some(q => !q.closed)) return false
   if (instruction === text) {
     const other = entry?.tools?.steps.filter(step => step.state !== 'failed' && !(step.name === 'ink_studio' && step.state === 'ok') &&
+      !(cover && step.state === 'ok' && ['platform_help', 'workspace_context'].includes(step.name)) &&
       !['ink_tools', 'ink_find', 'studio_task_status', 'assistant_profile_get', 'chapter_read', 'studio_progress'].includes(step.name)) ?? []
     return !other.length || other.length === 1 && other[0].state === 'pending' &&
       ['studio_task_manage', 'studio_delegate', 'image_prepare', 'ink_studio', 'novel_initialize'].includes(other[0].name)

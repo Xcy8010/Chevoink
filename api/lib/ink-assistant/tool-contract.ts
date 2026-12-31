@@ -96,13 +96,15 @@ export function permitsProjection(scope: ReturnType<typeof disclosureScope>, nam
 export function inkTool<S extends z.ZodObject>(
   name: string, group: string, description: string, schema: S, kind: InkTool['kind'],
   execute: (ctx: ToolContext, input: z.output<S>) => ToolResult | Promise<ToolResult>,
+  canonicalize?: (raw: unknown) => unknown,
 ): InkTool {
+  const parse = (raw: unknown) => schema.safeParse(canonicalize ? canonicalize(raw) : raw)
   const parameters = z.toJSONSchema(schema, { target: 'draft-7', io: 'input' })
   delete parameters.$schema
   return {
     definition: { type: 'function', function: { name, description, parameters } }, group, kind, source: sourceFor(name, group),
     normalize(raw) {
-      const result = schema.safeParse(raw)
+      const result = parse(raw)
       if (!result.success) return
       const data = result.data
       if ((name === 'reminder_create' || name === 'reminder_reschedule' || name === 'reminder_question') &&
@@ -113,7 +115,7 @@ export function inkTool<S extends z.ZodObject>(
       return data
     },
     async run(ctx, raw) {
-      const parsed = schema.safeParse(raw)
+      const parsed = parse(raw)
       if (!parsed.success) return { status: 'failed', data: { error: 'invalid_arguments',
         fields: parsed.error.issues.slice(0, 6).map(issue => ({ field: issue.path.join('.'), code: issue.code })) } }
       return execute(ctx, parsed.data)

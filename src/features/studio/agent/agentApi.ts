@@ -1,6 +1,7 @@
 import { notifyAccountRequirement } from '@/app/api-client'
 import { buildApiUrl } from '@/app/api-base'
 import { readApiResponse } from '@/app/read-recovery'
+import { useShellStore } from '@/store/useShellStore'
 import { buildAuthHeader } from '@/lib/auth-token'
 import type { AgentHistoryHead, AgentQueueAction, AgentQueueSnapshot, EnqueueAgentRequest, EnqueueAgentResult } from '../../../../shared/contracts/agent-queue.js'
 import type {
@@ -61,7 +62,25 @@ export class AgentApiError extends Error {
   }
 }
 
+// Observe identity only when an API call needs a guard. Importing a sidebar
+// or memory card must not instantiate a query client or start any requests.
+let identity = Symbol()
+let observing = false
+export function agentAccountGuard() {
+  if (!observing) {
+    useShellStore.subscribe((next, previous) => {
+      if (next.sessionUser?.id !== previous.sessionUser?.id) identity = Symbol()
+    })
+    observing = true
+  }
+  const scope = identity
+  return () => {
+    if (identity !== scope) throw new DOMException('请求账号已切换。', 'AbortError')
+  }
+}
+
 async function requestData<T>(path: string, options?: RequestInit, retryRead = true): Promise<T> {
+  const checkAccount = agentAccountGuard()
   const { response, rawText } = await readApiResponse(buildApiUrl(path), {
     ...options,
     credentials: 'include',
@@ -71,6 +90,7 @@ async function requestData<T>(path: string, options?: RequestInit, retryRead = t
       ...(options?.headers ?? {}),
     },
   }, { retryRead })
+  checkAccount()
 
   let result: ApiResponse<T> | null = null
 
@@ -102,11 +122,20 @@ function observeRunAdmission(result: StartAgentLoopRunResponse, continuing = res
   return result.executionLocation === 'device' || continuing && !result.executionLocation ? wakeDeviceExecution(result) : result
 }
 
+// Preparing device capabilities can outlive the login. A late receipt can
+// still be real on the server, but must not wake this account's device host.
+async function admit<T>(path: string, body: unknown, accept: (value: T) => T, prepareDevice = true): Promise<T> {
+  const checkAccount = agentAccountGuard()
+  const headers = prepareDevice ? await deviceExecutionClientHeaders() : undefined
+  checkAccount()
+  const result = await requestData<T>(path, { method: 'POST', headers, body: JSON.stringify(body) })
+  checkAccount()
+  return accept(result)
+}
+
 export async function startAgentLoopRun(input: StartAgentLoopRunRequest): Promise<StartAgentLoopRunResponse> {
-  return requestData<StartAgentLoopRunResponse>('/api/agent/runs', {
-    method: 'POST', headers: await deviceExecutionClientHeaders(),
-    body: JSON.stringify({ ...input, ...(input.mode === 'build' ? { agentWritingProtocol: 1 } : {}) }),
-  }).then(result => observeRunAdmission(result))
+  return admit<StartAgentLoopRunResponse>('/api/agent/runs',
+    { ...input, ...(input.mode === 'build' ? { agentWritingProtocol: 1 } : {}) }, observeRunAdmission)
 }
 
 /** 上传单个对话附件（选件即传，run 请求只携带返回的元数据） */
@@ -153,10 +182,8 @@ export type ContinueAgentLoopRunModel = {
 }
 
 export function continueAgentLoopRun(runId: string, model?: ContinueAgentLoopRunModel | null): Promise<StartAgentLoopRunResponse> {
-  return requestData<StartAgentLoopRunResponse>(`/api/agent/runs/${runId}/continue`, {
-    method: 'POST',
-    ...(model ? { body: JSON.stringify(model) } : {}),
-  }).then(result => observeRunAdmission(result, true))
+  return admit<StartAgentLoopRunResponse>(`/api/agent/runs/${runId}/continue`, model ?? undefined,
+    result => observeRunAdmission(result, true), false)
 }
 
 export function resolveAgentApproval(
@@ -173,10 +200,7 @@ export async function resolveAgentQuestion(
   runId: string,
   input: ResolveAgentQuestionRequest,
 ): Promise<ResolveAgentQuestionResponse> {
-  return requestData<ResolveAgentQuestionResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/questions`, {
-    method: 'POST', headers: await deviceExecutionClientHeaders(),
-    body: JSON.stringify(input),
-  }).then(wakeDeviceExecution)
+  return admit<ResolveAgentQuestionResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/questions`, input, wakeDeviceExecution)
 }
 
 export function fetchAgentSessionPendingQuestion(sessionId: string, signal?: AbortSignal): Promise<{ question: PendingAgentQuestion | null }> {
@@ -219,11 +243,14 @@ export function searchAgentSessions(query: string, signal?: AbortSignal): Promis
 }
 
 export async function enqueueAgentRequest(input: EnqueueAgentRequest): Promise<EnqueueAgentResult> {
+  const checkAccount = agentAccountGuard()
   const headers = await deviceExecutionClientHeaders(Boolean(input.requireActiveOnly))
+  checkAccount()
   const request = headers && input.input.mode === 'build'
     ? { ...input, input: { ...input.input, agentWritingProtocol: 1 } }
     : input
   const result = await requestData<EnqueueAgentResult>('/api/agent/queue', { method: 'POST', headers, body: JSON.stringify(request) })
+  checkAccount()
   return result.targetRunId ? wakeDeviceExecution(result) : result
 }
 export function fetchAgentQueue(sessionId: string, signal?: AbortSignal): Promise<AgentQueueSnapshot> {
@@ -498,16 +525,12 @@ export function fetchAgentGoal(sessionId: string): Promise<AgentGoalSnapshot | n
 }
 
 export async function createAgentGoal(sessionId: string, input: CreateAgentGoalRequest): Promise<AgentGoalSnapshot> {
-  return requestData<AgentGoalSnapshot>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/goals`, {
-    method: 'POST', headers: await deviceExecutionClientHeaders(), body: JSON.stringify(input),
-  }).then(wakeDeviceExecution)
+  return admit<AgentGoalSnapshot>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/goals`, input, wakeDeviceExecution)
 }
 
 /** 首次发送目标时由后端原子创建 session 与 goal，避免前端先建空会话。 */
 export async function createAgentGoalForNovel(novelId: string, input: CreateAgentGoalRequest): Promise<AgentGoalSnapshot> {
-  return requestData<AgentGoalSnapshot>('/api/agent/goals', {
-    method: 'POST', headers: await deviceExecutionClientHeaders(), body: JSON.stringify({ novelId, ...input }),
-  }).then(wakeDeviceExecution)
+  return admit<AgentGoalSnapshot>('/api/agent/goals', { novelId, ...input }, wakeDeviceExecution)
 }
 
 export function updateAgentGoal(sessionId: string, goalId: string, input: UpdateAgentGoalRequest): Promise<AgentGoalSnapshot> {
@@ -517,9 +540,8 @@ export function updateAgentGoal(sessionId: string, goalId: string, input: Update
 }
 
 export function actOnAgentGoal(sessionId: string, goalId: string, input: ActOnAgentGoalRequest): Promise<AgentGoalSnapshot> {
-  return requestData<AgentGoalSnapshot>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/goals/${encodeURIComponent(goalId)}/actions`, {
-    method: 'POST', body: JSON.stringify(input),
-  }).then(wakeDeviceExecution)
+  return admit<AgentGoalSnapshot>(`/api/agent/sessions/${encodeURIComponent(sessionId)}/goals/${encodeURIComponent(goalId)}/actions`,
+    input, wakeDeviceExecution, false)
 }
 
 export function fetchAgentGoalDetail(sessionId: string, goalId: string, cursors?: { revision?: number; evidence?: string }): Promise<AgentGoalDetail> {

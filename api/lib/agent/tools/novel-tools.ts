@@ -1,11 +1,11 @@
-import { assertNovelInitializationDirection, assertNovelMetadataIntent, readNovelSetupCover } from '../novel-initialization.js'
+import { assertNovelInitializationDirection, assertNovelMetadataIntent, assertNovelRenameScope, readNovelSetupCover } from '../novel-initialization.js'
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 
 import { DataAccessError, prisma } from '../../prisma.js'
 import { recalculateNovelStats } from '../../data/internal.js'
-import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS } from '../../../../shared/contracts/novel-tags.js'
+import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS, PRIMARY_CATEGORIES } from '../../../../shared/contracts/novel-tags.js'
 import { BOOTSTRAP_NOVEL_SUMMARY, getMissingNovelPublishFields, NOVEL_PUBLISH_FIELDS, novelPublishMetadataMessage } from '../../../../shared/contracts/novel-publish.js'
 import { AGENT_COVER_DESIGN, coverByline, withCoverByline } from '../../cover-design.js'
 import { enforceCoverTitleInPrompt } from './cover-prompt.js'
@@ -100,6 +100,8 @@ export const novelRenameTool = defineTool({
       return { outcome: 'failed' as const, output: '未找到当前作品。' }
     }
 
+    await assertNovelRenameScope(ctx.transaction ?? prisma, ctx)
+    ctx.signal.throwIfAborted()
     await (ctx.transaction ?? prisma).novel.update({
       where: { id: ctx.novelId },
       data: { title: args.title.trim(), displayTitle: args.title.trim() },
@@ -136,8 +138,16 @@ export const novelUpdateMetaTool = defineTool({
       return { outcome: 'failed' as const, output: '未找到当前作品。' }
     }
 
-    const { completeInitialization, canOmitTitle, ...setupPreferences } = await assertNovelMetadataIntent(db, ctx, novel)
-    if (completeInitialization && ((!canOmitTitle && !args.title?.trim()) || !args.summary?.trim() || !args.tags?.length)) {
+    const { completeInitialization, canOmitTitle, baseline, ...setupPreferences } = await assertNovelMetadataIntent(db, ctx, novel)
+    if (baseline) {
+      if (args.title !== undefined || baseline.summary && args.summary !== undefined || baseline.tags && args.tags !== undefined) {
+        throw new DataAccessError(400, 'INVALID_ARGUMENTS', '已有作品只补缺项，请省略书名和已有有效资料，本次未修改。')
+      }
+      if (!baseline.summary && (!args.summary?.trim() || args.summary.trim() === BOOTSTRAP_NOVEL_SUMMARY)
+        || !baseline.tags && !args.tags?.length) {
+        throw new DataAccessError(400, 'INVALID_ARGUMENTS', '请一次补齐原书缺少的简介或站内分类标签，不提交系统占位内容。')
+      }
+    } else if (completeInitialization && ((!canOmitTitle && !args.title?.trim()) || !args.summary?.trim() || !args.tags?.length)) {
       throw new DataAccessError(400, 'INVALID_ARGUMENTS', canOmitTitle
         ? '补全作品信息需要同时提供简介与标签，本次未修改。'
         : '完整初始化需要一次提供书名、简介与标签；尚未保存任何字段，请补齐三项后重试。')
@@ -151,6 +161,9 @@ export const novelUpdateMetaTool = defineTool({
     let rejectedTags: string[] = []
     if (args.tags !== undefined) {
       const deduped = [...new Set(args.tags.map((tag) => tag.trim()).filter(Boolean))]
+      if (baseline && deduped.length > MAX_NOVEL_TAGS) {
+        throw new DataAccessError(400, 'INVALID_ARGUMENTS', `站内标签去重后最多 ${MAX_NOVEL_TAGS} 个，请精简后再提交。本次未修改。`)
+      }
       nextTags = deduped.filter((tag) => ALL_NOVEL_TAGS.includes(tag)).slice(0, MAX_NOVEL_TAGS)
       rejectedTags = deduped.filter((tag) => !ALL_NOVEL_TAGS.includes(tag))
 
@@ -163,6 +176,26 @@ export const novelUpdateMetaTool = defineTool({
     }
 
     const summary = args.summary?.trim() || undefined
+    if (baseline) {
+      if (nextTags && (!nextTags.some(tag => PRIMARY_CATEGORIES.includes(tag))
+        || novel.tagNames.some(tag => ALL_NOVEL_TAGS.includes(tag) && !nextTags?.includes(tag)))) {
+        throw new DataAccessError(400, 'INVALID_ARGUMENTS', '请保留已有有效标签，并至少选一个站内分类。本次未修改。')
+      }
+      const cover = await readNovelSetupCover(db, ctx, novel.coverAssetId)
+      ctx.signal.throwIfAborted()
+      const saved = await db.novel.updateMany({
+        where: { id: ctx.novelId, authorId: ctx.userId, title: novel.title, displayTitle: novel.displayTitle,
+          summary: novel.summary, tagNames: { equals: novel.tagNames } },
+        data: { ...(summary && { summary }), ...(nextTags && { tagNames: nextTags }) },
+      })
+      if (saved.count !== 1) throw new DataAccessError(409, 'METADATA_BASELINE_REQUIRED', '作品已变化或无法访问，本次未修改。')
+      const changed = [summary && '简介', nextTags && '标签'].filter(Boolean).join('、')
+      const retained = ['书名', baseline.summary && '简介', baseline.tags && '标签'].filter(Boolean).join('、')
+      const coverNote = { applied: '已有正式封面', candidate: '有封面候选，尚未应用', missing: '暂无封面' }[cover]
+      return { output: `《${novel.displayTitle?.trim() || novel.title}》已补齐${changed}，保留原${retained}。${coverNote}，本次${setupPreferences.skipCover ? '按要求跳过' : '未修改'}封面。`,
+        summary: `补齐作品${changed}`,
+        ...(summary ? { snapshot: { target: 'novel' as const, targetId: ctx.novelId, field: 'summary', previousValue: novel.summary } } : {}) }
+    }
     const novelSetupRecap = completeInitialization && summary && nextTags?.length
       ? { title: args.title ?? novel.title, summary, tagNames: nextTags, cover: await readNovelSetupCover(db, ctx, novel.coverAssetId),
         ...setupPreferences } : undefined

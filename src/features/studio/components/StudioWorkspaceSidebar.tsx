@@ -673,21 +673,12 @@ export default function StudioWorkspaceSidebar(props: Props) {
         perspective={props.perspective} enabled={props.perspectiveSwitchEnabled}
         onChange={props.onPerspectiveChange} onSearch={() => setSearchOpen(true)} />
 
-      <div key={timeline ? 'timeline' : 'projects'} ref={restoreListScroll} onScroll={(event) => { listScrollTopRef.current = event.currentTarget.scrollTop; hideTaskCard() }} className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3 [scrollbar-width:thin]">
+      <div data-studio-work-actions="" className="shrink-0 px-2.5">
         <div className="space-y-0.5 pb-3">
           <button type="button" onClick={props.onCreateTask} disabled={props.taskSwitchLocked} className="flex h-[34px] w-full items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] font-medium hover:bg-[var(--surface-muted)] disabled:opacity-45"><PencilLine className="h-4 w-4" /><span className="flex-1">新对话</span><Plus className="h-3.5 w-3.5 text-[var(--text-tertiary)]" /></button>
           <InkEntry />
         </div>
-
-        {timeline ? <div aria-label="按时间查看任务" role="region" className="studio-timeline">
-          {timelineGroups.map(group => <section key={group.title} aria-label={group.title}>
-            <h2>{group.title}</h2>{group.tasks.map(task => taskRow(task, 'timeline'))}
-          </section>)}
-          {!timelineGroups.length && <p role="status" className="px-2.5 py-3 text-xs text-[var(--text-tertiary)]">{sessionsQuery.isLoading ? '正在读取任务…' : sessionsQuery.isError ? '任务暂时无法读取' : '暂无创作任务'}</p>}
-        </div> : <>
-        {pinnedNovels.length || pinnedSessions.length ? <section className="pb-4"><p className="px-2.5 pb-1.5 text-[11px] font-medium text-[var(--text-tertiary)]">置顶</p>{pinnedNovels.map((novel) => <button key={novel.id} type="button" onClick={() => props.onSelectNovel(novel.id)} onContextMenu={(event) => openContext(event, { kind: 'novel', id: novel.id, title: novelTitle(novel), pinned: true })} className={cn(sidebarRowClass, 'text-[var(--text-secondary)]')}><BookOpenText className="h-3.5 w-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{novelTitle(novel)}</span><Pin className="h-3 w-3" /></button>)}{pinnedSessions.map((session) => taskRow(toSidebarTask(session), 'pinned'))}</section> : null}
-
-        <section aria-label="作品" className="space-y-0.5">
+        {!timeline && (
           <div className="flex items-center justify-between px-2.5 pb-1">
             <h2 className="text-[11px] font-medium text-[var(--text-tertiary)]">作品</h2>
             <button
@@ -701,6 +692,18 @@ export default function StudioWorkspaceSidebar(props: Props) {
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
+        )}
+      </div>
+      <div key={timeline ? 'timeline' : 'projects'} data-studio-work-list="" ref={restoreListScroll} onScroll={(event) => { listScrollTopRef.current = event.currentTarget.scrollTop; hideTaskCard() }} className="min-h-0 flex-1 overflow-y-auto pt-0.5 px-2.5 pb-3 [scrollbar-width:thin]">
+        {timeline ? <div aria-label="按时间查看任务" role="region" className="studio-timeline">
+          {timelineGroups.map(group => <section key={group.title} aria-label={group.title}>
+            <h2>{group.title}</h2>{group.tasks.map(task => taskRow(task, 'timeline'))}
+          </section>)}
+          {!timelineGroups.length && <p role="status" className="px-2.5 py-3 text-xs text-[var(--text-tertiary)]">{sessionsQuery.isLoading ? '正在读取任务…' : sessionsQuery.isError ? '任务暂时无法读取' : '暂无创作任务'}</p>}
+        </div> : <>
+        {pinnedNovels.length || pinnedSessions.length ? <section className="pb-4"><p className="px-2.5 pb-1.5 text-[11px] font-medium text-[var(--text-tertiary)]">置顶</p>{pinnedNovels.map((novel) => <button key={novel.id} type="button" onClick={() => props.onSelectNovel(novel.id)} onContextMenu={(event) => openContext(event, { kind: 'novel', id: novel.id, title: novelTitle(novel), pinned: true })} className={cn(sidebarRowClass, 'text-[var(--text-secondary)]')}><BookOpenText className="h-3.5 w-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{novelTitle(novel)}</span><Pin className="h-3 w-3" /></button>)}{pinnedSessions.map((session) => taskRow(toSidebarTask(session), 'pinned'))}</section> : null}
+
+        <section aria-label="作品" className="space-y-0.5">
           {props.novelsLoading && novels.length === 0 ? <p className="px-2.5 py-3 text-xs text-[var(--text-tertiary)]">正在读取作品…</p> : novels.map((novel) => {
             const title = novelTitle(novel)
             const tasks = projectTasks(novel.id)
@@ -730,7 +733,7 @@ export default function StudioWorkspaceSidebar(props: Props) {
                     className={cn(
                       sidebarRowClass,
                       'font-medium group-hover/novel:pr-[54px] group-focus-within/novel:pr-[54px] disabled:opacity-50',
-                      novel.id === props.currentNovelId ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                      !assistantActive && novel.id === props.currentNovelId ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                     )}
                   >
                     <BookOpenText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

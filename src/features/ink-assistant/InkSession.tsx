@@ -82,9 +82,12 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
     try { setPopup({ owner, open: sessionStorage.getItem('chevoink:ink:mini:' + owner) === '1' }) } catch { /* optional */ }
     let debounce = 0
     function sync() {
-      if (document.visibilityState === 'hidden') return
-      clearTimeout(debounce)
-      debounce = window.setTimeout(() => refresh(), 60)
+      // Bound the coalescing delay even during a continuous stream of updates.
+      if (document.hidden || debounce) return
+      debounce = window.setTimeout(() => {
+        debounce = 0
+        if (!document.hidden) refresh()
+      }, 60)
     }
     function external(event: StorageEvent) {
       if (owner && event.key === 'chevoink:ink:pet:' + owner) setSaved({ owner, value: readPetPreferences(owner) })

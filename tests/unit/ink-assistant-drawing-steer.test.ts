@@ -187,7 +187,7 @@ describe('steering a live image request', () => {
     })
     await draw(f, brief, original)
     expect(f.pictures.draw).toHaveBeenCalledOnce()
-    expect((await f.view()).turns.find(t => t.id === next.id)?.reply.text).toContain('没提交')
+    expect((await f.view()).turns.find(t => t.id === next.id)?.reply.text).toContain('未提交')
   })
   it.each(['改成英文回复我吧', '换成深色模式吧', '改成简洁点', '改成小墨', '改成楷体', '改成星星，明天再画', '算了改成星星会好看吗？', '算了改成太阳吧，先别画', '算了改成太阳吧，不要扣费', '这段对话是“算了改成太阳吧”',
     '把昵称改成月亮', '如果改成星星呢', '提醒我明天改成月亮', '把字号改成18号', '改成太阳要花多少额度？'])('never treats %s as a paid revision', async text => {
@@ -212,23 +212,33 @@ it('only exposes the latest unsubmitted replacement, with one cancellation even 
   const previous = revise(original, moon, 1)
   const latest = revise(original, sun, 2)
   const cancel = (offerId: string) => command({ kind: 'actionCancel', offerId })
+  let feeNotice: string | undefined
+  let cancelled: string | undefined
   f.pictures.draw.mockImplementationOnce(async () => {
     await draw(f, previous)
-    const next = await draw(f, latest)
+    queueTools(f, [[discover('image_prepare')], [nativeCall('image_prepare', { source: 'replace_pending', shape: 'square' })]], '请确认。')
+    const card = await f.boot().execute('a', latest)
+    if (card.component?.kind !== 'action') throw Error('Missing replacement approval')
+    feeNotice = card.component.detail
+    const next = approval(latest)
+    await f.service.execute('a', next)
     await f.boot().execute('a', cancel(previous.id))
     const snapshot = await f.boot().view('a')
     expect(snapshot.pendingReplacement).toEqual({ turnId: next.id, offerId: latest.id })
+    expect(snapshot.turns.find(t => t.id === next.id)?.acknowledgement).toBeUndefined()
     expect(snapshot.turns.find(t => t.id === latest.id)?.reply.component).toBeUndefined()
     expect((await f.boot().view('b')).pendingReplacement).toBeUndefined()
     const stop = cancel(latest.id)
     const [one, replay] = await Promise.all([f.service.execute('a', stop), f.boot().execute('a', stop)])
     expect(one).toEqual(replay)
-    expect(one.text).toContain('不会再开新图')
     expect((await f.view()).pendingReplacement).toBeUndefined()
     await f.boot().execute('a', approval(latest))
+    cancelled = one.text
     return ready
   })
   await draw(f, brief, original)
+  expect(feeNotice).toContain('另用创作区额度')
+  expect(cancelled).toBe('上一张图片的生成请求已提交，无法撤回。待提交的新请求已取消。')
   expect(f.pictures.draw).toHaveBeenCalledOnce()
   expect(f.store.read().account.drawing).toBeUndefined()
 })
@@ -240,6 +250,7 @@ it('rejects a late cancellation immediately after promotion and never cancels th
   const original = approval(brief)
   const latest = revise(original, stars, 1)
   let accepted = ''
+  let response: string | undefined
   f.pictures.draw.mockImplementationOnce(async () => {
     accepted = (await draw(f, latest)).id
     expect((await f.view()).pendingReplacement?.offerId).toBe(latest.id)
@@ -247,11 +258,13 @@ it('rejects a late cancellation immediately after promotion and never cancels th
   }).mockImplementationOnce(async () => {
     expect((await f.boot().view('a')).pendingReplacement).toBeUndefined()
     const reply = await f.act({ kind: 'actionCancel', offerId: latest.id })
-    expect(reply.text).not.toContain('不会再开新图')
     expect(f.store.read().account.drawing?.request).toBe(accepted)
+    response = reply.text
     return ready
   })
   await draw(f, brief, original)
   expect(f.pictures.draw).toHaveBeenCalledTimes(2)
+  expect(response).toBeDefined()
+  expect(response).not.toContain('待提交的新请求已取消')
   expect((await f.boot().view('a')).pendingReplacement).toBeUndefined()
 })

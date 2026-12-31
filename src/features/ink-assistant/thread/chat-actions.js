@@ -4,7 +4,7 @@ import {prepareArrival} from './message-motion.ts'
 // Match only the words already in the message. Preserve formatting, code,
 // quoted passages and any other links in this bubble.
 const cut=s=>Array.from(s).slice(0,74).join('')+(Array.from(s).length>74?'…':'')
-export function messageActions({paper,log,thread,input,name,openPhoto,onReaction,onViewport}){
+export function messageActions({paper,log,thread,input,name,openPhoto,onReaction,onViewport,live}){
  const header=thread.querySelector('header'),footer=thread.querySelector('footer')
  const surface=thread.getRootNode().host
  const byId=new Map(),byBubble=new WeakMap(),replies=new Map(),references=new Map(),quoteTargets=new WeakMap()
@@ -35,6 +35,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    return r?.by==='user'?'你':name()
  }
  function badges(record,b=record.b){
+   const moving=!passive.matches&&!document.hidden&&(!live||!!live())&&b.isConnected
    const band=b.querySelector('.rx-badges')||make('span','rx-badges')
    const faces=new Set([record.me,record.ink].filter(Boolean))
    // Keep a shared face mounted when only its author changes. In particular
@@ -42,7 +43,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const tags=new Map(Array.from(band.children,tag=>[tag.dataset.face,tag]))
    for(const ghost of b.querySelectorAll(':scope > .rx-exit'))ghost.remove()
    for(const [face,tag] of tags)if(!faces.has(face)){
-     if(!passive.matches&&tag.firstElementChild&&tag.isConnected&&tag.animate&&tag.classList.contains('mine')){
+     if(moving&&tag.firstElementChild&&tag.isConnected&&tag.animate&&tag.classList.contains('mine')){
        const ghost=make('span','rx-exit')
        ghost.setAttribute('aria-hidden','true')
        ghost.style.left=(band.offsetLeft+tag.offsetLeft)+'px'
@@ -64,6 +65,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
      let tag=tags.get(face)
      if(!tag){
        tag=make('button','rx-badge')
+       if(!moving)tag.style.animation='none'
        tag.type='button'
        tag.dataset.face=face
        tag.append(emoji(face))
@@ -102,6 +104,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
      node.querySelector('.rx-badges').remove()
      badges(bubbleOf(source),node)
    }
+   for(const tag of node.querySelectorAll('.rx-badge'))tag.style.animation='none'
    node.classList.remove('rx-active','rx-pressing')
    node.originalOptions=source.querySelector(':scope > .message-options')
    return node
@@ -114,7 +117,9 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const record=byId.get(selected)
    if(!record||!record.b.isConnected)return leave()
    const end=transcript.scrollHeight-transcript.clientHeight-transcript.scrollTop<60
-   const animate=end&&!init&&!passive.matches?prepareArrival(stack,transcript,pendingArrival):undefined
+   const incoming=live?.()
+   const animate=end&&!init&&!passive.matches&&!document.hidden&&(!live||incoming||pendingArrival)
+     ?prepareArrival(stack,transcript,pendingArrival,incoming):undefined
    pendingArrival=undefined
    const tail=[]
    const after=row=>row.nextElementSibling||(row.parentElement===replyPaper?null:row.parentElement.nextElementSibling)

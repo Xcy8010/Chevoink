@@ -329,10 +329,10 @@ export async function read(tx: Journal, studio: StudioBridge, owner: string, ent
     if (args.data.details) {
       const id = ctx?.runtime?.quoteTargets?.at(-2)
       if (!id || scope !== entry.scope) return { error: 'missing_target', 提示: '没有可核对的上轮回复。' }
-      return await priorReplyPage(tx, studio, owner, entry, id, keyword, args.data.page ?? 1) ??
+      return await priorReplyPage(tx, studio, owner, entry, id, keyword, args.data.page ?? 1, !!book) ??
         { error: 'missing_target', 提示: '未匹配可读取的上轮原文或页码，不能据摘录补全。' }
     }
-    return await recoverConversation(tx, studio, owner, entry, scope, keyword) ??
+    return await recoverConversation(tx, studio, owner, entry, scope, keyword, !!book) ??
       { matched: false, 范围: '本次关键词在可查的对话与记忆中未命中，不代表没有相关历史。缺少线索时请先询问目标。' }
   }
   if (args.data.area === 'task_history' && entry.historyQuery === null) {

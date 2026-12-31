@@ -12,12 +12,28 @@ describe('private assistant inbox', () => {
     await f.boot().status('a', msg.id)
     f.post.mockResolvedValueOnce(receipt('👌'))
     expect(await f.say('好')).toEqual({ text: '', reaction: '👌' })
-    const snapshot = { epoch: 0, received: 3, seen: 0 }
+    const snapshot = { epoch: 0, received: 2, seen: 0 }
     expect((await f.view()).inbox).toEqual(snapshot)
     expect((await f.view()).inbox).toEqual(snapshot)
     expect((await f.service.view('a', msg.id)).inbox).toEqual(snapshot)
     expect((await f.boot().inbox('b')).received).toBe(0)
     expect(f.post).toHaveBeenCalledTimes(2)
+  })
+
+  it('projects older unread sequences without acknowledging a fetch or issuing live delivery tickets', async () => {
+    const f = fixture()
+    await f.adopt()
+    const first = await f.view()
+    expect(first.unread?.length).toBeGreaterThan(0)
+    const next = command({ kind: 'chat', text: '接着聊船长吧。' })
+    await f.service.execute('a', next)
+    const older = await f.boot().view('a', next.id)
+    expect(older.unread).toEqual(first.unread)
+    expect(older.deliveries).toBeUndefined()
+    expect(older.inbox.seen).toBe(0)
+    await f.service.seen('a', { epoch: first.epoch, through: first.inbox.received })
+    expect((await f.boot().view('a', next.id)).unread).toBeUndefined()
+    expect((await f.view()).unread?.every(u => u.sequence > first.inbox.received)).toBe(true)
   })
 
   it('acknowledges only the displayed snapshot, monotonically across devices, without invalidating memory edits', async () => {
@@ -26,12 +42,11 @@ describe('private assistant inbox', () => {
     const first = await f.view()
     await f.say('第一章还可以怎么改？')
     const seen = (through: number) => f.boot().seen('a', { epoch: first.epoch, through })
-    expect(first.inbox).toEqual({ epoch: 0, received: 2, seen: 0 })
+    expect(first.inbox).toEqual({ epoch: 0, received: 1, seen: 0 })
     expect(first.unread).toEqual([
-      { key: first.turns[0].id + ':ack', sequence: 1 },
-      { key: first.turns[0].id + ':ink', sequence: 2 },
+      { key: first.turns[0].id + ':ink', sequence: 1 },
     ])
-    const expected = { epoch: 0, received: 3, seen: 1 }
+    const expected = { epoch: 0, received: 2, seen: 1 }
     expect(await seen(1)).toEqual(expected)
     expect(await seen(0)).toEqual(expected)
     expect(await seen(4)).toEqual(expected)
@@ -39,8 +54,8 @@ describe('private assistant inbox', () => {
     await expect(seen(-1)).rejects.toThrow()
     await expect(f.boot().seen('a', { epoch: 0, through: 2, owner: 'b' })).rejects.toThrow()
     expect((await f.view()).version).toBe(first.version)
-    await Promise.all([seen(3), seen(2)])
-    expect((await f.service.inbox('a')).seen).toBe(3)
+    await Promise.all([seen(2), seen(1)])
+    expect((await f.service.inbox('a')).seen).toBe(2)
     expect(await f.boot().inbox('b')).toEqual({ epoch: 0, received: 0, seen: 0 })
   })
 
@@ -57,21 +72,21 @@ describe('private assistant inbox', () => {
     expect(f.post).not.toHaveBeenCalled()
   })
 
-  it('counts a quick answer and the actual result, but not the steps in between', async () => {
+  it('counts the actual result without inventing an early assistant message or counting status polls', async () => {
     const f = fixture()
     await f.adopt()
     const msg = command({ kind: 'delegate', ...address, text: '核对开头' })
     await f.service.execute('a', msg)
-    expect((await f.service.inbox('a')).received).toBe(3)
-    await f.service.seen('a', { epoch: 0, through: 3 })
+    expect((await f.service.inbox('a')).received).toBe(1)
+    await f.service.seen('a', { epoch: 0, through: 1 })
     for (const state of ['queued', 'running', 'running', 'queued'] as const) {
       f.state.status = state
       await f.service.status('a', msg.id)
     }
-    expect(await f.service.inbox('a')).toEqual({ epoch: 0, received: 3, seen: 3 })
+    expect(await f.service.inbox('a')).toEqual({ epoch: 0, received: 1, seen: 1 })
     f.state.status = 'done'
     await Promise.all([f.service.status('a', msg.id), f.boot().status('a', msg.id)])
-    expect(await f.service.inbox('a')).toEqual({ epoch: 0, received: 4, seen: 3 })
+    expect(await f.service.inbox('a')).toEqual({ epoch: 0, received: 2, seen: 1 })
   })
 
   it('puts a late result after newer pages exactly once, with its original scope and activity', async () => {
@@ -113,7 +128,7 @@ describe('private assistant inbox', () => {
     await f.service.react('a', { target, epoch: 0, revision: 1, emoji: null })
     const { turns, inbox } = await f.view()
     expect(turns.at(-1)).toMatchObject({ replyTo: target, reply: { text: expect.stringContaining('？') } })
-    expect(inbox.received).toBe(5)
+    expect(inbox.received).toBe(4)
   })
 
   it('counts a follow-up question only once and ignores reaction-only changes', async () => {
@@ -122,11 +137,11 @@ describe('private assistant inbox', () => {
     await f.say('帮忙想一个比喻')
     const target = { turnId: (await f.view()).turns.at(-1)!.id, side: 'ink' }
     await f.service.react('a', { target, epoch: 0, revision: 0, emoji: '👍' })
-    expect((await f.service.inbox('a')).received).toBe(3)
+    expect((await f.service.inbox('a')).received).toBe(2)
     const feedback = { target, epoch: 0, revision: 1, emoji: '👎' }
     await Promise.all([f.service.react('a', feedback), f.boot().react('a', feedback)])
     f.post.mockResolvedValueOnce(receipt('想让我换个更贴近海边的比喻吗？'))
     await f.service.reviewReaction('a', { ...feedback, revision: 2 })
-    expect((await f.service.inbox('a')).received).toBe(4)
+    expect((await f.service.inbox('a')).received).toBe(3)
   })
 })

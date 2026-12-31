@@ -12,6 +12,7 @@ import { bindDrawing, createInkOutbox, ordinaryChat, projectOutbox, type Submiss
 import { pendingChatSave } from './thread/ink-retry-cache'
 import { useOriginals } from './thread/ink-originals'
 import { useInk } from './ink-context'
+import { sendContext } from './ink-situation'
 import { useDeliveryReceipts } from './use-ink-receipts'
 import { command, inkApi } from './ink-client'
 import { cancelInkSettings, prepareInkSettings, useRefreshInkSettings } from './ink-device-settings'
@@ -196,7 +197,7 @@ export function useInkThread(parked = false) {
   }, [owner, epoch, identity, view, isFetching, refetch, parked])
   const [notice, setNotice] = useState('')
   const [offline, setOffline] = useState(!navigator.onLine)
-  const { persisted, older, loadingOlder, olderFailed, recheck, watchHistory } =
+  const { persisted, unread, older, loadingOlder, olderFailed, recheck, watchHistory } =
     useInkHistory(owner, view, refresh, ink.draft, query.dataUpdatedAt, !parked)
   // A retry can advance the live version. Wait for that version's history
   // scanner before checking a saved turn outside the newest page.
@@ -489,6 +490,9 @@ export function useInkThread(parked = false) {
     return submit({ command: next, prepare })
   })
   function send(action: InkAction) {
+    // Snapshot once for both typed and quick replies. Reconciliation and
+    // retries submit the stored command without consulting a later route.
+    if (action.kind === 'chat' && ink.situation && !action.situation) action = { ...action, ...sendContext(ink, !!action.replyTo) }
     return sendCommand(command(epoch, action))
   }
   const unlisted = retries.filter(({command}) => {
@@ -496,7 +500,8 @@ export function useInkThread(parked = false) {
     return !row || !row.message && !row.attachmentNames?.length && !(command.action.kind === 'chat' && command.action.image)
   })
   return {
-    view, turns, displayed, composing, opening, profileChoice, coverQuestionId, notice, setNotice, react, considering: considering || !!typing, pending, send, ephemeral,
+    snapshotAt: query.dataUpdatedAt, refreshing: isFetching,
+    view, ...(unread?.length && { unread }), turns, displayed, composing, opening, profileChoice, coverQuestionId, notice, setNotice, react, considering: considering || !!typing, pending, send, ephemeral,
     older, loadingOlder, olderFailed, sending: local.sending, watchHistory,
     retryOne, cancelDevice, deviceBusy: !!deviceBusy && deviceBusy === view?.cancellableDevice,
     retry: view && retries.length ? () => { submit(unlisted[0] ?? retries[0], true) } : undefined,

@@ -32,6 +32,31 @@ describe('小墨按用户要求单独建书', () => {
   function prepare(f: ReturnType<typeof fixture>, title = '晨光') {
     queueTools(f, [[discover('novel_blank_create')], [nativeCall('novel_blank_create', { title })]], '请查看作品。')
   }
+  it.each([['book'], ['other'], ['book', 'other'], []].map(ids => ({ ids })))('rechecks a creation receipt before global follow-up (%j)', async ({ ids }) => {
+    const f = await fresh()
+    directReview(f, { name: 'novel_blank_create', args: { title: '晨光' } })
+    prepare(f)
+    await f.say('创建作品《晨光》')
+    f.studio.booksNamed.mockResolvedValue(ids)
+    await f.say('帮我初始化一下这本小说')
+    const messages = f.model.prepare.mock.calls.at(-1)![0].messages
+    expect(messages.at(-1)?.content).toBe('帮我初始化一下这本小说')
+    expect(JSON.stringify(messages).includes('建书回执')).toBe(ids.length === 1 && ids[0] === 'book')
+    expect(f.create).toHaveBeenCalledOnce()
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
+  it.each(['expired', 'disabled', 'revoked'] as const)('drops the private book hint when %s', async reason => {
+    const f = await fresh()
+    directReview(f, { name: 'novel_blank_create', args: { title: '晨光' } })
+    prepare(f)
+    await f.say('创建作品《晨光》')
+    f.studio.booksNamed.mockResolvedValue(['book'])
+    if (reason === 'expired') f.state.now += 86400001
+    if (reason === 'disabled') await f.store.locked('a', async tx => { tx.account.assistantMemoryDisabled = true })
+    if (reason === 'revoked') f.studio.accountAllowed.mockResolvedValue(false)
+    await f.say('继续聊聊')
+    expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)![0].messages)).not.toContain('建书回执')
+  })
   const fresh = async () => {
     const f = fixture()
     const create = vi.fn<NonNullable<StudioBridge['createBlankBook']>>(async (_owner, title) =>

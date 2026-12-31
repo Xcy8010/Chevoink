@@ -70,7 +70,7 @@ describe('standalone illustration', () => {
     expect((await f.boot().execute('a', picker)).component).toBeUndefined()
     expect(f.pictures.draw).toHaveBeenCalledOnce()
   })
-  it('asks for a title as a conversation, checks visibility, and only applies the explicit final confirmation', async () => {
+  it('presents a title selector, checks visibility, and only applies the explicit final confirmation', async () => {
     const f = fixture()
     await f.adopt()
     const task = command(draw)
@@ -79,17 +79,17 @@ describe('standalone illustration', () => {
     const [book] = await f.store.gallery.books()
     f.store.gallery.books.mockResolvedValueOnce([book, { ...book, id: 'other', title: '灯塔以北' }])
     const asked = await f.service.execute('a', picker)
-    expect(asked.text).toContain('把书名发给我')
+    expect(asked.text).toBe('请选择作品或输入完整书名。')
     expect(asked.component).toMatchObject({ kind: 'books', askTitle: true })
     await f.service.execute('a', apply(picker.id))
     preview(f, '雾港来信')
     const next = await f.say('《雾港来信》')
-    expect(next.text).toContain('读者也会看到新封面')
+    expect(next.text).toContain('作品已公开，确认后读者将看到新封面')
     const selection = (await f.view()).turns.at(-1)!
     expect(selection.reply.component).toMatchObject({ kind: 'books', options: [{ id: 'book' }] })
     preview(f, '雾港来信')
     const again = await f.say('确认更换')
-    expect(again.text).toContain('读者也会看到新封面')
+    expect(again.text).toContain('作品已公开，确认后读者将看到新封面')
     await f.service.execute('a', apply(selection.id))
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
     const narrowed = (await f.view()).turns.at(-1)!
@@ -244,7 +244,7 @@ describe('standalone illustration', () => {
     preview(f, cat.title)
     const reply = await f.boot().execute('a', command({ kind: 'chat', text: reason === 'punctuation' ? '画一只猫。' : cat.title,
       ...((reason === 'punctuation' || reason === 'unknown') && { replyTo: { side: 'ink' as const, turnId: picker.id } }) }))
-    if (reason === 'unknown' || reason === 'correction') expect(reply.text).toContain('没找到')
+    if (reason === 'unknown' || reason === 'correction') expect(reply.text).toContain('未找到')
     else if (reason === 'expires') expect(reply.text).toContain('重新选')
     else {
       expect(reply.component).toMatchObject({ kind: 'books', options: [{ id: cat.id }] })
@@ -314,7 +314,7 @@ describe('standalone illustration', () => {
     expect(f.studio.send).not.toHaveBeenCalled()
     expect(f.model.prepare).toHaveBeenCalledTimes(3)
     expect(f.store.read().charges).toHaveLength(3)
-    expect((await f.service.execute('a', choose(accepted.id))).text).toContain('没找到')
+    expect((await f.service.execute('a', choose(accepted.id))).text).toContain('未找到')
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
   })
   it('draws on an unambiguous author request without a form, reusing the same receipt on replay', async () => {
@@ -405,8 +405,9 @@ describe('standalone illustration', () => {
     expect(await f.boot().execute('a', commit)).toEqual(result)
     const history = (await f.boot().view('a')).turns
     expect(history.find(row => row.id === choice.id)?.reply).toEqual({ text: reply.text })
-    expect(history.at(-1)).toMatchObject({ acknowledgement: '我来换封面。',
-      reply: { text: '我把《雾港来信》的封面换好了，原图也给你留着。' } })
+    expect(history.at(-1)?.acknowledgement).toBeUndefined()
+    expect(history.at(-1)?.reply).toMatchObject({ text: '《雾港来信》的封面已更新。原图已保留。',
+      component: { kind: 'applied', novelId: 'book', url: art.url } })
     await f.service.execute('a', apply(choice.id))
     expect(f.store.gallery.assign).toHaveBeenCalledOnce()
     expect(f.store.gallery.assign.mock.calls[0][0]).toEqual(art)
@@ -442,7 +443,7 @@ describe('standalone illustration', () => {
     const choice = choose(request.id)
     await f.service.execute('a', choice)
     f.store.gallery.assign.mockResolvedValueOnce('changed')
-    expect((await f.service.execute('a', apply(choice.id))).text).toContain('没换')
+    expect((await f.service.execute('a', apply(choice.id))).text).toContain('封面未更换')
     await f.service.execute('a', apply(choice.id))
     expect(f.store.gallery.assign).toHaveBeenCalledOnce()
     expect(f.pictures.draw).toHaveBeenCalledOnce()
@@ -523,8 +524,9 @@ describe('event-based attention and notification preferences', () => {
     const f = fixture()
     await f.adopt()
     await f.act({ kind: 'watch', novelId: 'book', text: '留意灯塔' })
+    for (let i = 0; i < 40; i++) await f.say('我有哪些提醒事项？')
     f.post.mockImplementationOnce(async () => {
-      for (let i = 0; i < 43; i++) await f.say('我有哪些提醒事项？')
+      for (let i = 0; i < 3; i++) await f.say('我有哪些提醒事项？')
       const { inbox } = await f.view()
       await f.service.seen('a', { epoch: 0, through: inbox.received })
       f.state.now += 15000
@@ -541,6 +543,24 @@ describe('event-based attention and notification preferences', () => {
     expect((await f.view()).inbox).toEqual(page.inbox)
     f.state.allowed = false
     expect(JSON.stringify(await f.view())).not.toContain('圆窗却亮着一束灯光')
+  })
+
+  it('discards a delayed observation when newer replies exceed the duplicate check window', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.act({ kind: 'watch', novelId: 'book', text: '留意灯塔' })
+    f.post.mockImplementationOnce(async () => {
+      for (let i = 0; i < 43; i++) await f.say('我有哪些提醒事项？')
+      const { inbox } = await f.view()
+      await f.service.seen('a', { epoch: 0, through: inbox.received })
+      f.state.now += 15000
+      return receipt(answer)
+    })
+    expect(await f.service.observe('a', change)).toBeNull()
+    const { inbox, turns } = await f.view()
+    expect(inbox.received).toBe(inbox.seen)
+    expect(turns.some(t => t.reply.component?.kind === 'passage')).toBe(false)
+    expect(f.store.read().account.platform.budget.proactive).toHaveLength(1)
   })
 
   it.each([true, false])('fits a long Chinese passage into the platform budget and verifies the exact excerpt (%s)', async inside => {
@@ -572,6 +592,10 @@ describe('event-based attention and notification preferences', () => {
     const old = f.store.read().account.platform.budget.hold!
     expect(old.phase).toBe('unresolved')
     f.state.now += 86400001
+    expect(await f.boot().observe('a', { ...change, savedAt: f.state.now })).toBeNull()
+    expect(f.post).toHaveBeenCalledOnce()
+    f.state.now++
+    f.studio.chapter.mockResolvedValue({ title: '第二章', text: '旧灯塔已经停用十年了。夜航船离岸时，圆窗却亮着一束灯光。' })
     f.post.mockResolvedValueOnce(receipt(answer))
     f.studio.readable.mockResolvedValue({
       books: new Set(['book']), sessions: new Map(), chapters: new Map([['chapter-2', { novelId: 'book', savedAt: f.state.now }]]),

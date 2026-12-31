@@ -125,6 +125,10 @@ export function classifyWritingPacing(prompt: string): TaskSpec['writingPacing']
 }
 
 export function isExplicitNovelMetadataRequest(prompt: string): boolean {
+  return metadataCommand(prompt) !== false
+}
+
+function metadataCommand(prompt: string): 'initialize' | 'edit' | false {
   const request = lexAuthorWritingRequest(prompt).masked
   if (classifyWritingPacing(request.replace(/^(?:能否|可以)?(?:帮我|请你)/u, '')) === 'conversation_only') return false
   // Initialization needs a positive command, not merely the noun/verb appearing
@@ -137,12 +141,21 @@ export function isExplicitNovelMetadataRequest(prompt: string): boolean {
   const initializeObject = new RegExp(`^\\s*${prefix}(?:把|将)${target}${fields}(?:进行)?初始化${ending}`, 'u')
   const delegated = new RegExp(`^\\s*${prefix}(?:从[^，,。；;]{0,24})?(?:代选|选(?:择)?)[^，,。；;]{0,30}(?:并|并且)(?:直接)?初始化(?:一下)?${target}${fields}${ending}`, 'u')
   const metadataEdit = new RegExp(`^\\s*${prefix}(?:设置|修改|更新|完善|补充|调整|保存)(?:一下)?(?:当前(?:的)?|这个|这部|这本|本部|我的)?(?:作品|小说)(?:的)?(?:设置|资料|基本信息|元数据|元信息)${ending}`, 'u')
-  return affirmativeClauses(request).some(clause => {
-    if (initialize.test(clause) || initializeObject.test(clause) || delegated.test(clause) || metadataEdit.test(clause)) return true
-    // Other metadata edits retain their existing contract; initialization prose
-    // cannot acquire that authority through an incidental field name.
-    return !clause.includes('初始化') && /(?:设置|修改|更新|完善|补充|补写|补|写|调整|保存|采用|确定|更换|重命名|改名).{0,20}(?:书名|作品名|简介|标签)|(?:书名|作品名|简介|标签).{0,12}(?:设为|改为|修改|更新|采用|保存)/u.test(clause)
-  })
+  let setup = false, edit = false
+  for (const clause of affirmativeClauses(request)) {
+    if (initialize.test(clause) || initializeObject.test(clause) || delegated.test(clause)) {
+      setup = true
+      continue
+    }
+    if (metadataEdit.test(clause)) edit = true
+    if (clause.includes('初始化')) continue
+    // Keep the existing accepted edits. Only an explicit title edit conflicts
+    // with preserving the name; a synopsis/tag clause cannot erase setup.
+    const field = /(?:设置|修改|更新|完善|补充|补写|补|写|调整|保存|采用|确定|更换|重命名|改名).{0,20}(?:(书名|作品名)|简介|标签)|(?:(书名|作品名)|简介|标签).{0,12}(?:设为|改为|修改|更新|采用|保存)/u.exec(clause)
+    if (field?.[1] || field?.[2]) return 'edit'
+    if (field) edit = true
+  }
+  return setup ? 'initialize' : edit ? 'edit' : false
 }
 
 export function requiresNovelInitialization(prompt: string): boolean {
@@ -288,6 +301,7 @@ export function buildTaskSpec(input: {
   authorWritingProtocol?: 2
   novelInitializationProtocol?: TaskSpec['scope']['novelInitializationProtocol']
   novelInitializationTarget?: 'empty' | 'existing'
+  novelSetupBaseline?: () => TaskSpec['scope']['novelSetupBaseline']
   volumeCreationProtocol?: 1
   volumeCreateIntent?: TaskSpec['scope']['volumeCreateIntent']
   creativeFreedom?: CreativeFreedom
@@ -339,7 +353,9 @@ export function buildTaskSpec(input: {
     : undefined
   const directionSetup = input.novelInitializationProtocol !== undefined && isNovelDirectionSetup(input.prompt)
   const existingDirection = directionSetup && input.novelInitializationTarget === 'existing'
-  const metadataSetup = input.novelInitializationProtocol !== undefined && isExplicitNovelMetadataRequest(input.prompt) && !/(?:大纲|细纲|正文|章节|outline|chapter)/iu.test(input.prompt)
+  const command = input.novelInitializationProtocol !== undefined && metadataCommand(input.prompt)
+  const metadataSetup = command && !/(?:大纲|细纲|正文|章节|outline|chapter)/iu.test(input.prompt)
+  const baseline = input.novelInitializationProtocol === 2 && command === 'initialize' ? input.novelSetupBaseline?.() : undefined
   const outputKind = directionSetup || metadataSetup ? 'text' : intent === 'global_transform'
     ? 'changeset'
     : intent === 'review' || intent === 'research_analysis' || intent === 'structure'
@@ -375,7 +391,8 @@ export function buildTaskSpec(input: {
     scope: {
       ...(input.clientTimeZone ? { clientTimeZone: input.clientTimeZone } : {}),
       ...(input.novelInitializationProtocol ? { novelInitializationProtocol: input.novelInitializationProtocol } : {}), novelId: input.novelId, chapterIds, selection,
-      ...(input.novelInitializationTarget ? { novelInitializationTarget: input.novelInitializationTarget } : {}),
+      ...(baseline ? { novelSetupBaseline: baseline, novelInitializationTarget: 'existing' as const }
+        : input.novelInitializationTarget ? { novelInitializationTarget: input.novelInitializationTarget } : {}),
       ...(input.novelInitializationProtocol === 2 && directionSetup && !existingDirection ? { novelDirectionRequired: true as const } : {}),
       ...(input.volumeCreationProtocol ? { volumeCreationProtocol: input.volumeCreationProtocol } : {}),
       ...(input.volumeCreateIntent ? { volumeCreateIntent: input.volumeCreateIntent } : {}), ...(writingRequest ? { authorEffects: { version: 1 as const,
@@ -402,7 +419,9 @@ export function buildTaskSpec(input: {
       : `完成${intent}任务并给出可核验结果${minimumChineseCharacters ? `；报告至少${minimumChineseCharacters}个汉字（不计代码、URL、标点与重复段落）` : ''}`, required: true,
       ...(minimumChineseCharacters ? { minimumChineseCharacters } : {}) }],
     postconditions: [
-      ...(input.novelInitializationProtocol && requiresNovelInitialization(input.prompt) && !existingDirection ? [{ code: 'NOVEL_METADATA_INITIALIZED', description: '本任务实际保存的书名、简介与标签与当前作品一致；作者明确选择只讨论或暂不初始化时如实结束，不当作已保存', severity: 'error' as const }] : []),
+      ...(input.novelInitializationProtocol && requiresNovelInitialization(input.prompt) && !existingDirection ? [{ code: 'NOVEL_METADATA_INITIALIZED',
+        description: baseline ? '既有有效字段仍与原书一致，缺项有本任务写入及当前回读证据，分别说明保留和新增。'
+          : '本任务实际保存的书名、简介与标签与当前作品一致；作者明确选择只讨论或暂不初始化时如实结束，不当作已保存', severity: 'error' as const }] : []),
       ...(intent === 'global_transform'
         ? [{ code: 'CHANGESET_VERIFIED', description: '全书变更通过预览、版本校验与原子应用', severity: 'error' as const }]
         : []),
@@ -449,8 +468,11 @@ function novelDirectionGuidance(spec: TaskSpec) {
 }
 
 export function renderTaskSpec(spec: TaskSpec, includedRequest?: string): string {
+  const baseline = spec.scope.novelSetupBaseline
+  const gaps = baseline && [!baseline.summary && '简介', !baseline.tags && '含分类的站内标签'].filter(Boolean).join('、')
+  const setup = baseline ? `\n当前是已有作品，先核实原书，保留有效书名和资料。${gaps ? '仅补齐' + gaps + '。' : '资料已齐，无需重复写入。'}区分未改、已写入和仍缺项，核实封面是否已应用或仅有候选，尊重跳过决定。仅补资料不另建书、不默认写大纲或正文、无需先追问世界观；生图和发布须另有授权。` : ''
   if (spec.scope.agentWritingProtocol === 1 && !spec.scope.agentWritingBinding) {
-    const direction = novelDirectionGuidance(spec)
+    const direction = setup || novelDirectionGuidance(spec)
     return `[系统] 本任务由主Agent理解完整作者需求，词表推测不决定正文权限。\n创作模式：${CREATIVE_FREEDOM_LABELS[spec.creativeFreedom]}（${spec.creativeFreedom === 'balanced' ? strictRevisionGuidance : spec.creativeFreedom === 'stable' ? stableWritingGuidance : boldWritingGuidance}）\n${creativeFreedomScope}\n原始请求：${includedRequest && includedRequest === spec.goals.join('\n') ? '见本轮作者原文。' : spec.goals.join('\n')}\n当前章节上下文：${JSON.stringify(spec.scope.chapterIds ?? [])}。需要作用于正文时，先按需读取目录、正文及同聊天已有真实作者要求，自主确定写作/修改/检查和目标，可直接用真实章节ID或全书序号调用对应普通工具；task_scope_bind仅用于可选计划记录，不是前置权限。在聊天交付正文或答复时直接输出，无需正文目标或绑定。不要因自然用语没有命中固定关键词要求作者重说；只有阅读后仍有影响操作的具体冲突才询问。真实选区、保护章、只读模式、权限、取消、版本和费用规则继续由系统校验；任务分类、计划步骤及检查报告状态不用于封锁普通工具。${direction}`
   }
   const networkRule = spec.networkAccess === 'denied'
@@ -461,7 +483,7 @@ export function renderTaskSpec(spec: TaskSpec, includedRequest?: string): string
     ? '没有换书授权，不能自行改选。' : '原请求允许首选公开来源不可用后改选；仅服务端确认真实访问/404回执后可用selectAlternative=true导航核验一次替代作品。空搜索、乱码、未知请求不解锁改选。'}没有可读正文时报告实际来源与不足。\n` : ''
   const responseRule = spec.responseDeliveryProtocol === 1
     ? '[系统] 本任务的实际交付由你根据完整原始用户请求拆解。下方推测的写作标签与章节范围仅限制实际写入权限，不要求你为普通问题创作正文。判断当前请求只需答复时，可按需使用读取工具核对资料，随后正常输出完整答复，无需终结工具、额外待办或规划轮次；也可单独原生调用 task_respond 直接交付 answer。若已经准备或修改章节，须按真实正文、当前检查和提交证据完成原流程，不能改用答复结束。\n' : ''
-  return responseRule + networkRule + readRule + navigationRule + renderTaskSpecBody(spec)
+  return responseRule + networkRule + readRule + navigationRule + renderTaskSpecBody(spec) + setup
 }
 
 function renderTaskSpecBody(spec: TaskSpec): string {

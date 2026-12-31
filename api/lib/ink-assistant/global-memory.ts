@@ -4,7 +4,7 @@ import type { AgentPersonalizationMemory } from '../../../shared/contracts/agent
 import { DataAccessError } from '../prisma.js'
 import {
   clearPersonalizationMemories, createPersonalizationMemory, deletePersonalizationMemory, getAgentPersonalization,
-  getPersonalizationMemoryEpoch, listPersonalizationMemories, patchAgentPersonalization, readPersonalizationRules,
+  listPersonalizationMemories, patchAgentPersonalization, readPersonalizationRules,
   restorePersonalizationMemory, updatePersonalizationMemory,
 } from '../agent/personalization.js'
 import { privateGlobalText, type GlobalMemoryRequest, type GlobalMemoryState, type MemoryCommand,
@@ -130,10 +130,20 @@ async function execute(db: Db, owner: string, request: GlobalMemoryRequest, now:
     if (command.action === 'status' || command.action === 'toggle' && enabled === command.enabled) {
       return { text: '创作区全局记忆当前已' + (enabled ? '开启。' : '关闭。'), enabled }
     }
+    if (command.action === 'save' && !enabled) return { error: 'denied', text: '创作区全局记忆已关闭，这条没有保存。' }
+    let epoch: number | undefined
+    if (command.action === 'save' || command.enabled) {
+      // A model call can straddle deletion or a disable/re-enable cycle in
+      // Studio. Compare the original server turn, never tool or button time.
+      // readPersonalizationRules holds the same profile lock as the writer.
+      const fence = await db.agentPersonalization.findUnique({ where: { userId: owner },
+        select: { memoryEpoch: true, memoryEpochChangedAt: true } })
+      if (!fence || !Number.isFinite(command.requestedAt) ||
+          fence.memoryEpochChangedAt && command.requestedAt <= fence.memoryEpochChangedAt.getTime() ||
+          approved && fence.memoryEpoch !== approved.epoch) return { error: 'conflict', text: stale }
+      epoch = fence.memoryEpoch
+    }
     if (command.action === 'save') {
-      if (!enabled) return { error: 'denied', text: '创作区全局记忆已关闭，这条没有保存。' }
-      const epoch = await getPersonalizationMemoryEpoch(owner, db)
-      if (approved && epoch !== approved.epoch) return { error: 'conflict', text: stale }
       if (!approved && rule(write) === 'ask') {
         return propose(owner, command, now, '确认保存全局记忆', '要把「' + command.text + '」保存到创作区全局记忆吗？',
           { phase: 'change', version: revision, epoch })
@@ -146,7 +156,7 @@ async function execute(db: Db, owner: string, request: GlobalMemoryRequest, now:
     if (!approved && (!command.enabled || rule(write) === 'ask')) {
       return propose(owner, command, now, command.enabled ? '确认开启全局记忆' : '确认关闭全局记忆',
         command.enabled ? '要开启创作区全局记忆吗？' : '要关闭创作区全局记忆吗？已保存的条目会保留。',
-        { phase: 'change', version: revision })
+        { phase: 'change', version: revision, epoch })
     }
     await patchAgentPersonalization(owner, { expectedRevision: revision, memoryEnabled: command.enabled }, db)
     return { text: '已' + (command.enabled ? '开启' : '关闭') + '创作区全局记忆。', changed: true }

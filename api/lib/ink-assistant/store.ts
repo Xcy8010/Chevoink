@@ -1,3 +1,4 @@
+import { contactCleanup } from './contact-policy.js'
 import type { InkStudioChange } from '../live-configuration.js'
 import type { InkRunTrace, InkTraceStep } from '../../../shared/contracts/admin-ink.js'
 import { countDuplicate } from './trace-store.js'
@@ -19,11 +20,11 @@ export type Note = {
   basis?: { chapterId: string; savedAt: number; source?: string }
 }
 export type Agreement = { anchor?: string } & (
-  | { id: string; kind: 'remind'; repeat?: InkRepeat; latestDelivery?: string; due: number; zone: string; text: string; novelId?: string }
-  | { id: string; kind: 'watch'; text: string; novelId: string; follow?: Follow }
+  | { id: string; kind: 'remind'; retryAt?: number; letter?: { digest: string; revision: number }; repeat?: InkRepeat; latestDelivery?: string; due: number; zone: string; text: string; novelId?: string }
+  | { id: string; kind: 'watch'; text: string; novelId: string; follow?: Follow; milestone?: { metric: 'chapters' | 'words'; threshold: number; next: number } }
 )
 export type Follow = { runId: string; sessionId: string; next: number; interval: number; waitingKey?: string }
-export type Observation = { chapterId: string; novelId: string; savedAt: number; digest: string; length?: number; watchIds?: string[] }
+export type Observation = { evidenceKey?: string; received?: number; chapterId: string; novelId: string; savedAt: number; digest: string; length?: number; watchIds?: string[] }
 export type ReactionOffer = { target: InkSource; revision: number; at: number; version: number; received: number; latest?: string }
 export type Account = Funding & {
   adoptedAt?: number
@@ -33,6 +34,11 @@ export type Account = Funding & {
   syncReceipt?: { request: string; epoch: number; version: number; until: number; profile?: string; memory?: string }
   platform: Funding
   observedAt?: number
+  observedEvidence?: string[]
+  letterDrafts?: { id: string; deadline: number }[]
+  contact?: import('./contact-policy.js').ContactPreference
+  queuedObservation?: { id: string; lease?: string; next: number; revision: number; signal: import('./attention.js').ChapterSignal }
+  pendingInsight?: { received: number; id: string; next: number; expires: number; revision: number; observationsAfter?: number }
   observationsAfter?: number
   bookAttention?: { novelId: string; muted: boolean; since: number }[]
   feedbackAt?: number
@@ -104,6 +110,7 @@ export type RecordEntry = {
     private?: true
     committed?: true
   }
+  preparedLetter?: string
   actionOffer?: import('./action-tools.js').ActionOffer
   actionSource?: string
   actionConsumedBy?: string
@@ -141,6 +148,8 @@ export type RecordEntry = {
   privateReceipt?: true
   hidden?: boolean
   observation?: Observation
+  milestoneEvidence?: { agreement: string; metric: 'chapters' | 'words'; threshold: number; measured: number; measuredAt: number }
+  deferredInsight?: { quote: string; note: string; watch?: number }
   feedback?: ReactionOffer
   passage?: { novelId: string; title: string; chapterTitle?: string; chapterId: string; savedAt: number }
   dependencies?: Dependency[]
@@ -153,6 +162,8 @@ export type RecordEntry = {
   // binding on withdrawal without reopening a different history scope.
   historyQuery?: LibraryQuery | null
   bookReference?: { novelId: string; title: string; genre?: string }
+  // The original discussion receipt, never a selection, title or permission.
+  discussionSource?: { id: string; proof: string }
   // All-or-nothing lookup evidence. Empty means a list could not be verified.
   bookCandidates?: { lookups: number; books: { novelId: string; title: string; chapterDigest?: string }[] }
   sessionReference?: { novelId: string; sessionId: string }
@@ -162,6 +173,8 @@ export type RecordEntry = {
   offeredHelp?: boolean
   chatBubbles?: true
   sentMessages?: true
+  /** Pending turn only. Exact visible payload digest to its committed child ID. */
+  sentMessageIds?: Record<string, string>
   modelMessageOf?: string
   asked?: boolean
   imageQuestion?: ImageQuestion
@@ -503,7 +516,11 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
       }))
       const updated = JSON.stringify(account)
       if (original !== updated) {
-        const due = account.agreements.flatMap(item => item.kind === 'remind' ? [item.due] : item.follow ? [item.follow.next] : [])
+        const due = account.agreements.flatMap(item => item.kind === 'remind' ? [item.retryAt ?? item.due] : item.follow ? [item.follow.next] : item.milestone ? [item.milestone.next] : [])
+        if (account.letterDrafts) due.push(...account.letterDrafts.map(d => d.deadline))
+        if (account.contact?.days.length) due.push(contactCleanup(account.contact, owner))
+        if (account.queuedObservation) due.push(account.queuedObservation.next)
+        if (account.pendingInsight) due.push(account.pendingInsight.next)
         const next = due.length ? new Date(Math.min(...due)) : null
         const checks = [account, account.platform].flatMap(reservations).flatMap(({ slot, hold }) => {
           if (slot.proof) return [Date.now() + 15000]

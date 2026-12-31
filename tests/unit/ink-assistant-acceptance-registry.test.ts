@@ -21,7 +21,7 @@ const registered = [
   ['提醒关注', 'assistant_agreements', 'read'], ['提醒关注', 'reminder_question', 'write'],
   ['提醒关注', 'reminder_time_question', 'write'], ['提醒关注', 'reminder_create', 'write'],
   ['提醒关注', 'book_watch', 'write'], ['提醒关注', 'reminder_reschedule', 'write'],
-  ['提醒关注', 'agreement_cancel', 'write'], ['提醒关注', 'assistant_silence', 'write'],
+  ['提醒关注', 'agreement_cancel', 'write'], ['提醒关注', 'assistant_letter_prepare', 'confirm'], ['提醒关注', 'assistant_contact_policy', 'confirm'], ['提醒关注', 'assistant_silence', 'write'],
   ['账号资料', 'account_profile_get', 'read'], ['账号资料', 'account_profile_update', 'confirm'],
   ['账号资料', 'account_avatar_preview', 'confirm'], ['账号用量', 'account_usage_get', 'read'],
   ['创作偏好', 'writing_preferences_get', 'read'], ['创作偏好', 'writing_preferences_update', 'write'],
@@ -101,7 +101,8 @@ describe('assistant discovery through the actual service loop', () => {
     await f.say('请核对可用操作。')
     const drafts = f.model.prepare.mock.calls.map(([draft]) => draft)
     expect(drafts[0].tools).toEqual(nativeTools())
-    const definition = drafts.at(-2)?.tools?.find(t => t.function.name === name)
+    const sealed = name === 'assistant_letter_prepare'
+    const definition = drafts.at(sealed ? -1 : -2)?.tools?.find(t => t.function.name === name)
     expect(definition?.function.parameters).toMatchObject({ type: 'object', additionalProperties: false })
     expect(definition?.function.description).toBeTruthy()
     if (!core.includes(name)) {
@@ -109,10 +110,20 @@ describe('assistant discovery through the actual service loop', () => {
       expect(receipt.data.loaded[0][0]).toBe(name)
       expect(definition).toEqual(toolRegistry.find(t => t.definition.function.name === name)?.definition)
     }
-    const rejected = drafts.at(-1)!.messages.at(-1)!
-    expect(rejected.tool_call_id).toBe(invalid.id)
-    expect(JSON.parse(rejected.content).status).toBe('failed')
-    if (catalog.includes(name)) expect(JSON.parse(rejected.content).data.error).toBe('invalid_arguments')
+    if (sealed) {
+      // No downstream model can receive a rejected private payload.
+      const row = [...f.store.read().entries.values()].at(-1)!
+      expect(drafts).toHaveLength(2)
+      expect(row.tools?.steps.at(-1)).toMatchObject({ name, state: 'failed' })
+      expect(row.preparedLetter).toBeUndefined()
+      expect(row.actionOffer).toBeUndefined()
+      expect(f.store.read().account.letterDrafts).toBeUndefined()
+    } else {
+      const rejected = drafts.at(-1)!.messages.at(-1)!
+      expect(rejected.tool_call_id).toBe(invalid.id)
+      expect(JSON.parse(rejected.content).status).toBe('failed')
+      if (catalog.includes(name)) expect(JSON.parse(rejected.content).data.error).toBe('invalid_arguments')
+    }
     expect(f.store.read().account.version).toBe(1)
     expect(f.store.read('b').entries.size).toBe(0)
     expect(f.studio.send).not.toHaveBeenCalled()

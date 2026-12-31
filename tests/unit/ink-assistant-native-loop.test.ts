@@ -12,6 +12,17 @@ function call(name: string, args: unknown): ToolCall {
 const request = (...calls: ToolCall[]) => ({ ...receipt(''), calls })
 
 describe('native provider protocol with isolated assistant journal', () => {
+  it('uses the verified private name if the final prose claims a different one', async () => {
+    const f = fixture()
+    await f.adopt()
+    f.identity({ user_address: '青禾' })
+    f.post.mockResolvedValueOnce(request(call('user_address_preference_update', { name: '青禾' })))
+      .mockResolvedValueOnce(receipt('以后叫你晚风。'))
+    const answer = await f.say('以后请叫我青禾。')
+    expect(answer.text).toBe('私人称呼 · 青禾')
+    expect(answer.text).not.toMatch(/晚风|· 已生效|我会私下称呼你/u)
+  })
+
   it('commits separate assistant and address changes, reads books and settles each provider round once', async () => {
     const f = fixture()
     await f.adopt()

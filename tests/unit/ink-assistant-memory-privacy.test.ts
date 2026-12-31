@@ -1,6 +1,7 @@
 import { memoryReview, closeMemory, eraseItem, erasePrevious, personalNote } from './ink-assistant-memory.fixture.js'
 import { describe, expect, it } from 'vitest'
-import { currentMemoryState } from '../../api/lib/ink-assistant/memory-state.js'
+import { currentMemoryState, withdrawMemory } from '../../api/lib/ink-assistant/memory-state.js'
+import type { Message } from '../../api/lib/ink-assistant/model.js'
 import { command, fixture, receipt } from './ink-assistant.fixture.js'
 import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 
@@ -25,6 +26,47 @@ const results = (f: Fixture) => messages(f).filter(m => m.role === 'tool').map(m
 // Synthetic proposals only. The service runs the actual account tools under
 // its journal lock, including the independent, metered review protocol.
 describe('assistant memory revocation and one-item erasure', () => {
+  it('withdraws a history read performed after a save if a later batch closes memory', () => {
+    const save = nativeCall('assistant_memory_save', { label: '食物', value: '点心' })
+    const history = nativeCall('ink_find', { area: 'history', keyword: '点心' })
+    const close = toggle(false)
+    const messages: Message[] = [
+      { role: 'assistant', content: '', tool_calls: [save, history] },
+      { role: 'tool', tool_call_id: history.id, content: JSON.stringify({ status: 'ok',
+        data: { 之前的对话: [{ 作者: '玫瑰酥', 助理: '雪花饼' }], 助理原文: '另一段原文' } }) },
+    ]
+    withdrawMemory(messages, { steps: [] }, undefined, false, save.id)
+    expect(JSON.stringify(messages)).toContain('玫瑰酥')
+    const echo = nativeCall('ink_find', { area: 'books', keyword: '玫瑰酥' })
+    messages.push({ role: 'assistant', content: '', tool_calls: [echo, close] },
+      { role: 'tool', tool_call_id: echo.id, content: JSON.stringify({ status: 'ok', data: { keyword: '玫瑰酥' } }) })
+    const copied = withdrawMemory(messages, { steps: [] }, undefined, true, close.id)
+    expect(JSON.stringify(messages)).not.toMatch(/玫瑰酥|雪花饼|另一段原文/u)
+    expect(copied(['雪花饼', '其他内容'])).toBe(true)
+    expect(copied({ excerpt: '另一段原文' })).toBe(true)
+  })
+
+  it.each(['forget', 'disable', 'correct'])('never commits a late memory write after %s on a second worker', async action => {
+    const f = await setup()
+    const note = f.store.read().account.notes[0]
+    const cmd = command({ kind: 'chat', text: '请记住我喜欢杨梅冰粉。' })
+    memoryReview(f, personalNote('口味', '杨梅冰粉'))
+    f.post.mockImplementationOnce(async () => {
+      const worker = f.boot()
+      await worker.execute('a', command(action === 'forget' ? { kind: 'forget', noteId: note.id, version: 2, manage: true }
+        : action === 'disable' ? { kind: 'assistantMemory', enabled: false, version: 2 }
+          : { kind: 'remember', noteId: note.id, scope: note.scope, label: note.label, value: '奶茶', version: 2 }))
+      return { ...receipt(''), calls: [nativeCall('assistant_memory_save', { label: '口味', value: '杨梅冰粉' })] }
+    })
+    await f.service.execute('a', cmd)
+    const expected = action === 'forget' ? [] : [action === 'correct' ? '奶茶' : '杨梅冰粉']
+    expect(f.store.read().account.notes.map(n => n.value)).toEqual(expected)
+    expect(f.store.read().account.version).toBe(3)
+    expect(f.review).not.toHaveBeenCalled()
+    expect(f.post).toHaveBeenCalledOnce()
+    expect(f.store.read().charges.filter(row => row.request === cmd.id)).toHaveLength(1)
+  })
+
   it('does not fall back to a same-label personal note when work access is revoked', async () => {
     const f = await setup()
     await f.act({ kind: 'remember', scope: { kind: 'work', novelId: 'book' }, label: '口味', value: '桂花蜜', version: 2 })

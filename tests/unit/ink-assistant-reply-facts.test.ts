@@ -49,7 +49,7 @@ it('preserves the verified single deletion when reopening was denied and rejects
   expect(row.tools?.memoryState).toMatchObject({ enabled: false, removed: [2] })
   expect(account.notes).toHaveLength(0)
   expect(reply.text).toMatch(/已关闭/)
-  expect(reply.text).toMatch(/已核实删除一条/)
+  expect(reply.text).toContain('记忆 · 已删除 1 条')
   expect(reply.text).not.toMatch(/开着|删除失败|commit|合成旧值/)
   expect((await f.boot().memories('a')).items).toHaveLength(0)
   for (const stale of [{ ...account, version: account.version + 1 }, { ...account, epoch: account.epoch + 1 },
@@ -57,7 +57,7 @@ it('preserves the verified single deletion when reopening was denied and rejects
     const facts = finalFacts(row, stale, origin)
     expect(facts.memory).toBeUndefined()
     const message = verifiedResponse(row, '已关闭记忆，也删除了上一条。', undefined, undefined, origin, undefined, facts)
-    expect(message).not.toMatch(/已关闭|删除了|已核实删除|已生效/)
+    expect(message).not.toMatch(/已关闭|删除了|已删除|已核实删除|已生效/)
     expect(message).toMatch(/待核对/)
   }
 })
@@ -129,7 +129,7 @@ it('does not turn partial history searches into global absence', async () => {
     '我已经全部查完了。没有记录。你还记得大概的时间吗？')
   const reply = await f.say('之前讨论到过吗？')
   expect(reply.text).not.toMatch(/全部查完|没有记录/)
-  expect(reply.text).toContain('部分对话')
+  expect(reply.text).toContain('历史对话 · 仅部分记录已核实')
   expect(reply.text).toContain('你还记得大概的时间吗')
 })
 
@@ -161,8 +161,8 @@ it.each(['chat first', 'tasks first', 'interleaved', 'limited answer'])('separat
     expect(result.text).toBe(bounded)
     expect(row.trace?.replySource).toBe('model')
   } else {
-    expect(result.text).toContain('部分创作任务历史')
-    expect(result.text).not.toMatch(/查完|没有记录|从没|正文都没有改动|没能核实之前的对话/)
+    expect(result.text).toContain('创作任务历史 · 仅部分记录已核实')
+    expect(result.text).not.toMatch(/查完|没有记录|从没|正文都没有改动|没能核实之前的对话|历史对话 · 未核实/)
     expect(row.trace?.replySource).toBe('mixed')
   }
   expect(JSON.stringify([row.tools, row.trace, f.model.prepare.mock.calls])).not.toContain('taskReads')
@@ -179,7 +179,7 @@ it('does not elevate a non-page lookup or a denied task read to proof of absence
   const result = await f.say('帮我看看任务里有没有这件事。')
   expect(result.text).not.toContain('没有任何任务记录')
   expect(result.text).toContain('未获准')
-  expect(result.text).toContain('未能核实创作任务历史')
+  expect(result.text).toContain('创作任务历史 · 未核实')
 })
 
 it('reports a live checkpoint confirmation without implying dispatch or printing a series of lookup failures', async () => {
@@ -196,7 +196,7 @@ it('reports a live checkpoint confirmation without implying dispatch or printing
   expect(reply.component).toMatchObject({ kind: 'action', label: '从原检查点继续' })
   expect(reply.text).toContain(statement)
   expect(reply.text).not.toMatch(/已执行|作品与历史查询|正文都没有改动/)
-  expect(reply.text).toContain('部分创作任务历史')
+  expect(reply.text).toContain('创作任务历史 · 仅部分记录已核实')
   const row = f.store.read().entries.get(input.id)!
   expect(verifiedResponse(row, statement, undefined, undefined, row.actionOffer!.deadline)).not.toContain(statement)
   expect(f.studio.send).not.toHaveBeenCalled()

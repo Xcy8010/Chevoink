@@ -1,3 +1,4 @@
+import { assertGovernanceAllowed } from '../governance-access.js'
 import { isDeepStrictEqual } from 'node:util'
 import { writingAttachmentMeta } from './writing-attachments.js'
 import { randomUUID } from 'node:crypto'
@@ -127,6 +128,8 @@ export interface StudioBridge {
   access(owner: string): Promise<InkReply | null>
   plan(owner: string): Promise<Plan | null>
   readable(owner: string, batch: ReadSet): Promise<Readable>
+  assertBackgroundAllowed(owner: string): Promise<void>
+  progress(owner: string, novelId: string): Promise<{ chapters: number; words: number } | null>
   hasBook(owner: string, novelId: string): Promise<boolean>
   booksNamed(owner: string, title: string): Promise<string[]>
   booksWithTitles?(owner: string, titles: string[]): Promise<{ id: string; title: string }[]>
@@ -144,6 +147,7 @@ export interface StudioBridge {
   withdraw(owner: string, delivery: Delivery): Promise<StudioState>
   redeem(owner: string, request: string, offer: CardOffer): Promise<'used' | 'changed'>
   used(owner: string, request: string, offer: CardOffer): Promise<boolean>
+  chapterCurrent(owner: string, saved: { novelId: string; chapterId: string; savedAt: number }): Promise<boolean>
   chapter(owner: string, saved: { novelId: string; chapterId: string; savedAt: number }, range?: { start: number; end: number }): Promise<{ title: string; text: string } | null>
   excerpt(owner: string, novelId: string | undefined, focus: Reading): Promise<Passage | { problem: string } | undefined>
   library(owner: string, query: LibraryQuery): Promise<LibraryPage>
@@ -152,7 +156,7 @@ export interface StudioBridge {
 
 export function cardDecision(summary: CreditAccountSummary, now: number, requested = false): CreditDecision | null {
   if (summary.suspended || summary.globallyPaused && !summary.tester?.pauseExempt) {
-    return { reply: { text: '创作区现在不能接新任务。我先把这句话留在这儿。' } }
+    return { reply: { text: '创作区暂时不能接收新任务，本条未提交。' } }
   }
   const membership = summary.formalMembership
   const spendable = membership?.spendable ?? ((summary.totalRemaining ?? 0) > 0)
@@ -357,6 +361,17 @@ export function studioBridge(db: PrismaClient): StudioBridge {
       return account?.suspendedAt ? null : activePlan(account, new Date())
     },
     readable: (owner, batch) => resolveReadable(reader(db), owner, batch),
+    assertBackgroundAllowed: owner => assertGovernanceAllowed(owner, 'agent', reader(db)),
+    async progress(owner, novelId) {
+      const client = reader(db)
+      if (!await accountToolsAllowed(client, owner, ['chapter_read'])) return null
+      const stats = await client.chapter.aggregate({
+        where: { authorId: owner, novelId, archivedAt: null, wordCount: { gt: 0 },
+          volume: { novelId, archivedAt: null }, novel: owned(owner) },
+        _count: true, _sum: { wordCount: true },
+      })
+      return { chapters: stats._count, words: stats._sum.wordCount ?? 0 }
+    },
     async hasBook(owner, novelId) {
       return !!await reader(db).novel.findFirst({ where: { authorId: owner, id: novelId, status: { not: 'archived' } }, select: { id: true } })
     },
@@ -390,6 +405,15 @@ export function studioBridge(db: PrismaClient): StudioBridge {
       const rows = await reader(db).agentSession.findMany({ where: { ...visible(owner), title, novelId }, select: targetFields,
         orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], take: 6 })
       return rows.map(project)
+    },
+    async chapterCurrent(owner, saved) {
+      const client = reader(db)
+      if (!await accountToolsAllowed(client, owner, ['chapter_read'])) return false
+      const source = await resolveReadable(client, owner, {
+        books: new Set(), sessions: new Set(), chapters: new Set([saved.chapterId]),
+      })
+      const row = source.chapters.get(saved.chapterId)
+      return row?.novelId === saved.novelId && row.savedAt === saved.savedAt
     },
     async chapter(owner, saved, range) {
       const client = reader(db)

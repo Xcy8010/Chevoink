@@ -10,7 +10,7 @@ import type { AuthorModelRequest } from './author-model-request.js'
 type Button = Extract<InkAction, { kind: 'profileAvatarConfirm' | 'profileAvatarCancel' | 'communitySendConfirm' | 'communitySendCancel' | 'draftBook' | 'global-memory' | 'authorModelConfirm' | 'authorModelCancel' }>
 type Direct = Extract<InkAction, { kind: 'chat' }>
 export type PrivateContext = { tx: Journal; studio: StudioBridge; owner: string; entry: RecordEntry; now: number }
-const changed = { text: '这条确认已经失效了。重新告诉我想改哪一项吧。' }
+const changed = { text: '这条确认已失效，请重新发起操作。' }
 
 // Only the explicit button request gets a decision. Tool previews can call
 // these same helpers during chat and must not mark that whole chat failed.
@@ -142,7 +142,7 @@ export async function privateChoice(ctx: PrivateContext, action: Button): Promis
     if (!source.confirmBookTitle || component?.kind !== 'draftBook' || !studio.createBlankBook ||
         await tx.latestVisibleId() !== action.offerId || !Number.isFinite(created) || ctx.now < created ||
         ctx.now - created > 300_000) return blocked(entry, studio.createBlankBook ? 'conflict' : 'unavailable')
-    const answer = action.accept ? await openBlankBook(ctx, source.confirmBookTitle, true, source.confirmBookGenre) : { text: '好，这本先不建。' }
+    const answer = action.accept ? await openBlankBook(ctx, source.confirmBookTitle, true, source.confirmBookGenre) : { text: '已取消创建作品。' }
     await consume(tx, source)
     if (entry.trace && !action.accept) entry.trace.choice = 'cancelled'
     return answer
