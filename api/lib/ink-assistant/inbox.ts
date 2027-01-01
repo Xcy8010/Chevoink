@@ -89,6 +89,9 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
       ...(side && side !== 'ink' && { resultOf: origin.turn.id }),
     },
   }
+  if (next.turn.replyTo?.side === 'user' && (side === 'user' ? origin : quoted)?.turn.buttonReply) {
+    delete next.turn.replyTo
+  }
   if (reply.component?.kind === 'passage' && origin.passage) next.passage = origin.passage
   if (reply.component?.kind === 'action' && origin.actionOffer) next.actionOffer = origin.actionOffer
   if (reply.component?.kind === 'studio' && origin.studioOffer) next.studioOffer = origin.studioOffer

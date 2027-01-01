@@ -249,6 +249,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         return () => { bubbles.unobserve(node); inView.delete(node) }
       },
       end() { flow.end(); check() },
+      repaint() { surface.current?.render() },
       async retryOne(id) {
         if (!sheet.isConnected || current.current.ink.owner !== owner || current.current.ink.identity?.epoch !== ink.identity?.epoch) return
         await current.current.thread.retryOne(id)
@@ -410,7 +411,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         first = turns[0]?.id || ''
         if (before?.isConnected && offset !== undefined) log.scrollTop += before.getBoundingClientRect().top - offset
         const thinking = considering || !opening && waiting
-        flow.work(work || (thinking ? 'thinking' : ''), workTitle)
+        flow.work(work === 'thinking' && !waiting ? '' : work || (thinking ? 'thinking' : ''), workTitle)
         flow.reconnect(reconnect)
         flow.end()
         if (!loaded && current.current.thread.view) restorePosition()

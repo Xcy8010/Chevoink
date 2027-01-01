@@ -868,6 +868,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       // still disallows protected values. Avoid archiving this sensitive query.
       if (requested.kind === 'chat' && confidentialRequest(requested.text)) entry.noArchive = true
       const nameChoice = requested.kind === 'remember' && !!entry.turn.message
+      if (nameChoice) entry.turn.buttonReply = true
       if (nameChoice || ['chat', 'delegate', 'cover', 'draw', 'search', 'watch', 'remind'].includes(requested.kind)) {
         if (ledgerBlocked) return rejected(notSent)
         plan = await studio.plan(owner)
@@ -882,7 +883,13 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         if (refusesSpending(instruction) || workOnHold(instruction) ||
             requested.kind === 'draw' && deferImageEdit(instruction)) return rejected(paused)
       }
-      if (requested.kind === 'chat' && declinesCharge(requested.text)) return persist(tx, entry, paused)
+      // A restricted or declined request must not read its quoted source.
+      // Keep only the presentation hint, never a quote, scope or permission.
+      if (requested.kind === 'chat') {
+        const declined = declinesCharge(requested.text)
+        if (requested.buttonReply && (declined || disclosure !== 'normal')) entry.turn.buttonReply = true
+        if (declined) return persist(tx, entry, paused)
+      }
       let action: InkAction = requested
       let attached: Awaited<ReturnType<typeof decodePrivateArt>> | undefined
       let extra: Buffer | undefined
@@ -924,6 +931,9 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         if (replyTo && (!parent || parent.row.scope && requested.novelId && requested.novelId !== parent.row.scope)) return rejected(outdated)
         entry.scope = disclosure === 'none' ? undefined : requested.novelId ?? parent?.row.scope
         if (entry.scope && !await safeRead(() => studio.hasBook(owner, entry.scope!))) return rejected(unavailable)
+        if (requested.buttonReply && replyTo?.side === 'ink' && parent?.row.turn.reply.quickReplies?.includes(requested.text)) {
+          entry.turn.buttonReply = true
+        }
         if (parent) {
           entry.turn.replyTo = requested.replyTo
           quote = parent.quote
@@ -1174,6 +1184,13 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           || !current || !isDeepStrictEqual(current, hold.tariff) || hold.phase !== 'prepared') return false
         hold.phase = 'dispatched'
         hold.dispatchedAt = now()
+        // The chat UI follows handoff, not the first provider token. Keep
+        // firstResponse, provider proof and usage tied to their actual events.
+        if (post && entry.trace?.kind === 'chat' && userBubble(entry.turn) && !entry.hidden &&
+            !entry.outcome && !entry.turn.modelHandedAt && !job.draft.runtime?.review) {
+          entry.turn.modelHandedAt = new Date(hold.dispatchedAt).toISOString()
+          await tx.save(entry)
+        }
         // Persist the original deadline so a second worker cannot retire a
         // live stream before it has time to commit its terminal receipt.
         if (post?.stream && post.timeoutMs === longStreamTimeoutMs) hold.recoverAt = hold.dispatchedAt + longStreamRecoveryMs
@@ -1488,7 +1505,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         const { label, detail } = offer
         const child: RecordEntry = { phase: 'done', epoch: entry.epoch, version: entry.version, fingerprint: 'offer:' + id,
           actionSource: entry.turn.id, actionOffer: offer, noArchive: true, followUp: true, scope: entry.scope,
-          turn: { id, at: new Date(now()).toISOString(), replyTo: { side: 'user', turnId: entry.turn.id },
+          turn: { id, at: new Date(now()).toISOString(), replyTo: entry.turn.buttonReply ? undefined : { side: 'user', turnId: entry.turn.id },
             reply: { text: '', component: { kind: 'action', label, detail,
               ...(offer.action.kind === 'submit' && offer.action.localOriginals &&
                 { localOriginals: offer.action.localOriginals, originalsTurnId: entry.turn.id }) } } } }
@@ -1930,6 +1947,12 @@ export function createInkService({ store, studio, model, pictures, policy, now =
               const row = reservationFor(tx.account, request)
               if (!row || row.hold.phase !== 'dispatched' || row.slot.proof || row.hold.gateway) return false
               const { hold } = row
+              const entry = await tx.entry(hold.turnId ?? request)
+              if (entry && !entry.turn.modelReadAt && hold.dispatchedAt !== undefined &&
+                  entry.turn.modelHandedAt === new Date(hold.dispatchedAt).toISOString()) {
+                delete entry.turn.modelHandedAt
+                await tx.save(entry)
+              }
               hold.phase = 'prepared'
               delete hold.dispatchedAt
               delete hold.recoverAt
@@ -2085,6 +2108,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       delete entry.work
       entry.phase = 'pending'
       entry.turn.resentAt = new Date(started).toISOString()
+      delete entry.turn.modelHandedAt
       delete entry.turn.modelReadAt
       if (entry.trace) {
         if (entry.trace.v === 1) entry.trace.timingsRetirable = false

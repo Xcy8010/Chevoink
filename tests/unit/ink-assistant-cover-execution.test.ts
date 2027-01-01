@@ -134,7 +134,8 @@ describe('scoped cover execution', () => {
     expect(turns.filter(t => t.message).map(t => t.message)).toEqual([text])
     expect(turns.find(t => t.id === input.id)?.reply.component).toMatchObject({ applied: { novelId: 'book' } })
   })
-  it.each([true, false])('requires verified intent to apply the selected prior candidate in chat, verified=%s', async verified => {
+  it.each([[true, true], [false, true], [true, false], [false, false]])(
+    'requires verified intent to apply the prior candidate, verified=%s quoted=%s', async (verified, quoted) => {
     const f = await scenario('allow')
     const req = f.prepare()
     await f.service.execute('a', req)
@@ -143,10 +144,24 @@ describe('scoped cover execution', () => {
     queueTools(f, [[discover(name)], [nativeCall(name, args)]], '我把你选的那张换上了。')
     directReview(f, ...verified ? [{ name, args }] : [])
     const reply = await f.service.execute('a', command({ kind: 'chat', text: verified ? '这张直接换上吧' : '先别换，我还想再看看',
-      replyTo: { turnId: req.id, side: 'ink' } }))
+      replyTo: quoted ? { turnId: req.id, side: 'ink' } : undefined }))
     expect(f.store.gallery.assign).toHaveBeenCalledTimes(verified ? 1 : 0)
     if (verified) expect(reply).toMatchObject({ text: '我把你选的那张换上了。', component: { kind: 'applied', novelId: 'book' } })
     expect(f.pictures.draw).toHaveBeenCalledOnce()
+  })
+  it('lets a new topic proceed with an open book picker, without changing a cover', async () => {
+    const f = await scenario('allow')
+    const input = f.prepare()
+    await f.service.execute('a', input)
+    const picker = command({ kind: 'choose-book', imageId: input.id })
+    await f.service.execute('a', picker)
+    const coverQuestionId = (await f.view()).coverQuestionId
+    expect(coverQuestionId).toBe(picker.id)
+    f.post.mockResolvedValueOnce(receipt('可以从一场大雾写起。'))
+    const reply = await f.act({ kind: 'chat', text: '先不换了，聊聊下一章怎么开头', coverQuestionId })
+    expect(reply.text).toContain('大雾')
+    expect(f.store.gallery.assign).not.toHaveBeenCalled()
+    expect((await f.view()).coverQuestionId).toBeUndefined()
   })
   it('keeps a legacy choose-book preview read-only for an already bound public book', async () => {
     const f = await scenario('allow')
@@ -160,8 +175,18 @@ describe('scoped cover execution', () => {
     expect(result.text).toContain('确认后读者将看到新封面')
     await f.boot().execute('a', preview)
     expect(f.store.gallery.assign).not.toHaveBeenCalled()
-    await f.act({ kind: 'apply-cover', offerId: preview.id, novelId: 'book', confirm: '设为作品封面' })
+    const words = '我给《雾港来信》换上你挑的那张了。'
+    const calls = f.post.mock.calls.length
+    f.post.mockResolvedValueOnce(receipt(words))
+    const apply = command({ kind: 'apply-cover', offerId: preview.id, novelId: 'book', confirm: '设为作品封面' })
+    await f.service.execute('a', apply)
+    await f.boot().execute('a', apply)
     expect(f.store.gallery.assign).toHaveBeenCalledOnce()
+    expect(f.post).toHaveBeenCalledTimes(calls + 1)
+    const delivered = (await f.boot().view('a')).turns.filter(t => t.reply.text === words)
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0].reply.status).toBeUndefined()
+    expect(delivered[0].message).toBeUndefined()
   })
   it('reconciles an applied picture without buying a new response on status reads', async () => {
     const f = await scenario('allow')
@@ -263,6 +288,7 @@ describe('scoped cover execution', () => {
     const reply = await f.service.execute('a', input)
     expect(reply.component?.kind).toBe('picture')
     expect(reply.statusText).toContain('未更换')
+    expect(reply.component).toMatchObject({ kind: 'picture', coverClosed: true })
     const progress = (await f.boot().view('a')).turns.find(t => t.id === input.id)?.activity
     expect(progress).toMatchObject({ state: 'attention', summary: '封面未更换' })
     expect(progress?.steps.at(-1)?.state).toBe('attention')

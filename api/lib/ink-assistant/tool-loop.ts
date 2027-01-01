@@ -534,6 +534,11 @@ export function verifiedResponse(...args: Parameters<typeof verifiedReply>) {
 // words chosen by the model, including when the model also sent prose.
 function withReceipt(generated: InkReply, effects: InkReply): InkReply {
   const combined = combine(generated, effects)
+  // Keep the ledger intact for reconciliation. Only the tool's explicit
+  // confirmation copy may accompany its interactive card in the transcript.
+  if (effects.component && (generated.status || generated.statusText)) {
+    combined.cardTermsLength = [effects.statusText, effects.text].filter(Boolean).join('\n\n').length
+  }
   const statusText = [generated.statusText, generated.status && generated.text, effects.statusText, effects.text]
     .filter(Boolean).join('\n\n')
   if (!statusText) return combined

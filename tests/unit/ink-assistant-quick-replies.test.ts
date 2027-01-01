@@ -22,13 +22,47 @@ describe('model-authored ordinary reply options', () => {
       expect((await f.boot().view('a')).turns.filter(t => t.reply.quickReplies)).toEqual(options)
       expect((await f.boot().view('b')).turns).toEqual([])
       expect(f.studio.send).not.toHaveBeenCalled()
-      const clicked = command({ kind: 'chat', text: labels[0], replyTo: { turnId: options[0].id, side: 'ink' } })
+      const clicked = command({ kind: 'chat', buttonReply: true, text: labels[0], replyTo: { turnId: options[0].id, side: 'ink' } })
       f.post.mockResolvedValueOnce(receipt('收到。'))
       await f.service.execute('a', clicked)
-      expect((await f.view()).turns.find(t => t.id === clicked.id)?.message).toBe(labels[0])
+      expect((await f.boot().view('a')).turns.find(t => t.id === clicked.id)).toMatchObject({ message: labels[0], buttonReply: true })
+      expect(f.model.prepare.mock.calls.at(-1)?.[0].messages.at(-1)).toMatchObject({ role: 'user', content: labels[0] })
       expect(f.studio.send).not.toHaveBeenCalled()
     },
   )
+
+  it.each(['先拆信', '第二个', '我想换成雨夜', '先不选，聊聊人物'])('continues with free text and the visible option order: %s', async text => {
+    const f = fixture()
+    await f.adopt()
+    const quickReplies = ['先拆信', '去码头']
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('assistant_message_send', { text: '从哪里开始？', quickReplies })] })
+    f.post.mockResolvedValueOnce(receipt(''))
+    await f.act({ kind: 'chat', text: '一起构思下一章' })
+    f.post.mockResolvedValueOnce(receipt('我有个想法。'))
+    await f.act({ kind: 'chat', text })
+    const messages = f.model.prepare.mock.calls.at(-1)![0].messages
+    expect(messages.at(-1)).toMatchObject({ role: 'user', content: text })
+    expect(messages.some(m => m.role === 'assistant' && m.content?.includes(JSON.stringify(quickReplies)))).toBe(true)
+    expect((await f.view()).turns.find(t => t.message === text)?.buttonReply).toBeUndefined()
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
+
+  it.each(['不要扣费', '请看第一章，只看标题'])('retains a restricted click without forwarding the quote: %s', async text => {
+    const f = fixture()
+    await f.adopt()
+    const question = '这是私密背景下提过的选项'
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('assistant_message_send', { text: question, quickReplies: [text] })] })
+    f.post.mockResolvedValueOnce(receipt(''))
+    await f.act({ kind: 'chat', text: '给我个选择' })
+    const parent = (await f.view()).turns.find(t => t.reply.quickReplies)!
+    f.model.prepare.mockClear()
+    await f.act({ kind: 'chat', text, buttonReply: true, replyTo: { side: 'ink', turnId: parent.id } })
+    const saved = (await f.boot().view('a')).turns.find(t => t.message === text)
+    expect(saved?.buttonReply).toBe(true)
+    expect(saved?.replyTo).toBeUndefined()
+    expect(JSON.stringify(f.model.prepare.mock.calls)).not.toContain(question)
+    if (text === '不要扣费') expect(f.model.prepare).not.toHaveBeenCalled()
+  })
 
   it('treats an empty provider list as omitted without adding actions, buying a correction or replaying', async () => {
     const f = fixture()

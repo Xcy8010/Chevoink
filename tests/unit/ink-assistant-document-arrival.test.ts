@@ -70,3 +70,16 @@ it('drops interrupted or superseded snapshots without pulling a reader to the bo
   expect(first.animate).not.toHaveBeenCalled()
   flow.dispose()
 })
+
+it('repairs a clamped tail after a cover button is replaced at equal height without overriding manual scroll', () => {
+  const { log, flow } = setup(832)
+  flow.end()
+  log.scrollTop = 258
+  flow.end()
+  expect(log.scrollTop).toBeGreaterThanOrEqual(312)
+  log.scrollTop = 110
+  flow.interrupt()
+  flow.end()
+  expect(log.scrollTop).toBe(110)
+  flow.dispose()
+})

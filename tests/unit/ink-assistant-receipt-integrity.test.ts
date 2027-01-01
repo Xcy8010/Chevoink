@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest'
 import { cardDecision } from '../../api/lib/ink-assistant/workspace.js'
 import { platformFacts } from '../../api/lib/ink-assistant/product-context.js'
 import { liveOffer, receipt as privateReceipt } from '../../api/lib/ink-assistant/personal-common.js'
-import { toolRegistry, verifiedResponse } from '../../api/lib/ink-assistant/tool-loop.js'
+import { presentTools, toolRegistry, verifiedResponse } from '../../api/lib/ink-assistant/tool-loop.js'
 import type { ToolContext } from '../../api/lib/ink-assistant/tool-contract.js'
 import type { RecordEntry } from '../../api/lib/ink-assistant/store.js'
 import { command, credit, fixture, origin } from './ink-assistant.fixture.js'
@@ -203,4 +203,15 @@ it('retains verbatim-only memory and separates local listening from signed-in re
     expect(platformFacts(topic)).toContain('登录同一账号')
     expect(platformFacts(topic)).toMatch(/听书.{0,20}本机/)
   }
+})
+
+it('separates the exact approval suffix from generated tool receipts', () => {
+  const text = '预计费用 1 元'
+  const row = { tools: { presentation: { text, component: { kind: 'action', label: '确认', detail: '画封面' } } } } as RecordEntry
+  const ledger = '进度与归档查询 7 · 未完成\n记忆 · 已新增'
+  const reply = presentTools(row, { text: '请确认。', statusText: ledger })
+  expect(reply).toMatchObject({ text: '请确认。', statusText: ledger + '\n\n' + text, cardTermsLength: text.length })
+  expect(presentTools(row, { text: ledger, status: true })).toMatchObject({
+    text: ledger + '\n\n' + text, status: true, cardTermsLength: text.length,
+  })
 })

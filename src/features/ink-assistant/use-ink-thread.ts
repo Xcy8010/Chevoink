@@ -2,7 +2,7 @@ import { admission, threadWork, userTurn } from './thread/timeline'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ToastContext } from '@/components/ui/toast-context'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { InkAction, InkReply, InkView } from '../../../shared/contracts/ink-assistant'
+import type { InkAction, InkReply, InkTurn, InkView } from '../../../shared/contracts/ink-assistant'
 import { useShellStore } from '@/store/useShellStore'
 import { coverQuestionForDraft, useMessageSequence } from './thread/use-message-sequence'
 import { useReactions } from './thread/use-reactions'
@@ -122,6 +122,21 @@ function deliveryError(reply: InkReply) {
   if (reply.delivery === 'unanswered' || reply.component?.kind === 'recheck') return '发送结果待确认，请稍后查看。'
 }
 
+// A single push can include both server acceptance and dispatch. Give an
+// outgoing bubble one short delivered frame, without delaying a real reply,
+// replaying history or inferring a read from elapsed time.
+function useAdmissionFrame(composing: string | undefined, live?: InkTurn) {
+  const [outgoing, setOutgoing] = useState<string>()
+  const pending = live?.pending && live.id === outgoing ? live.id : undefined
+  useLayoutEffect(() => {
+    if (composing) { setOutgoing(composing); return }
+    if (!pending) { setOutgoing(undefined); return }
+    const timer = window.setTimeout(() => setOutgoing(undefined), 360)
+    return () => clearTimeout(timer)
+  }, [composing, pending])
+  return live?.modelHandedAt ? pending : undefined
+}
+
 export function useInkThread(parked = false) {
   const toast = useContext(ToastContext)
   const ink = useInk()!
@@ -162,7 +177,14 @@ export function useInkThread(parked = false) {
     retry: false,
     refetchOnWindowFocus: !parked,
     refetchOnReconnect: !parked,
-    refetchInterval: q => !parked && (awaitingEcho && q.state.status === 'error' || unseen || q.state.data?.turns.some(t => t.pending)) ? 6000 : false,
+    refetchInterval: q => {
+      if (parked) return false
+      const turns = q.state.data?.turns
+      // Back up the event feed during the short admission/handoff gap.
+      if (unseen && !turns?.some(t => t.id === local.arrival?.id) ||
+          turns?.some(t => t.pending && userTurn(t) && !t.modelHandedAt && !t.modelReadAt && !t.drawing)) return 1800
+      return awaitingEcho && q.state.status === 'error' || unseen || turns?.some(t => t.pending) ? 6000 : false
+    },
     gcTime: 120_000,
   })
   const top = accessLost(query.error) ? undefined : query.data
@@ -240,11 +262,12 @@ export function useInkThread(parked = false) {
   }, [refresh, interrupt, parked])
   const { rows, retries, ephemeral } = projectOutbox(history, persisted, local)
   const { turns, displayed, composing, opening, typing } = useMessageSequence(outbox, local, view ? rows : [], view)
+  const admitted = useAdmissionFrame(composing, view?.turns.find(turn => turn.id === local.arrival?.id))
   const last = rows.at(-1)
   const coverQuestionId = coverQuestionForDraft(view?.coverQuestionId, last && ephemeral.has(last.id) ? last : undefined)
   const profileChoice = view && {
     nickname: nickname ?? '', version: view.version,
-    ...admission(view),
+    ...admission(view), admitted, sending: local.sending,
     coverQuestionId: view.coverQuestionId, pendingReplacement: view.pendingReplacement,
   }
   const pending = [...turns].reverse().find(t => t.pending)
@@ -418,7 +441,9 @@ export function useInkThread(parked = false) {
       refresh(true)
       await client.refetchQueries({ queryKey, exact: true, type: 'active' })
       const { action } = record.command
-      if (outbox.active(id) && action.kind === 'withdraw') await recheck(action.deliveryId, client.getQueryData(queryKey))
+      if (outbox.active(id) && (action.kind === 'withdraw' || action.kind === 'choose-book')) {
+        await recheck(action.kind === 'withdraw' ? action.deliveryId : action.imageId, client.getQueryData(queryKey))
+      }
     } catch (error) {
       if (outbox.active(id)) {
         if (result === 'uncertain' && active.current === outbox)

@@ -43,8 +43,14 @@ export function coverQuestionForDraft(snapshot: string | undefined, provisional?
 // Server rows are already in their delivery order. Render every committed
 // reply immediately, including bundled receipts, proactive messages and
 // greetings. The reader acknowledges only what the visible surface renders.
-export function useMessageSequence(_outbox: Outbox, local: ReturnType<Outbox['read']>, history: InkTurn[], view?: InkView): Sequence {
+export function useMessageSequence(outbox: Outbox, local: ReturnType<Outbox['read']>, history: InkTurn[], view?: InkView): Sequence {
   const id = local.arrival?.id
   const composing = id && local.slots.get(id)?.turn.pending && !view?.turns.some(row => row.id === id) ? id : undefined
-  return { turns: history, displayed: view?.inbox, composing }
+  // A cover click commits before the independent model call finishes.
+  // Keep the receipt silent and share the single typing bubble only until
+  // the next server message or the end of this exact request.
+  const tail = view?.turns.at(-1)
+  const typing = !!id && tail?.id === id && tail.reply.component?.kind === 'applied' &&
+    !tail.reply.text && !tail.reply.delivery && !tail.reply.failure && outbox.active(id)
+  return { turns: history, displayed: view?.inbox, composing, ...(typing && { typing }) }
 }

@@ -1,4 +1,4 @@
-import { clock, groupLabel, lastTime, lastUser, receiptFor, replying, startsGroup, timeOf, userTurn } from './timeline'
+import { clock, groupLabel, lastTime, lastUser, receiptFor, replying, replyRhythm, startsGroup, timeOf, userTurn } from './timeline'
 import {labeledMessage} from '../../studio/context-display'
 import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
@@ -6,7 +6,7 @@ import { readApiBlobResponse, readOwnerGuard } from '@/app/read-recovery'
 import { inkMessage } from '@/features/studio/agent/ink-message'
 import { emoji, renderInlineEmoji } from './emoji-panel.js'
 import type { InkAction, InkReply, InkSource, InkTurn } from '../../../../shared/contracts/ink-assistant'
-import { cancelChoice, messageOptions, optionRow, quickReplyOptions, type ProfileChoice } from './message-options'
+import { cancelChoice, messageOptions, optionRow, quickReplyOptions, typedOption, updateOptionRow, type ProfileChoice } from './message-options'
 import { historyWindow, type Ephemeral } from './history-window'
 import { inkNavigation } from './ink-navigation'
 import { avatarPreview } from './avatar-preview'
@@ -15,6 +15,7 @@ import type { messageActions } from './chat-actions.js'
 type Actions = Pick<ReturnType<typeof messageActions>, 'record' | 'reference' | 'forget' | 'paint' | 'replyTarget'>
 type Events = {
   activity?: boolean
+  repaint?(): void
   retryOne?(id: string): Promise<void>
   act(value: InkAction): boolean | void
   navigate(to: string, sessionId?: string): void
@@ -25,6 +26,14 @@ type Events = {
 }
 type Record = { node: HTMLElement; signature: string; dispose?(): void; picture?: { source: string; dispose(): void } }
 type Painted = { turn: InkTurn; reactions: InkTurn['reactions']; reaction: InkReply['reaction'] }
+
+// Old action cards can bundle the tool ledger and the actual approval
+// terms into one field. Never filter an authored message or the action detail.
+function cardTerms(text?: string, length?: number) {
+  if (length !== undefined && text) return text.slice(Math.max(0, text.length - length))
+  return text?.split('\n').filter(line =>
+    !/^(?:[\p{Script=Han}]{1,24}(?: \d+)? · (?:已生效|等待确认|结果待核对|未完成|未获准|暂无有效确认|未核实|仅部分记录已核实|已新增|已更正|已开启|已关闭|无回执|已改期|已删除 \d+ 条)(?:（仅名字）.*)?)$/u.test(line.trim())).join('\n').trim()
+}
 
 function deliveryState(turn: InkTurn) {
   const { id, reply, pending } = turn
@@ -53,11 +62,14 @@ function imageButton(path: string, node: HTMLElement, events: Events, disposers:
   const show = document.createElement('button')
   show.type = 'button'
   show.className = 'picture'
-  show.ariaLabel = '查看大图'
+  show.ariaLabel = '正在加载图片'
+  show.disabled = true
+  const skeleton = document.createElement('span')
+  skeleton.className = 'ink-picture-skeleton'
+  if (!placeholder) show.append(skeleton)
   const img = document.createElement('img')
   if (placeholder) { show.disabled = true; show.append(placeholder) }
   img.alt = '插图'
-  img.onload = events.end
   const controller = new AbortController()
   const currentOwner = readOwnerGuard()
   let url = ''
@@ -89,7 +101,7 @@ function imageButton(path: string, node: HTMLElement, events: Events, disposers:
     retryHint?.remove()
     retryHint = undefined
     show.style.removeProperty('flex-direction')
-    if (!show.firstElementChild) show.textContent = '正在加载图片…'
+    if (!show.firstElementChild) show.replaceChildren(skeleton)
     try {
       const { response, blob } = await readApiBlobResponse(buildApiUrl(path), {
         signal: controller.signal, headers: buildAuthHeader(), credentials: 'include', redirect: 'error',
@@ -99,9 +111,10 @@ function imageButton(path: string, node: HTMLElement, events: Events, disposers:
       if (!response.ok || !blob || !/^image\/(?:jpeg|webp|png)$/i.test(blob.type.split(';', 1)[0].trim())) throw Error()
       url = URL.createObjectURL(blob)
       img.src = url
-      if (placeholder && img.decode) await img.decode()
+      if (img.decode) await img.decode()
       if (!live()) return
       show.replaceChildren(img)
+      events.end()
       show.ariaLabel = '查看大图'
       show.onclick = () => { if (live()) events.photo(img, show) }
     } catch {
@@ -228,7 +241,8 @@ function result(node: HTMLElement, { component: item, links, status }: InkReply,
 // Reconcile individual bubbles, not the transcript. This keeps selections,
 // touch targets, reaction popovers and image downloads intact during updates.
 export function transcript(paper: HTMLElement, actions: Actions, events: Events) {
-  const timeline: { phone: boolean; receipt?: ReturnType<typeof receiptFor> } = { phone: false }
+  const timeline = { phone: false, receipt: undefined as ReturnType<typeof receiptFor>, covers: new Set<string>(), selections: new Map<string, string>() }
+  const rhythm = events.repaint && replyRhythm(events.repaint)
   const pages = historyWindow(paper, actions.replyTarget, node => renderPage(node, actions, events, timeline))
   // One live status at the tail, independent of which (possibly virtualized)
   // turn is unfinished. New messages insert before it without restarting it.
@@ -243,20 +257,60 @@ export function transcript(paper: HTMLElement, actions: Actions, events: Events)
       timeline.phone = !!paper.closest('[data-ink-phone]')
       const latest = profile?.latestUserTurnId === undefined ? lastUser(turns) : profile.latestUserTurnId
       timeline.receipt = receiptFor(turns, latest, timeline.phone, profile?.deliveredAt)
-      pages.render(turns, ephemeral, profile, paged)
-      const waiting = considering || turns.some(turn => replying(turn) && turn.id !== composing &&
+      const admitted = profile?.admitted
+      if (admitted && timeline.receipt?.id === admitted && profile?.deliveredAt) {
+        timeline.receipt = { id: admitted, label: '已送达', at: profile.deliveredAt }
+      }
+      // Legacy selections can have a separate applied receipt on another page.
+      timeline.covers.clear()
+      timeline.selections.clear()
+      // Read across page boundaries. Typed answers keep their own bubble,
+      // even when the author happens to quote the exact option by hand.
+      let previous: InkTurn | undefined
+      let visibleUser: InkTurn | undefined
+      let lastInputWasButton = false
+      for (const turn of turns) {
+        if (timeline.phone && userTurn(turn)) {
+          lastInputWasButton = !!turn.buttonReply
+          if (!turn.buttonReply) visibleUser = turn
+        }
+        const { reply: { component }, message, replyTo } = turn
+        if (message && !turn.image && !turn.attachmentNames?.length) {
+          if (turn.buttonReply && replyTo?.side === 'ink') timeline.selections.set(replyTo.turnId, message)
+          else if (previous?.reply.quickReplies && (!replyTo || replyTo.side === 'ink' && replyTo.turnId === previous.id)) {
+            const choice = typedOption(previous.reply.quickReplies, message)
+            if (choice) timeline.selections.set(previous.id, choice)
+          }
+        }
+        previous = turn
+        if ((component?.kind === 'applied' || component?.kind === 'picture' &&
+            (component.applied || component.coverClosed)) && component.url) timeline.covers.add(component.url)
+      }
+      let waiting = considering || turns.some(turn => replying(turn) && turn.id !== composing && turn.id !== admitted &&
         !(typeof ephemeral === 'string' ? ephemeral === turn.id : ephemeral?.has(turn.id)))
+      if (rhythm) {
+        const phase = rhythm.update(turns, timeline.receipt, waiting)
+        waiting = phase.waiting
+        if (!timeline.phone && phase.hideRead) timeline.receipt = undefined
+      }
+      // The button drives typing, but cannot take the phone's receipt away
+      // from the last visible user bubble. Never transfer its timestamps.
+      if (lastInputWasButton) timeline.receipt = visibleUser && receiptFor([visibleUser], visibleUser.id, true)
+      pages.render(turns, ephemeral, profile, paged)
+      // Focus and activity views have their own transcript. Never leave an
+      // old indicator behind when this surface is reattached.
+      for (const child of paper.querySelectorAll(':scope > .waiting')) if (child !== dots) child.remove()
       if (waiting) {
         if (paper.lastElementChild !== dots) paper.append(dots)
       } else dots.remove()
       return waiting
     },
-    dispose() { dots.remove(); pages.dispose() },
+    dispose() { rhythm?.dispose(); dots.remove(); pages.dispose() },
   }
 }
 
 function renderPage(paper: HTMLElement, actions: Actions, events: Events,
-  timeline: { phone: boolean; receipt?: ReturnType<typeof receiptFor> }) {
+  timeline: { phone: boolean; receipt?: ReturnType<typeof receiptFor>; covers: Set<string>; selections: Map<string, string> }) {
   const rows = new Map<string, Record>()
   function remove(key: string, row: Record) {
     row.picture?.dispose()
@@ -274,14 +328,15 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
     const provisional = (id: string) => typeof ephemeral === 'string' ? ephemeral === id : ephemeral?.has(id)
     const now = new Date()
     const { receipt, phone } = timeline
-    const state = JSON.stringify([phone, receipt, now.toDateString(), now.getTimezoneOffset(), turns.map(turn => provisional(turn.id)), profile, paged, lastTime(prior), last, latest])
+    const state = JSON.stringify([phone, receipt, now.toDateString(), now.getTimezoneOffset(), turns.map(turn => timeline.selections.get(turn.id) || provisional(turn.id) ||
+      turn.reply.component?.kind === 'picture' && timeline.covers.has(turn.reply.component.url)), profile, paged, lastTime(prior), last, latest])
     // Polling, activity updates and saves normally leave every bubble intact.
     // Avoid parsing, serialising and visiting the entire DOM for one badge.
     if (controls === state && painted.length === turns.length && turns.every((turn, i) => {
       const old = painted[i].turn
       return old === turn || old.id === turn.id && old.at === turn.at && old.resentAt === turn.resentAt && old.ackAt === turn.ackAt && old.replyAt === turn.replyAt && old.message === turn.message &&
         old.acknowledgement === turn.acknowledgement && old.reply === turn.reply && old.image === turn.image &&
-        old.pending === turn.pending && old.resultOf === turn.resultOf && old.replyTo === turn.replyTo &&
+        old.pending === turn.pending && old.buttonReply === turn.buttonReply && old.resultOf === turn.resultOf && old.replyTo === turn.replyTo &&
         old.attachmentNames === turn.attachmentNames && old.contextLabels === turn.contextLabels
     })) {
       turns.forEach((turn, i) => {
@@ -333,9 +388,14 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
     }
     // Controls have their own stable identity, but belong to their message.
     // Never move an inner row through the outer transcript cursor.
-    function placeOptions(key: string, owner: HTMLElement, signature: string, make: () => Record) {
+    function placeOptions(key: string, owner: HTMLElement, signature: string, make: () => Record,
+      update?: (row: HTMLElement) => boolean) {
       let current = rows.get(key)
       present.add(key)
+      if (current && current.node.parentElement === owner && current.signature !== signature && update?.(current.node)) {
+        current.signature = signature
+        return
+      }
       if (current && (current.signature !== signature || current.node.parentElement !== owner)) {
         remove(key, current)
         current = undefined
@@ -349,7 +409,12 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
       }
     }
     for (const turn of turns) {
-      const { id, reply, replyTo } = turn
+      const { id } = turn
+      const replyTo = turn.buttonReply ? undefined : turn.replyTo
+      const raw = turn.reply
+      const reply = raw.component && (raw.status || raw.statusText)
+        ? { ...raw, text: raw.status ? cardTerms(raw.text, raw.cardTermsLength) ?? '' : raw.text,
+          statusText: cardTerms(raw.statusText, raw.cardTermsLength) } : raw
       const status = deliveryState(turn)
       let quoted = false
 
@@ -457,9 +522,11 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
             node.querySelectorAll(':scope > :is(.rx-tools,.rx-badges,.rx-exit)').forEach(item => item.remove())
           }
           node.classList.add('send-failed')
+          node.setAttribute('aria-description', '发送失败')
           if (events.retryOne) node.append(retryButton(id, events.retryOne))
         } else if (!failed && node.classList.contains('send-failed')) {
           node.classList.remove('send-failed')
+          node.removeAttribute('aria-description')
           node.querySelector('.retry-one')?.remove()
         }
         if (notice || failed || provisional(id)) {
@@ -475,37 +542,43 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
         if (!events.activity && final && reply.component && (picture || actionCard || cover || latest && turn === turns.at(-1))) {
           // Study, credit redemption, image bytes and an original cover
           // selection stay on their request. Other approvals use the visible card.
-          const item = reply.component
+          const item = reply.component.kind === 'picture' && timeline.covers.has(reply.component.url)
+            ? { ...reply.component, coverClosed: true as const } : reply.component
           const original = item.kind === 'craft' || item.kind === 'studio-limit' || item.kind === 'picture' ||
             item.kind === 'books' && !cover
           const owner = cover ? profile.coverQuestionId! : original ? turn.resultOf ?? id : id
           const choices = messageOptions(owner, item, events, profile)
-          const optionKey = item.kind === 'picture' ? JSON.stringify([owner, item.applied, item.revokeGrant])
+          const optionKey = item.kind === 'picture' ? JSON.stringify([owner, item.applied, item.coverClosed, item.revokeGrant, profile?.sending])
             : item.kind === 'greeting' ? JSON.stringify(profile) ?? '' : cover ? signature + owner : signature
           if (choices.length) placeOptions(key + ':options', node, optionKey, () => {
             const buttons = optionRow(key, choices)
             const dispose = item.kind === 'profileAvatar'
               ? avatarPreview(node, buttons, item.url, id, at.getTime(), events.end) : undefined
             return { node: buttons, signature: optionKey, dispose }
-          })
+          }, picture ? row => updateOptionRow(row, choices) : undefined)
         }
         if (!events.activity && final && reply.quickReplies?.length && !reply.component) {
           // Older questions stay visible as inactive choices. Once a real
           // outgoing reply is accepted, the ordinary retry flow owns it.
           const live = latest && turn === turns.at(-1) && !turn.pending && !provisional(id)
-          const optionKey = signature + ':' + live
+          const selected = timeline.selections.get(id)
+          const optionKey = JSON.stringify([live, selected])
+          const choices = () => quickReplyOptions(id, reply.quickReplies!, events, live, selected)
           placeOptions(key + ':quickReplies', node, optionKey, () => ({
-            node: optionRow(key, quickReplyOptions(id, reply.quickReplies!, events, live)),
-            signature: optionKey,
-          }))
+            node: optionRow(key, choices()), signature: optionKey,
+          }), row => updateOptionRow(row, choices()))
         }
         node.classList.toggle('same', who === last)
         last = notice ? '' : who
         const tag = turn.reactions?.[side]
         if (!notice && !suffix) actions.paint(key, tag?.emoji, side === 'user' ? reply.reaction : undefined)
       }
-      message('user', turn.message)
-      if (receipt?.id === id && !provisional(id) && !status) {
+      if (!turn.buttonReply) message('user', turn.message)
+      else if (status && events.retryOne) {
+        // A failed choice still retries its original id, without replaying the text.
+        place(id + ':retry', id, () => ({ node: retryButton(id, events.retryOne!), signature: id }))
+      }
+      if (!turn.buttonReply && receipt?.id === id && !provisional(id) && !status) {
         const signature = receipt.label + receipt.at + phone
         place(id + ':receipt', signature, () => {
           const node = document.createElement('time')
@@ -529,14 +602,7 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
         continue
       }
       if (status) {
-        place(id + ':delivery', status, () => {
-          const node = document.createElement('small')
-          node.className = 'delivery failed'
-          if (replyTo) node.dataset.topic = replyTo.turnId + ':' + replyTo.side
-          node.setAttribute('role', 'status')
-          node.textContent = '发送失败'
-          return { node, signature: status }
-        })
+        // The outgoing bubble already owns the failure icon and retry action.
         last = ''
       } else if (reply.component?.kind === 'task' && reply.status && !events.activity) {
         // Activity owns task state. Only actual delivered material belongs here.
@@ -565,8 +631,20 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
           message('ink', reply.text, { text: reply.text, plain: reply.plain }, ':caption')
         }
         message('ink', '', { ...reply, status: undefined })
-        const notice = !reply.component.applied && (reply.statusText || (reply.status && reply.text))
-        if (notice) message('ink', notice, { text: notice, status: true }, ':status')
+      } else if (!reply.component && (reply.status || reply.statusText)) {
+        // Program receipts never own a chat line, timestamp or quote. Keep
+        // a non-text viewport anchor for ordered inbox acknowledgement.
+        if (!reply.status && reply.text.trim()) message('ink', reply.text)
+        else if (events.watch && reply.text) place(id + ':receipt-anchor', id, () => {
+          const node = document.createElement('span')
+          node.dataset.receiptKey = id + ':ink'
+          node.setAttribute('aria-hidden', 'true')
+          node.style.cssText = 'flex:none;width:1px;height:1px;margin-bottom:-1px'
+          return { node, signature: id, dispose: events.watch!(node) }
+        })
+      } else if (reply.statusText && !reply.status && reply.text.trim() &&
+          reply.component && !messageOptions(id, reply.component, events, profile).length) {
+        message('ink', reply.text)
       } else if (reply.statusText && !reply.status && reply.text.trim()) {
         message('ink', reply.text, { ...reply, component: undefined })
         message('ink', reply.statusText, { text: reply.statusText, status: true, component: reply.component }, ':status')

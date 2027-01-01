@@ -154,7 +154,14 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
        }
        const buttons=options?.querySelectorAll('button')
        clone.querySelectorAll(':scope > .message-options button').forEach((button,index)=>{
-         button.disabled=!!buttons?.[index]?.disabled
+         const source=buttons?.[index]
+         if(!source)return
+         button.disabled=source.disabled
+         const checked=source.getAttribute('aria-pressed')
+         if(checked!==null)button.setAttribute('aria-pressed',checked)
+         else button.removeAttribute('aria-pressed')
+         const label=button.querySelector('span'),text=source.querySelector('span')?.textContent
+         if(label&&label.textContent!==text)label.textContent=text
        })
      }
      if(!clone){
@@ -200,7 +207,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    replyLog.inert=true;header.inert=true
    overlay.addEventListener('pointerdown',e=>{if(e.target===transcript||e.target===stack||e.target===bar||e.target===overlay){e.preventDefault();leave()}})
    transcript.onscroll=()=>{panel.close();onViewport()}
-   observer.observe(replyPaper,{childList:true,subtree:true})
+   observer.observe(replyPaper,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-pressed','disabled']})
    sync()
    const clone=stack.querySelector('.rx-chosen')
    const target=clone.getBoundingClientRect()

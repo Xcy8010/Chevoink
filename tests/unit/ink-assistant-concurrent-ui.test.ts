@@ -129,6 +129,35 @@ afterEach(() => {
 })
 
 describe('independent assistant messages', () => {
+  it.each(['answer', 'unavailable'])('uses one indicator for a committed cover and only renders model speech: %s', async mode => {
+    const ui = session(), view = paper()
+    act(() => { ui.current().send({ kind: 'choose-book', imageId: crypto.randomUUID(), applyBound: true }) })
+    await waitFor(() => expect(ui.requests).toHaveLength(1))
+    const request = ui.requests[0]
+    const draw = () => view.draw(ui.current())
+    draw()
+    expect(view.page.querySelector('.waiting')).toBeNull()
+    const applied: InkTurn = { id: request.command.id, at, reply: { text: '', status: true,
+      component: { kind: 'applied', novelId: 'book', title: '潮汐邮局', url: '' } } }
+    await ui.publish(applied)
+    draw()
+    expect(view.page.querySelectorAll('.waiting i')).toHaveLength(3)
+    expect(view.page.querySelector('.ink-notice,.bubble.user,.ink-receipt')).toBeNull()
+    const words = '我把《潮汐邮局》的封面换好了。'
+    if (mode === 'answer') {
+      await ui.publish(applied, { id: 'speech', at, reply: { text: words } })
+      draw()
+      expect(view.page.querySelector('.waiting')).toBeNull()
+    }
+    await act(async () => request.done(applied.reply))
+    await waitFor(() => expect(ui.current().sending).toBe(false))
+    draw()
+    expect(view.page.querySelector('.waiting,.ink-notice,.bubble.user,.ink-receipt')).toBeNull()
+    expect(view.page.textContent?.split(words)).toHaveLength(mode === 'answer' ? 2 : 1)
+    expect(ui.requests).toHaveLength(1)
+    view.close()
+  })
+
   it.each(['cover', 'drawing'] as const)('shows admitted %s work after a button press without inventing speech or read evidence', async kind => {
     const ui = session(), view = paper()
     const action: InkTurn = { id: 'approval', at, pending: true,
@@ -718,7 +747,7 @@ it('keeps recovered chat unread before the real receipt and shows only one bubbl
     activity: { kind: 'thinking', state: 'running', title: '正在思考', summary: '正在思考', steps: [] } }
   await ui.publish(sending)
   view.draw(ui.current())
-  expect(view.page.querySelector('.ink-receipt')?.textContent).toContain('已发送')
+  expect(view.page.querySelector('.ink-receipt')?.textContent).toContain('已送达')
   expect(view.page.querySelector('.waiting')).toBeNull()
   const read = { ...sending, modelReadAt: at }
   await ui.publish(read)

@@ -51,7 +51,9 @@ export function chatFlow({sheet,log,paper,onLatest}){
    if(force){interrupt();following=true}
    const changed=height!==log.scrollHeight||viewport!==log.clientHeight
    height=log.scrollHeight;viewport=log.clientHeight
-   if((force||changed)&&following&&!returnFrame)log.scrollTop=height
+   // Removing a button or receipt can clamp scrollTop before its replacement
+   // restores the same total height. Only repair a gap for a tail follower.
+   if((force||changed||distance()>12)&&following&&!returnFrame)log.scrollTop=height
    queue()
  }
  function sync(){

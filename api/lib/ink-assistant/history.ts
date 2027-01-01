@@ -125,7 +125,10 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
     const { scope, hidden, observation, delivery } = row
     const turn = { ...row.turn }
     if (row.phase === 'unknown' || row.phase === 'done' && turn.reply.delivery ||
-        row.outcome === 'cancelled') delete turn.modelReadAt
+        row.outcome === 'cancelled') {
+      delete turn.modelHandedAt
+      delete turn.modelReadAt
+    }
     delete turn.contextLabels
     if (labels.has(row)) turn.contextLabels = labels.get(row)
     const masked = { at: turn.at, id: turn.id, reply: inaccessible }

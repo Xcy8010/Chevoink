@@ -45,8 +45,14 @@ export async function coverDialogue(tx: Journal, studio: StudioBridge, owner: st
   const permissions = await tx.gallery.permissions?.()
   if (permissions?.apply === 'deny') return { status: true, text: '当前权限不允许更换封面。' }
   if (target && source.picture?.applied === target.id) return { text: '' }
-  if (target && (source.scope !== target.id || !await studio.accountAllowed(owner, ['account_novels']) ||
-      !await currentCoverTarget(tx.gallery, target))) return { text: '原作品、署名或权限已变更，封面未更换。' }
+  if (target) {
+    const changed = { text: '原作品、署名或权限已变更，封面未更换。' }
+    if (source.scope !== target.id || !await studio.accountAllowed(owner, ['account_novels'])) return changed
+    if (!await currentCoverTarget(tx.gallery, target)) {
+      await closeCover(tx, source)
+      return changed
+    }
+  }
   if (action.kind === 'choose-book') {
     if (target && (action.filter && action.filter !== target.title || action.currentBook && action.currentBook !== target.id)) {
       return { text: '该候选仅适用于原作品，封面未更换。' }
@@ -84,6 +90,26 @@ export async function coverDialogue(tx: Journal, studio: StudioBridge, owner: st
   return assignCover(tx, studio, owner, entry, source, book)
 }
 
+async function closeCover(tx: ControlJournal, source: RecordEntry, book?: Book) {
+  // Unbound artwork must not acquire the target book's private metadata.
+  // Record consumption on both the purchase and its independently paged copy.
+  const card = source.turn.reply.component
+  if (card?.kind === 'picture') {
+    if (book) card.applied = { novelId: book.id, title: book.title }
+    else card.coverClosed = true
+    if (source.answeredBy) {
+      const mirror = await tx.entry(source.answeredBy)
+      const copy = mirror?.turn.reply.component
+      if (mirror?.turn.resultOf === source.turn.id && copy?.kind === 'picture' && copy.url === card.url) {
+        if (card.applied) copy.applied = card.applied
+        else copy.coverClosed = true
+        await tx.save(mirror)
+      }
+    }
+  }
+  if (book || card?.kind === 'picture') await tx.save(source)
+}
+
 async function assignCover(tx: ControlJournal, studio: StudioBridge, owner: string, entry: RecordEntry, source: RecordEntry, book: Book): Promise<InkReply> {
   const picture = source.picture
   const asset = picture?.asset
@@ -96,23 +122,11 @@ async function assignCover(tx: ControlJournal, studio: StudioBridge, owner: stri
     if (result === 'set') actionReceipt(entry, 'cover-applied')
     else actionFailure(entry, result === 'changed' ? 'conflict' : 'unavailable')
   }
+  if (result === 'changed' && picture.coverTarget) await closeCover(tx, source)
   if (result !== 'set') return { text: result === 'changed'
     ? '作品已更新，封面未更换。请重新对比。' : '图片不可用，封面未更换。' }
-  if (picture.coverTarget) {
-    picture.applied = book.id
-    const card = source.turn.reply.component
-    if (card?.kind === 'picture') {
-      card.applied = { novelId: book.id, title: book.title }
-      if (source.answeredBy) {
-        const mirror = await tx.entry(source.answeredBy)
-        if (mirror?.turn.resultOf === source.turn.id && mirror.turn.reply.component?.kind === 'picture') {
-          mirror.turn.reply.component.applied = card.applied
-          await tx.save(mirror)
-        }
-      }
-    }
-    await tx.save(source)
-  }
+  if (picture.coverTarget) picture.applied = book.id
+  await closeCover(tx, source, picture.coverTarget ? book : undefined)
   tx.studioChanged?.({ novelId: book.id, library: true })
   return { text: '', status: true,
     component: { kind: 'applied', novelId: book.id, title: book.title, url: asset.url } }
@@ -121,8 +135,12 @@ async function assignCover(tx: ControlJournal, studio: StudioBridge, owner: stri
 export async function applyGeneratedCover(tx: ControlJournal, studio: StudioBridge, owner: string, entry: RecordEntry) {
   const target = entry.picture?.coverTarget
   const failed = '图片已保留，目标或权限变更，封面未更换。'
-  if (!target || target.id !== entry.scope || entry.version !== tx.account.version ||
-      !await currentCoverTarget(tx.gallery, target) || !await readableSource(studio, owner, entry)) return failed
+  if (!target || target.id !== entry.scope || entry.version !== tx.account.version) return failed
+  if (!await currentCoverTarget(tx.gallery, target)) {
+    await closeCover(tx, entry)
+    return failed
+  }
+  if (!await readableSource(studio, owner, entry)) return failed
   const matches = (await tx.gallery.books(target.title, target.id, true)).filter(b =>
     b.id === target.id && b.title === target.title && b.revision === target.revision)
   if (matches.length !== 1) return failed

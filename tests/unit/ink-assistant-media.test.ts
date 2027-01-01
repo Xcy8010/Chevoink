@@ -1,5 +1,6 @@
 import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 import { describe, expect, it, vi } from 'vitest'
+import { postgresInkStore } from '../../api/lib/ink-assistant/store.js'
 import { inkCommand } from '../../shared/contracts/ink-assistant.js'
 import { coverQuestionForDraft } from '../../src/features/ink-assistant/thread/use-message-sequence.js'
 import { command, credit, fixture, origin, receipt, target } from './ink-assistant.fixture.js'
@@ -10,6 +11,28 @@ import { quietNow, type ChapterSignal } from '../../api/lib/ink-assistant/attent
 
 const draw: Draw = { kind: 'draw', prompt: '画一幅水墨江景，远山淡一点。', shape: 'wide' }
 const art = { id: '792e0db4-0129-4680-904b-89c3be9d16ba', url: '/api/ink-assistant/pictures/792e0db4-0129-4680-904b-89c3be9d16ba' }
+it('projects old applied artwork without requiring its separate receipt on the same page', async () => {
+  const read = vi.fn(async (sql: TemplateStringsArray, ...args: unknown[]) => {
+    const query = sql.join('?')
+    if (query.includes('ink_assistant_turns')) return [{ data: { turn: {
+      id: 'mirror', reply: { text: '', component: { kind: 'picture', url: art.url } },
+    } } }]
+    if (query.includes('ink_assistant_drawings')) {
+      expect(query).toContain('owner = ? AND applied')
+      expect(args).toEqual(['alice', [art.id]])
+      return [{ id: art.id }]
+    }
+    return []
+  })
+  const tx = { $queryRaw: read }
+  const store = postgresInkStore({ $transaction: (run: (db: typeof tx) => unknown) => run(tx) } as never)
+  await store.history('alice', async history => {
+    for (const page of [await history.recent(10), await history.entries(['mirror'])]) {
+      expect(page[0].turn.reply.component).toEqual({ kind: 'picture', url: art.url, coverClosed: true })
+    }
+  })
+})
+
 const choose = (imageId: string) => command({ kind: 'choose-book', imageId })
 const apply = (offerId: string) => command({ kind: 'apply-cover', novelId: 'book', offerId, confirm: '设为作品封面' })
 

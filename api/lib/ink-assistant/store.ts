@@ -7,7 +7,7 @@ import type { LibraryQuery } from './catalog-query.js'
 import { inJournal } from './read-scope.js'
 import type { ImageQuestion } from '../../../shared/ink-image-request.js'
 import type { Prisma, PrismaClient } from '@prisma/client'
-import { readUpload } from './private-art.js'
+import { readUpload, validPreview } from './private-art.js'
 import { gallery, type Choice, type Gallery, type Picture, type PictureProof } from './pictures.js'
 import { snapshot } from './inbox.js'
 import type { InkInbox, InkReply, InkRepeat, InkSource, InkProfile, InkScope, InkSilence, InkTarget, InkTurn } from '../../../shared/contracts/ink-assistant.js'
@@ -252,7 +252,29 @@ export type HistoryReader = Pick<Journal, 'entries' | 'recent' | 'latestVisibleI
   account: Pick<Account, 'epoch' | 'version' | 'inbox' | 'profile' | 'agreements' | 'silence' | 'quietOnce' | 'coverQuestionId' | 'pictureGrants' | 'assistantMemoryDisabled' | 'drawing' | 'syncReceipt'>
 }
 
-function historyQueries(tx: Prisma.TransactionClient, owner: string): Omit<HistoryReader, 'account'> {
+function historyQueries(tx: Prisma.TransactionClient, owner: string, reading = false): Omit<HistoryReader, 'account'> {
+  // Before coverClosed existed an unbound image could outlive its separate
+  // application receipt. Consult only this owner's flags, never image bytes
+  // or the destination book. Do not modify the journal's writable records.
+  async function historyCards(rows: RecordEntry[]) {
+    if (!reading) return rows
+    const pictures = rows.flatMap(row => {
+      const card = row.turn.reply.component
+      if (card?.kind !== 'picture' || card.applied || card.coverClosed) return []
+      const id = card.url.slice(card.url.lastIndexOf('/') + 1)
+      return validPreview({ id, url: card.url }) ? [{ id, card }] : []
+    })
+    if (pictures.length) {
+      const applied = await tx.$queryRaw<{ id: string }[]>`
+        SELECT asset_id AS id FROM ink_assistant_drawings
+        WHERE owner = ${owner} AND applied AND asset_id = ANY(${pictures.map(p => p.id)}::uuid[])
+      `
+      const ids = new Set(applied.map(row => row.id))
+      for (const { id, card } of pictures) if (ids.has(id)) card.coverClosed = true
+    }
+    return rows
+  }
+
   return {
     async latestVisibleId() {
       const [row] = await tx.$queryRaw<{ id: string }[]>`
@@ -269,7 +291,7 @@ function historyQueries(tx: Prisma.TransactionClient, owner: string): Omit<Histo
           AND id = ANY(${ids}::uuid[]) AND data->>'hidden' IS DISTINCT FROM 'true'
         ORDER BY seq
       `
-      return rows.map(row => row.data)
+      return historyCards(rows.map(row => row.data))
     },
     async recent(limit, before) {
       const list = await tx.$queryRaw<{ data: RecordEntry }[]>`
@@ -280,7 +302,7 @@ function historyQueries(tx: Prisma.TransactionClient, owner: string): Omit<Histo
           ))
         ORDER BY seq DESC LIMIT ${Math.min(101, Math.max(1, limit))}
       `
-      return list.reverse().map(item => item.data)
+      return historyCards(list.reverse().map(item => item.data))
     },
   }
 }
@@ -586,7 +608,7 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
         )
         WHERE a.owner = ${owner}
       `
-      return inJournal(db, tx, () => run({ account: row ?? emptyAccount(), ...historyQueries(tx, owner) }))
+      return inJournal(db, tx, () => run({ account: row ?? emptyAccount(), ...historyQueries(tx, owner, true) }))
     }, { isolationLevel: 'RepeatableRead' }),
     duplicate: (owner, request, epoch) => countDuplicate(db, owner, request, epoch),
     async inbox(owner) {

@@ -148,6 +148,12 @@ it.each(['set', 'changed', 'unavailable'] as const)('records the actual cover as
   for (const request of [picture, choose, apply, apply]) await f.service.execute('a', request)
   const row = f.store.read().entries.get(apply.id)!
   expect(row.trace?.error).toBe(mode === 'set' ? undefined : mode === 'changed' ? 'conflict' : 'unavailable')
+  const image = (await f.boot().view('a')).turns.find(t => t.id === picture.id)?.reply.component
+  expect(image?.kind).toBe('picture')
+  if (image?.kind === 'picture') {
+    expect(image.coverClosed).toBe(mode === 'set' ? true : undefined)
+    expect(image.applied).toBeUndefined()
+  }
   expect(row.trace?.effect).toBe(mode === 'set' ? 'cover-applied' : undefined)
   expect(row.turn.reply.component?.kind).toBe(mode === 'set' ? 'applied' : undefined)
   expect(f.store.gallery.assign).toHaveBeenCalledOnce()

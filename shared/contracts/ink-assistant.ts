@@ -79,7 +79,7 @@ export const inkMilestone = z.strictObject({
 const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('adopt'), ...profile }),
   z.strictObject({ kind: z.literal('profile'), ...profile, version }),
-  z.strictObject({ kind: z.literal('chat'), contextRefs: contextRefsSchema.optional(), text: z.string().trim().max(4000).refine(t => !t.includes('\0')), situation: situation.optional(), surface: z.enum(['web', 'narrow', 'android', 'windows']).optional(), drawing: direction.optional(), deviceReceipt: z.uuid().optional(), deviceCheck: z.literal(true).optional(), device: inkDeviceState.optional(), novelId: ref.optional(), replyTo: source.optional(), image: attachment.optional(),
+  z.strictObject({ kind: z.literal('chat'), buttonReply: z.literal(true).optional(), contextRefs: contextRefsSchema.optional(), text: z.string().trim().max(4000).refine(t => !t.includes('\0')), situation: situation.optional(), surface: z.enum(['web', 'narrow', 'android', 'windows']).optional(), drawing: direction.optional(), deviceReceipt: z.uuid().optional(), deviceCheck: z.literal(true).optional(), device: inkDeviceState.optional(), novelId: ref.optional(), replyTo: source.optional(), image: attachment.optional(),
     attachments: startAgentLoopRunSchema.shape.attachments.unwrap().min(1).optional(),
     localOriginals: z.number().int().positive().max(MAX_AGENT_FILE_COUNT + MAX_AGENT_IMAGE_COUNT).optional(),
     coverQuestionId: z.uuid().optional(), document: z.strictObject({ name: copy(128), text: copy(4000) }).optional(),
@@ -129,6 +129,8 @@ export const inkCommand = z.strictObject({ id: z.uuid(), epoch: version, action,
   .refine(({ action: a }) => a.kind !== 'chat' || !!a.text ||
     (!!a.document || !!a.image && !a.image.revise && !a.image.reference) &&
     !(a.drawing || a.replyTo || a.coverQuestionId || a.attachments || a.device || a.deviceCheck || a.deviceReceipt))
+  .refine(({ action: a }) => a.kind !== 'chat' || !a.buttonReply ||
+    a.replyTo?.side === 'ink' && !!a.text && !(a.image || a.document || a.contextRefs || a.coverQuestionId))
   .refine(c => c.action.kind !== 'chat' || !(c.action.image && c.action.document))
   .refine(({ action: a, formId }) => a.kind !== 'chat' || !a.localOriginals ||
     !!a.text && !(formId || a.attachments || a.replyTo || a.drawing || a.device || a.deviceCheck || a.deviceReceipt ||
@@ -168,7 +170,7 @@ export type InkComponent =
   | { kind: 'passage'; novelId: string; chapterId: string; title: string; quote: string }
   | { kind: 'target'; options: InkTarget[] }
   | { kind: 'task'; result?: InkResult; target: InkTarget; by: string; status: 'queued' | 'withdrawn' | 'running' | 'done' | 'pending' | 'attention' }
-  | { kind: 'picture'; url: string; applied?: { novelId: string; title: string }; revokeGrant?: string }
+  | { kind: 'picture'; url: string; coverClosed?: true; applied?: { novelId: string; title: string }; revokeGrant?: string }
   | { kind: 'books'; url: string; askTitle?: boolean; options: Array<{ id: string; title: string; public: boolean; current?: string }> }
   | { kind: 'applied'; novelId: string; title: string; url: string }
   | { kind: 'note'; scope: InkScope; label: string; value: string; noteId: string }
@@ -189,18 +191,20 @@ export type InkLink = { label?: string; below?: true } & (
   | { kind: 'settings'; novelId?: string; page: 'personalization' | 'security' | 'usage' | 'cards' | 'subscription' | 'styles' | 'skills' | 'memory' | 'model' | 'model-assignments' | 'appearance' | 'permissions' | 'archive' | 'profile' | 'companion' | 'packs' }
 )
 export type InkBookEffect = { kind: 'created' | 'renamed'; novelId: string; title: string; genre?: string }
-export type InkReply = { text: string; resetEpoch?: number; status?: true; statusText?: string; sticker?: true; bookEffects?: InkBookEffect[]; quickReplies?: string[]; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; devicePlan?: DeviceGrant; deviceOffer?: DeviceOffer; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
+export type InkReply = { text: string; resetEpoch?: number; status?: true; statusText?: string; cardTermsLength?: number; sticker?: true; bookEffects?: InkBookEffect[]; quickReplies?: string[]; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; devicePlan?: DeviceGrant; deviceOffer?: DeviceOffer; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
 export type InkTurn = {
   contextLabels?: { kind: import('./context-refs.js').ContextRef['kind']; offset: number; name: string }[]
   drawing?: InkDirection
   stamp?: string
   id: string; at: string; message?: string; reply: InkReply; acknowledgement?: string
   /** Server instants. A resend retains the original admission time and request id. */
-  modelReadAt?: string; ackAt?: string; replyAt?: string; resentAt?: string
+  modelHandedAt?: string; modelReadAt?: string; ackAt?: string; replyAt?: string; resentAt?: string
   image?: string
   attachmentNames?: string[]
   pending?: boolean
   withdrawing?: true
+  /** Original button represents this input in the transcript. Never a grant. */
+  buttonReply?: true
   replyTo?: InkSource
   resultOf?: string
   /** Independent model delivery; its originating user turn, when visible on this page. */

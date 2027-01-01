@@ -37,6 +37,7 @@ function outgoing({ id, action }: InkCommand): InkTurn {
     attachmentNames: action.kind === 'chat' ? action.document ? [action.document.name] : action.attachments?.map(file => file.name) : undefined,
     drawing: action.kind === 'chat' ? action.drawing : undefined,
     id, at: new Date().toISOString(), message: 'text' in action ? action.text : choiceMessage(action),
+    ...((action.kind === 'chat' ? action.buttonReply : choiceMessage(action)) && { buttonReply: true as const }),
     replyTo: action.kind === 'chat' ? action.replyTo : undefined,
     pending: true, reply: { text: '' },
   }
@@ -237,7 +238,7 @@ export function projectOutbox(history: InkTurn[], persisted: ReadonlyMap<string,
   const checking = state.checking
   const visible = checking.size ? history.map(turn =>
     checking.has(turn.id) && !turn.pending && (turn.reply.delivery || turn.reply.component?.kind === 'recheck')
-      ? { ...turn, pending: true, reply: { text: '' }, modelReadAt: undefined, drawing: undefined, activity: undefined } : turn) : history
+      ? { ...turn, pending: true, reply: { text: '' }, modelHandedAt: undefined, modelReadAt: undefined, drawing: undefined, activity: undefined } : turn) : history
   const rows = before.size ? visible.flatMap(turn => before.get(turn.id)?.concat(turn) ?? turn) : visible
   return { rows: tail.length ? rows.concat(tail) : rows, ephemeral, retries }
 }

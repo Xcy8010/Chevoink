@@ -104,9 +104,9 @@ export function activityConversation(turns: InkTurn[], selected: string) {
       const { id, at, reactions } = row
       const quote: InkTurn = { id, at, reactions, reply: { text: '' } }
       if (source.side === 'user') {
-        const { message, image, attachmentNames, contextLabels } = row
-        messages.push({ ...quote, message, image, attachmentNames, contextLabels,
-          ...(item.request && { modelReadAt: row.modelReadAt, resentAt: row.resentAt }),
+        const { message, image, attachmentNames, contextLabels, buttonReply } = row
+        messages.push({ ...quote, message, image, attachmentNames, contextLabels, ...(buttonReply && { buttonReply }),
+          ...(item.request && { modelHandedAt: row.modelHandedAt, modelReadAt: row.modelReadAt, resentAt: row.resentAt }),
           ...(item.speech?.id === row.id && { reply: item.speech.reply, replyAt: item.speech.replyAt }) })
       } else if (source.side === 'ack') messages.push({ ...quote, acknowledgement: row.acknowledgement, ackAt: row.ackAt })
       else if (!row.pending) messages.push({ ...quote, reply: row.reply, replyAt: row.replyAt })

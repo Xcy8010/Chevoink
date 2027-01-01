@@ -31,7 +31,7 @@ export function admission(view: Pick<InkView, 'turns' | 'latestUserTurnId'>) {
 }
 
 function modelRead(turn: InkTurn) {
-  return turn.modelReadAt && Date.parse(turn.modelReadAt) >= Date.parse(turn.resentAt ?? turn.at)
+  return [turn.modelHandedAt, turn.modelReadAt].find(at => at && Date.parse(at) >= Date.parse(turn.resentAt ?? turn.at))
 }
 
 // A confirmed drawing has an execution id but no authored user message.
@@ -90,10 +90,56 @@ export function receiptFor(turns: InkTurn[], latest: string | null, _phone: bool
   if (!latest || lastUser(turns) !== latest) return
   const turn = turns.find(row => row.id === latest)
   if (!turn || !acceptsReceipt(turn) || deliveredAt && deliveredAt !== (turn.resentAt ?? turn.at)) return
-  if (turn.modelReadAt && modelRead(turn)) {
-    return { id: latest, at: turn.modelReadAt, label: '已读' }
+  const at = modelRead(turn)
+  if (at) {
+    return { id: latest, at, label: '已读' }
   }
-  if (deliveredAt) return { id: latest, at: deliveredAt, label: '已发送' }
+  if (deliveredAt) return { id: latest, at: deliveredAt, label: '已送达' }
+}
+
+// One clock per live transcript. Timers only request a fresh render; they
+// never introduce a reply or authorize a read. A repeated snapshot cannot
+// restart the delay, and a completed turn cannot leave a timer behind.
+export function replyRhythm(repaint: () => void) {
+  let phase = ''
+  let timer: number | undefined
+  function clear() {
+    window.clearTimeout(timer)
+    timer = undefined
+  }
+  return {
+    dispose: clear,
+    update(turns: InkTurn[], receipt: ReturnType<typeof receiptFor>, waiting: boolean) {
+      const read = receipt?.label === '已读' ? receipt : undefined
+      const current = read && turns.find(t => t.id === read.id)
+      let next = ''
+      if (waiting && read && current?.pending) {
+        let speech: InkTurn | undefined
+        for (let i = turns.length - 1; i >= 0; i--) {
+          const row = turns[i]
+          if (row === current) break
+          if (row.modelMessageOf === current.id && !row.reply.status && row.reply.text) {
+            speech = row
+            break
+          }
+        }
+        if (speech || current.acknowledgement) next = 'answer:' + (speech?.id ?? current.id + ':' + current.ackAt)
+        else next = 'read:' + current.id + ':' + read.at
+      }
+      if (phase !== next) {
+        clear()
+        phase = next
+        if (next) timer = window.setTimeout(() => {
+          timer = undefined
+          repaint()
+        }, next.startsWith('read:') ? 720 : 920)
+      }
+      return {
+        waiting: waiting && timer === undefined,
+        hideRead: !!current && (!current.pending || next.startsWith('answer:') || waiting && timer === undefined),
+      }
+    },
+  }
 }
 
 export function timeOf(turn: InkTurn, side: InkSource['side']) {

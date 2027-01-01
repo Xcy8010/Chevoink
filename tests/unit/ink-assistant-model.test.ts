@@ -230,7 +230,9 @@ it('stores an actual streamed model read in the original pending turn before fin
   const promise = f.service.execute('a', input)
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
   expect(request.mock.calls[0][2]).toMatchObject({ stream: true, stream_options: { include_usage: true } })
-  expect((await f.boot().view('a')).turns.at(-1)).toMatchObject({ id: input.id, pending: true })
+  expect((await f.boot().view('a')).turns.at(-1)).toMatchObject({
+    id: input.id, pending: true, modelHandedAt: new Date(f.state.now).toISOString(),
+  })
   expect((await f.view()).turns.at(-1)?.modelReadAt).toBeUndefined()
   const encoder = new TextEncoder()
   const send = (data: unknown) => control.enqueue(encoder.encode('data: ' + JSON.stringify(data) + '\n\n'))

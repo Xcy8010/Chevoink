@@ -231,7 +231,12 @@ export function recentPairs(rows: RecordEntry[], verbatim = false) {
     const prefix = notice ? '[' + [published, notice].filter(Boolean).join('，') + '] ' :
       receipt && turn.reply.text ? '[操作状态] ' : ''
     const outcome = reminderOutcome(row)
-    const suffix = (outcome ? '\n[' + outcome + '。]' : '') +
+    // Keep the ordering for typed answers like “第二个”. Options are historical
+    // assistant text, never an approval. Only include complete, readable lists.
+    const choices = turn.reply.quickReplies?.length && draftSource(row)
+      ? '\n[可选回复，不代表授权] ' + JSON.stringify(turn.reply.quickReplies) : ''
+    const suffix = (choices.length + prefix.length + 24 <= remaining - message.length ? choices : '') +
+      (outcome ? '\n[' + outcome + '。]' : '') +
       (row.outputLimit && turn.reply.text ? '\n[上次回复达到输出上限，内容可能未完：' + row.outputLimit + ']' : '')
     const answerText = turn.reply.text || (turn.reply.reaction ? '[对用户消息的表情回应] ' + turn.reply.reaction : '')
     const room = Math.max(3, limit - prefix.length - suffix.length)

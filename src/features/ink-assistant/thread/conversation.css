@@ -141,21 +141,41 @@ header{position:relative;height:76px;flex:none;display:flex;align-items:center;j
 .message-options{display:flex;flex-direction:column;align-items:stretch;gap:6px;max-width:100%;margin:10px 0 2px;flex:none}
 .message-options:only-child{margin-top:0}
 .message-options button{
-  display:flex;align-items:center;justify-content:flex-start;width:100%;min-height:36px;max-width:100%;padding:8px 12px;gap:8px;border-radius:9px;
-  border:0;background:color-mix(in srgb,currentColor 9%,transparent);color:inherit;text-align:start;font:inherit;font-size:13px;font-weight:500;line-height:1.45;
-  white-space:normal;overflow-wrap:anywhere;touch-action:manipulation;cursor:pointer;transition:transform .16s ease-out,opacity .16s ease-out,background-color .16s ease-out;
+  display:flex;align-items:center;justify-content:flex-start;width:100%;min-height:39px;max-width:100%;padding:8px 13px;gap:8px;border-radius:11px;
+  border:0;background:color-mix(in srgb,currentColor 9%,transparent);color:inherit;text-align:start;font:inherit;font-weight:500;line-height:1.45;
+  white-space:normal;overflow-wrap:anywhere;touch-action:manipulation;cursor:pointer;transition:transform .18s cubic-bezier(.2,.75,.3,1),opacity .22s ease-out,background-color .2s ease-out;
 }
-.message-options button:disabled{opacity:.48;cursor:default}
-.message-options button:enabled:is(:active,[data-option-pressed]){transform:scale(.985);opacity:.76}
+.message-options button:disabled{opacity:.42;cursor:default;background:color-mix(in srgb,currentColor 6%,transparent)}
+/* Reserve the checkmark before selection so long labels never rewrap on tap. */
+.message-options button[aria-pressed]{position:relative;padding-inline-end:36px}
+.message-options button[aria-pressed]::after{
+  content:"";position:absolute;inset-inline-end:18px;top:50%;width:6px;height:11px;opacity:0;pointer-events:none;
+  border:solid currentColor;border-width:0 1.7px 1.7px 0;transform:translateY(-58%) rotate(40deg) scale(.7);
+  transition:opacity .16s ease-out,transform .22s cubic-bezier(.2,.75,.3,1);
+}
+.ink-media>.message-options button[aria-pressed=false]:disabled{opacity:1;background:color-mix(in srgb,currentColor 9%,transparent)}
+.message-options button[aria-pressed=true]{opacity:1;background:color-mix(in srgb,currentColor 11%,transparent)}
+.message-options button[aria-pressed=true]::after{opacity:1;transform:translateY(-58%) rotate(40deg) scale(1)}
+.thread .ink-media>.message-options{margin-top:12px}
+.thread .ink-media>.message-options button{min-height:44px;border-radius:12px}
+.thread .retry-one[data-line]{position:relative;align-self:flex-start;background:transparent;border:none;color:var(--rx-muted);cursor:pointer;padding:10px}
+.message-options button:enabled:is(:active,[data-option-pressed]){transform:scale(.99);opacity:1;background:color-mix(in srgb,currentColor 16%,transparent)}
 .message-options button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 .message-options button span{min-width:0;flex:1;text-align:start}
 .message-options svg{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 @media(hover:hover){.message-options button:enabled:hover{background:color-mix(in srgb,currentColor 14%,transparent)}}
-@media(pointer:coarse){.message-options button{min-height:42px;padding:9px 12px;font-size:14px}}
-@media(prefers-reduced-motion:reduce){.message-options button{transition:none}.message-options button:enabled:is(:active,[data-option-pressed]){transform:none}}
+@media(pointer:coarse){.message-options button{min-height:44px;padding:9px 12px;font-size:14px}}
+@media(prefers-reduced-motion:reduce){.message-options button,.message-options button[aria-pressed]::after{transition:none}.message-options button:enabled:is(:active,[data-option-pressed]){transform:none}}
 .paper,.rx-stack{overflow-y:clip}
 .picture{display:flex;overflow:hidden;border-radius:14px;margin:0}
 .content+.picture,.picture+.content,.picture+.picture{margin-top:8px}
+.ink-picture-skeleton{display:block;width:100%;min-width:96px;aspect-ratio:3/4;max-height:328px;border-radius:inherit;
+ background:linear-gradient(105deg,transparent 32%,color-mix(in srgb,var(--sub) 14%,transparent) 50%,transparent 68%) 100% 0/250% 100%,
+ color-mix(in srgb,var(--sub) 15%,transparent)}
+@media(prefers-reduced-motion:no-preference){
+ .ink-picture-skeleton{animation:ink-picture-loading 1.55s linear infinite}
+ @keyframes ink-picture-loading{to{background-position:-65% 0}}
+}
 .picture img{display:block;object-fit:contain;width:100%;max-height:270px}
 .file{color:inherit}
 .bubble:has(.picture:only-child){padding:0;background:none}
@@ -173,6 +193,7 @@ header{position:relative;height:76px;flex:none;display:flex;align-items:center;j
 .ink-notice.has-options{width:min(90%,360px)}
 .ink-notice .message-options{color:var(--text)}
 .ink-notice .message-options button span{overflow-wrap:anywhere}
+.history[inert] .waiting{display:none}
 .waiting{display:flex;gap:4px;align-items:center;min-height:38px}
 :host([data-ink-ui=studio]) .waiting{background:var(--studio-user-bubble,var(--reply))}
 .waiting i{width:6px;height:6px;border-radius:100%;background:var(--sub);animation:typing 1.1s ease-in-out infinite}

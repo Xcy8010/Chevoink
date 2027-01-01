@@ -2,8 +2,8 @@ import type { InkAction, InkComponent, InkView } from '../../../../shared/contra
 import { icons } from './icons.js'
 
 type Commands = { act(value: InkAction): boolean | void; navigate(path: string): void }
-export type ProfileChoice = Pick<InkView, 'version' | 'coverQuestionId' | 'pendingReplacement'> & { nickname: string; latestUserTurnId?: string | null; deliveredAt?: string }
-type Choice = { icon?: 'BookMarked' | 'BookOpen' | 'UserRound' | 'RotateCw' | 'Plus' | 'ArrowUpRight'; label: string; disabled?: boolean; once?: boolean; select(): boolean | void }
+export type ProfileChoice = Pick<InkView, 'version' | 'coverQuestionId' | 'pendingReplacement'> & { nickname: string; latestUserTurnId?: string | null; deliveredAt?: string; admitted?: string; sending?: boolean }
+type Choice = { checked?: boolean; icon?: 'BookMarked' | 'BookOpen' | 'UserRound' | 'RotateCw' | 'Plus' | 'ArrowUpRight'; label: string; disabled?: boolean; once?: boolean; select(): boolean | void }
 
 export function cancelChoice(id: string, events: Commands, label = '取消'): Choice {
   return { icon: 'RotateCw', label, select: () => events.act({ kind: 'actionCancel', offerId: id }) }
@@ -49,7 +49,8 @@ export function messageOptions(id: string, item: InkComponent | undefined, event
       }] : []
     case 'picture': {
       const choices: Choice[] = []
-      if (!item.applied) choices.push({ icon: 'BookMarked', label: '用作封面', select: () => events.act({ kind: 'choose-book', applyBound: true, imageId: id }) })
+      if (item.applied) choices.push({ icon: 'BookMarked', label: '已用作封面', checked: true, disabled: true, select: () => false })
+      else if (!item.coverClosed) choices.push({ icon: 'BookMarked', checked: false, disabled: profile?.sending, label: '用作封面', select: () => events.act({ kind: 'choose-book', applyBound: true, imageId: id }) })
       const grantId = item.revokeGrant
       if (grantId) choices.push({ icon: 'RotateCw', label: '取消本书生图授权', select: () => events.act({ kind: 'revokePictureGrant', grantId }) })
       return choices
@@ -81,42 +82,60 @@ export function messageOptions(id: string, item: InkComponent | undefined, event
   }
 }
 
+// Visual feedback only. Never convert typed text into a structured action.
+export function typedOption(labels: string[], text: string) {
+  if (labels.includes(text)) return text
+  const ordinal = /^(?:我)?(?:选)?第([一二三四五六七八1-8])(?:个|项)[。！!]?$/u.exec(text)?.[1]
+  if (ordinal) return labels[(Number(ordinal) || '一二三四五六七八'.indexOf(ordinal) + 1) - 1]
+}
+
 /** Ordinary options always send the visible text through the normal composer.
  * They are never a substitute for a typed authorization action. */
-export function quickReplyOptions(id: string, labels: string[], events: Commands, live: boolean): Choice[] {
-  return labels.map(label => ({ label, disabled: !live, once: true, select: () =>
-    live ? events.act({ kind: 'chat', text: label, replyTo: { turnId: id, side: 'ink' } }) : false }))
+export function quickReplyOptions(id: string, labels: string[], events: Commands, live: boolean, selected?: string): Choice[] {
+  return labels.map(label => ({ label, checked: selected === label, disabled: !live, once: true, select: () =>
+    live ? events.act({ kind: 'chat', buttonReply: true, text: label, replyTo: { turnId: id, side: 'ink' } }) : false }))
 }
 
 export function optionRow(key: string, choices: Choice[]) {
   const row = document.createElement('div')
   row.className = 'message-options'
   row.dataset.optionsFor = key
-  choices.forEach(({ icon, label, select, disabled, once }, index) => {
+  choices.forEach(({ icon }, index) => {
     const button = document.createElement('button')
     button.type = 'button'
     button.dataset.do = String(index + 1)
-    button.disabled = !!disabled
     if (icon) {
+      button.dataset.icon = icon
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       svg.setAttribute('viewBox', '0 0 24 24')
       svg.setAttribute('aria-hidden', 'true')
       svg.innerHTML = icons[icon]
       button.append(svg)
     }
-    const text = document.createElement('span')
-    text.textContent = label
-    button.append(text)
-    button.onclick = () => {
-      if (button.disabled) return
-      const accepted = select() === true
-      if (accepted && once) row.querySelectorAll('button').forEach(option => { option.disabled = true })
-      if (accepted && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-        button.animate?.([{ opacity: .64, transform: 'scale(.985)' }, { opacity: 1, transform: 'scale(1)' }],
-          { duration: 220, easing: 'ease-out' })
-      }
-    }
+    button.append(document.createElement('span'))
     row.append(button)
   })
+  updateOptionRow(row, choices)
   return row
+}
+
+// Preserve the row and its buttons through admission and server echoes.
+// A different set of actions still needs a new layout and click targets.
+export function updateOptionRow(row: HTMLElement, choices: Choice[]) {
+  const buttons = row.querySelectorAll<HTMLButtonElement>(':scope > button')
+  if (buttons.length !== choices.length || choices.some(({ icon }, i) => buttons[i].dataset.icon !== icon)) return false
+  choices.forEach(({ label, select, disabled, once, checked }, index) => {
+    const button = buttons[index]
+    button.disabled = !!disabled
+    if (checked === undefined) button.removeAttribute('aria-pressed')
+    else button.setAttribute('aria-pressed', String(checked))
+    const text = button.querySelector('span')!
+    if (text.textContent !== label) text.textContent = label
+    button.onclick = () => {
+      if (button.disabled || select() !== true || !once) return
+      button.setAttribute('aria-pressed', 'true')
+      buttons.forEach(option => { option.disabled = true })
+    }
+  })
+  return true
 }

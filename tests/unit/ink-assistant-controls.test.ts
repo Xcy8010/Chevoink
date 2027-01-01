@@ -28,7 +28,8 @@ describe('assistant message controls', () => {
     render({ ...sent, reply: { text: '', delivery } })
     const original = paper.querySelector('.bubble.user')
     expect(original?.textContent).toBe(sent.message)
-    expect(paper.querySelector('.delivery.failed[role=status]')?.textContent).toBe('发送失败')
+    expect(paper.querySelector('.delivery.failed')).toBeNull()
+    expect(original?.getAttribute('aria-description')).toBe('发送失败')
     expect(paper.querySelector('.bubble.ink,.rx-tools,.message-options,[data-msg]')).toBeNull()
     expect(paper.querySelectorAll('button')).toHaveLength(1)
     const button = original!.querySelector<HTMLButtonElement>('.retry-one[aria-label="重试"]')!
@@ -145,6 +146,32 @@ describe('assistant message controls', () => {
     list.dispose()
   })
 
+  it('preserves the cover control through submitting, restoring and a confirmed response', () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    const url = '/api/ink-assistant/pictures/stable'
+    const { list, paper, turn, act } = mount({ kind: 'picture', url })
+    const row = paper.querySelector('.message-options')!
+    const button = row.querySelector('button')!
+    const profile = { version: 1, nickname: '' }
+    for (const sending of [true, false, true]) {
+      list.render([turn], undefined, { ...profile, sending })
+      expect(paper.querySelector('.message-options')).toBe(row)
+      expect(row.querySelector('button')).toBe(button)
+      expect(button.disabled).toBe(sending)
+      expect(button.getAttribute('aria-pressed')).toBe('false')
+      button.click()
+    }
+    list.render([{ ...turn, reply: { ...turn.reply, component: { kind: 'picture', url,
+      applied: { novelId: 'n', title: '潮汐邮局' } } } }], undefined, profile)
+    expect(paper.querySelector('.message-options button')).toBe(button)
+    expect(button.disabled).toBe(true)
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(button.textContent).toBe('已用作封面')
+    button.click()
+    expect(act).toHaveBeenCalledOnce()
+    list.dispose()
+  })
+
   it('offers revocation but no duplicate application on an already applied picture', () => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
     const url = '/api/ink-assistant/pictures/art'
@@ -154,13 +181,16 @@ describe('assistant message controls', () => {
       applied: { novelId: 'b', title: '潮汐' }, revokeGrant: 'grant' } } })
     expect(paper.querySelector('.picture')).toBe(picture)
     const controls = paper.querySelectorAll<HTMLButtonElement>('.message-options button')
-    expect(controls).toHaveLength(1)
+    expect(controls).toHaveLength(2)
+    expect(controls[0].disabled).toBe(true)
     controls[0].click()
+    controls[1].click()
     expect(act.mock.calls).toEqual([[{ kind: 'revokePictureGrant', grantId: 'grant' }]])
     render({ ...turn, reply: { text: '', statusText: '《潮汐》封面已更新', component: { kind: 'picture', url,
       applied: { novelId: 'b', title: '潮汐' } } } })
     expect(paper.querySelector('.picture')).toBe(picture)
-    expect(paper.querySelector('.message-options')).toBeNull()
+    expect(paper.querySelector('.message-options button:enabled')).toBeNull()
+    expect(paper.querySelector('button[aria-pressed=true]')?.textContent).toBe('已用作封面')
     expect(paper.querySelector('[role=status],.jump')).toBeNull()
     expect(paper.textContent).not.toContain('封面已更新')
     list.dispose()
@@ -194,7 +224,8 @@ describe('assistant message controls', () => {
     expect(paper.querySelector('.ink-welcome button')?.textContent).toBe('小满')
     expect(paper.querySelector('.bubble.ink,[data-msg]')).toBeNull()
     list.render([{ ...turn, reply: { text: '创作任务等待回答', status: true, plain: true } }])
-    expect(paper.querySelector('.ink-notice')?.textContent).toBe('创作任务等待回答')
+    expect(paper.querySelector('.ink-notice')).toBeNull()
+    expect(paper.textContent).not.toContain('创作任务等待回答')
     expect(paper.querySelector('.bubble.ink,[data-msg]')).toBeNull()
     list.render([{ ...turn, reply: { text: '这封信是提前写好的。', plain: true } }])
     expect(paper.querySelector('.bubble.ink')?.textContent).toBe('这封信是提前写好的。')
@@ -295,5 +326,46 @@ it.each([
   expect(paper.textContent).toContain('已完成。')
   expect(paper.querySelector('.bubble.has-options')).toBeNull()
   expect(act).toHaveBeenCalledTimes(1)
+  list.dispose()
+})
+
+it('suppresses historical tool lines and cover failures, retaining speech and real consent terms', () => {
+  const { list, paper, turn } = mount({ kind: 'action', label: '确认', detail: '确认使用额度' })
+  const statusText = '进度与归档查询 7 · 未完成\n进度与归档查询 9 · 未完成'
+  const rows = [
+    { ...turn, id: 'speech', reply: { text: '已经查好了。', statusText } },
+    { ...turn, id: 'failure', reply: { text: '原作品、署名或权限已变更，封面未更换。', status: true as const } },
+    { ...turn, reply: { ...turn.reply, statusText: statusText + '\n预计费用 1 元' } },
+  ]
+  list.render(rows)
+  expect(paper.textContent).not.toMatch(/归档查询|未更换/)
+  expect(paper.textContent).toContain('已经查好了。')
+  expect(paper.querySelectorAll('.ink-notice')).toHaveLength(1)
+  expect(paper.querySelector('.ink-notice')?.textContent).toContain('预计费用 1 元')
+  expect(paper.querySelector('.ink-notice button')?.textContent).toBe('确认')
+  list.render([{ ...turn, reply: { ...turn.reply, statusText: '记忆 · 已新增\n历史对话 · 未核实\n其他内部记录\n\n预计费用 1 元',
+    cardTermsLength: '预计费用 1 元'.length } }])
+  expect(paper.textContent).not.toMatch(/记忆|未核实|其他内部记录/)
+  expect(paper.textContent).toContain('预计费用 1 元')
+  list.dispose()
+})
+
+it('keeps one text-free skeleton and closes a legacy picture across pages after its receipt arrives', () => {
+  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+  const url = '/api/ink-assistant/pictures/demo'
+  const { list, paper, turn } = mount({ kind: 'picture', url, revokeGrant: 'valid' })
+  expect(paper.querySelector('.picture')?.textContent).toBe('')
+  expect(paper.querySelectorAll('.ink-picture-skeleton')).toHaveLength(1)
+  const buttons = () => Array.from(paper.querySelectorAll<HTMLButtonElement>('.message-options button'))
+  list.render([turn], undefined, { nickname: '', version: 1, sending: true })
+  expect(buttons().map(b => b.disabled)).toEqual([true, false])
+  list.render([turn], undefined, { nickname: '', version: 1, sending: false })
+  expect(buttons()[0].disabled).toBe(false)
+  const applied: InkTurn = { id: 'book', at: turn.at, reply: { text: '', status: true,
+    component: { kind: 'applied', novelId: 'n', title: '潮汐邮局', url } } }
+  const rows = Array.from({ length: 15 }, (_, i) => ({ id: 'other'+i, at: turn.at, reply: { text: '消息' } }))
+  list.render([turn, ...rows, applied])
+  expect(buttons().map(b => b.textContent)).toEqual(['取消本书生图授权'])
+  expect(paper.querySelectorAll('.ink-picture-skeleton')).toHaveLength(1)
   list.dispose()
 })
