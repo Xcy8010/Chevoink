@@ -7,7 +7,7 @@ import type { AdminUserTimeFilters } from '../../../../shared/contracts/admin-us
 import { AdminCard, AdminPanelState } from '../AdminLayout'
 import { InkRead } from './InkRead'
 import { InkQuotaFacts } from './InkUser'
-import { inkAccountLink, metric, profileLink, quotaStates, recovery, time } from './display'
+import { inkAccountLink, metric, profileLink, quotaStates, time } from './display'
 
 export function InkQuotaFilter({ value, change }: { value: string; change: (state: string) => void }) {
   return <label className="admin-ink-state-filter">小墨状态
@@ -19,12 +19,15 @@ export function InkQuotaFilter({ value, change }: { value: string; change: (stat
 }
 
 export function QuotaCell({ quota, loading }: { quota?: AdminInkQuota; loading: boolean }) {
+  const remaining = quota?.state === 'unadopted' || quota?.state === 'unknown' ? null : quota?.inkRemainingPercent
+  const label = quota?.state === 'unadopted' ? '未领养' : metric(remaining, '%')
   return <div className="admin-ink-column">
-    {quota ? <Link to={inkAccountLink(quota.user.id)}>
-      <span>创作区当日剩余 {metric(quota.studioRemainingPercent, '%')}</span>
-      <span>小墨剩余 {metric(quota.inkRemainingPercent, '%')} · {quotaStates[quota.state]}</span>
-      <span className="admin-ink-caption">恢复 {recovery(quota)}</span>
-    </Link> : <span>小墨额度{loading ? '加载中…' : '未知'}</span>}
+    <small>小墨剩余额度</small>
+    {quota ? <Link to={inkAccountLink(quota.user.id)} aria-label={`小墨剩余额度 ${label}`}>
+      {label}
+      {remaining != null && Number.isFinite(remaining) &&
+        <progress aria-label="小墨剩余额度" aria-valuetext={label} max={100} value={Math.min(100, remaining)} />}
+    </Link> : <span>{loading ? '加载中…' : '未知'}</span>}
   </div>
 }
 

@@ -38,7 +38,7 @@ function Messages({ adminId, row, date }: { adminId: string; row: AdminInkAdopte
   if (query.isError) return <InkFailure error={query.error} refresh={() => void query.refetch()} />
   if (!query.data || (query.isFetching && !query.isFetchingNextPage)) return <AdminPanelState state="loading" />
   const items = [...query.data.pages].reverse().flatMap(page => page.items)
-  if (!items.length) return <p role="status" className="py-12 text-center">{date ? '当天没有对话记录' : '暂无对话记录'}</p>
+  if (!items.length && !query.hasNextPage) return <p role="status" className="py-12 text-center">{date ? '当天没有对话记录' : '暂无对话记录'}</p>
   return <div className="ink-transcript" ref={viewport} role="region" aria-label="对话内容" tabIndex={0}>
     {query.hasNextPage && <Button className="mx-auto flex" size="sm" disabled={query.isFetchingNextPage} onClick={() => {
       const panel = viewport.current!

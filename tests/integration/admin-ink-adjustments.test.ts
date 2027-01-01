@@ -1,4 +1,8 @@
-import { adminInkAdoptersQuery } from '../../shared/contracts/admin-ink.js'
+import express, { type Response } from 'express'
+import request from 'supertest'
+import router from '../../api/routes/admin-ink.js'
+import { createSession, resolveSessionGate } from '../../api/lib/auth-session.js'
+import { adminInkTabs, adminInkAdoptersQuery } from '../../shared/contracts/admin-ink.js'
 import { readAdopters } from '../../api/lib/admin-ink/adopters.js'
 import { readConversation } from '../../api/lib/admin-ink/conversations.js'
 import { randomUUID } from 'node:crypto'
@@ -11,6 +15,19 @@ import { prisma } from '../../api/lib/prisma.js'
 import { isTestDatabaseRequired } from '../support/database-availability.js'
 import { verifyTestDatabase } from '../support/database-preflight.js'
 import { command, fixture, receipt, tariff } from '../unit/ink-assistant.fixture.js'
+
+async function client(id: string) {
+  const response = { append: () => response } as unknown as Response
+  const auth = 'Bearer ' + (await createSession(id, response)).accessToken
+  const app = express().use(express.json()).use(async (req, res, next) => {
+    await resolveSessionGate(req, res)
+    next()
+  }).use(router)
+  return {
+    get: (url: string) => request(app).get(url).set('Authorization', auth),
+    post: (url: string, body: object) => request(app).post(url).set('Authorization', auth).send(body),
+  }
+}
 
 const available = await verifyTestDatabase(isTestDatabaseRequired())
 const store = postgresInkStore(prisma)
@@ -54,7 +71,7 @@ async function isolated(run: (admin: string, owner: string, other: string) => Pr
   } finally {
     vi.unstubAllGlobals()
     await prisma.$transaction(async tx => {
-      await tx.adminAuditLog.deleteMany({ where: { adminId: admin, targetId: owner } })
+      await tx.adminAuditLog.deleteMany({ where: { adminId: admin } })
       for (const id of [owner, other]) {
         await tx.$executeRaw`DELETE FROM ink_assistant_charges WHERE owner=${id}`
         await tx.$executeRaw`DELETE FROM ink_assistant_issued WHERE owner=${id}`
@@ -65,6 +82,92 @@ async function isolated(run: (admin: string, owner: string, other: string) => Pr
 }
 
 describe.runIf(available)('小墨额度调整与真实存储', () => {
+  it('通过真实只读路由查询工具对话，撤权后隐藏，普通管理员被拒绝', () => isolated(async (admin, owner, other) => {
+    const api = await client(admin)
+    const path = '/users/' + owner + '/conversations'
+    const id = randomUUID()
+    const data = { epoch: (await read(owner)).epoch, phase: 'done', readTools: ['chapter_read'],
+      turn: { id, at: new Date().toISOString(), message: '查看本章', reply: { text: '章节结果' } } }
+    await prisma.$executeRaw`INSERT INTO ink_assistant_turns (owner,id,data) VALUES (${owner},${id}::uuid,${JSON.stringify(data)}::jsonb)`
+    await (await client(other)).get(path).expect(403)
+    const result = await api.get(path).expect(200)
+    expect(result.headers['cache-control']).toContain('no-store')
+    expect(result.body.data.items.map((item: { text: string }) => item.text)).toEqual(['查看本章', '章节结果'])
+    await prisma.agentPersonalization.create({ data: { userId: owner, toolRules: [{ toolName: 'chapter_read', permission: 'deny' }] } })
+    expect((await api.get(path).expect(200)).body.data.items).toEqual([])
+    expect(await prisma.adminAuditLog.count({ where: { adminId: admin, targetId: owner, action: 'ink.conversation.read' } })).toBe(2)
+  }))
+
+  it('按北京时间分页，混合工具记录和失效引用不泄露或阻塞同页', () => isolated(async (admin, owner) => {
+    const api = await client(admin)
+    const path = '/users/' + owner + '/conversations?date=2026-12-28'
+    const epoch = (await read(owner)).epoch
+    const insert = async (at: string, message: string, extra: object = {}) => {
+      const id = randomUUID()
+      const data = { epoch, phase: 'done', ...extra, turn: { id, at, message, reply: { text: '答复' } } }
+      await prisma.$executeRaw`INSERT INTO ink_assistant_turns (owner,id,data) VALUES (${owner},${id}::uuid,${JSON.stringify(data)}::jsonb)`
+    }
+    await insert('2026-12-27T15:59:59.000Z', '前一天')
+    for (let i = 0; i < 41; i++) await insert('2026-12-27T16:00:00.000Z', '问题' + i, { readTools: ['plan_read', 'chapter_read'] })
+    await insert('2026-12-28T00:00:00.000Z', '不可见', { scope: randomUUID(), readTools: ['account_novels'] })
+    await insert('2026-12-28T16:00:00.000Z', '后一天')
+    const first = (await api.get(path).expect(200)).body.data
+    expect(first.items).toHaveLength(78)
+    expect(first.items[0].text).toBe('问题2')
+    const second = (await api.get(path + '&before=' + first.before).expect(200)).body.data
+    expect(second.before).toBeNull()
+    expect(second.items.map((item: { text: string }) => item.text)).toEqual(['问题0', '答复', '问题1', '答复'])
+  }))
+
+  it('付费用户列表和调额回执一致，重置保留赠送且不改套餐', () => isolated(async (admin, owner) => {
+    const api = await client(admin)
+    await prisma.creditAccount.update({ where: { userId: owner }, data: { membershipPlan: 'plus',
+      subscriptionStartedAt: new Date(Date.now() - day), subscriptionEndsAt: new Date(Date.now() + day) } })
+    await store.locked(owner, async ({ account }) => {
+      account.budget.paid = [{ value: paidCaps.plus * 0.8, until: Date.now() + day }]
+    })
+    const row = async () => (await api.get('/adopters?userId=' + owner).expect(200)).body.data.items[0]
+    const path = '/users/' + owner + '/adjustments'
+    const current = await row()
+    expect(current.inkRemainingPercent).toBeCloseTo(20)
+    await api.post(path, { ...await input(owner, 30, 'plus'), expectedVersion: current.allowance.version }).expect(200)
+    expect((await row()).inkRemainingPercent).toBeCloseTo(50)
+    await api.post(path, { ...await input(owner, undefined, 'plus'), expectedVersion: (await row()).allowance.version }).expect(200)
+    expect((await row()).inkRemainingPercent).toBeCloseTo(130)
+    expect((await api.get('/quotas?userIds=' + owner).expect(200)).body.data.items[0].inkRemainingPercent).toBeCloseTo(130)
+    expect((await row()).plan).toBe('plus')
+  }))
+
+  it('通过管理路由查领养、赠送、重置、重复请求和回执', () => isolated(async (admin, owner, other) => {
+    const api = await client(admin)
+    const path = '/users/' + owner + '/adjustments'
+    const row = async () => (await api.get('/adopters?userId=' + owner).expect(200)).body.data.items[0]
+    const add = { ...await input(owner, 30), expectedVersion: (await row()).allowance.version }
+    await (await client(other)).post(path, add).expect(403)
+    await api.post(path, add).expect(200)
+    await api.post(path, add).expect(200)
+    expect((await row()).inkRemainingPercent).toBeCloseTo(30)
+    const reset = { ...await input(owner), expectedVersion: (await row()).allowance.version }
+    await api.post(path, reset).expect(200)
+    await api.post(path, reset).expect(200)
+    expect((await row()).inkRemainingPercent).toBeCloseTo(130)
+    expect((await api.get(path).expect(200)).body.data.items).toHaveLength(2)
+    expect((await api.get(path + '?requestKey=' + add.requestKey).expect(200)).body.data.items).toHaveLength(1)
+    await api.get('/quotas?userIds=' + owner).expect(200)
+    await api.get('/users/' + owner).expect(200)
+  }))
+
+  it('通过只读路由访问八类运行记录和详情', () => isolated(async (admin, owner) => {
+    const api = await client(admin)
+    for (const tab of adminInkTabs) {
+      const page = await api.get('/runs?tab=' + tab + '&userId=' + owner).expect(200)
+      if (tab === 'runs') {
+        const id = page.body.data.items[0].id
+        await api.get('/runs/' + owner + '/' + id).expect(200)
+      }
+    }
+  }))
+
   it('查领养状态与实时赠送，不靠运行判断并限制私聊可见性', () => isolated(async (admin, owner, other) => {
     const list = (filter = 'all', userId = owner) => readAdopters(prisma, adminInkAdoptersQuery.parse({ userId, filter }), new Date(), true)
     expect(await list('unadopted', admin)).toMatchObject({ items: [{ adopted: false, allowance: null }] })

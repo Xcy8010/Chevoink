@@ -85,20 +85,20 @@
   margin-top: 8px;
 }
 .admin-ink-credits .admin-ink-column a {
-  display: grid;
-  gap: 3px;
-  min-height: 44px;
-  font-size: 13px;
+  display: block;
+}
+.admin-ink-credits .admin-ink-column progress {
+  margin-top: 6px;
 }
 .admin-ink-credits .admin-ink-column a:hover {
   text-decoration: underline;
 }
 @container (width > 830px) {
   .wb-credits.admin-ink-credits[data-bulk='false'] > :is(div, article) {
-    grid-template-columns: minmax(0, 1fr) 17% 28% 12% 12% 44px;
+    grid-template-columns: minmax(0, 1fr) 19% 19% 14% 14% 44px;
   }
   .wb-credits.admin-ink-credits[data-bulk='true'] > :is(div, article) {
-    grid-template-columns: 24px minmax(0, 1fr) 17% 28% 11% 11% 44px;
+    grid-template-columns: 24px minmax(0, 1fr) 19% 19% 13% 13% 44px;
   }
 }
 @container (width <= 830px) {

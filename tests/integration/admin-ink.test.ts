@@ -9,6 +9,10 @@ import { readInkRun, readInkRuns } from '../../api/lib/admin-ink/runs.js'
 import { readInkUser } from '../../api/lib/admin-ink/stats.js'
 import type { AdminInkQuotasQuery, AdminInkRunsQuery } from '../../shared/contracts/admin-ink.js'
 
+// Load the same registry used by stepProjection during suite collection.
+// Otherwise the first SQL scenario alone pays for transforming the entire tool graph.
+await import('../../api/lib/ink-assistant/tool-loop.js')
+
 const now = new Date('2026-12-28T12:00:00.000Z')
 const at = new Date(+now - 1000).toISOString()
 const profile = { name: 'Nova', look: 'fish' }

@@ -3,6 +3,7 @@ import type { AdminInkConversation } from '../../../shared/contracts/admin-ink.j
 import { containsCredential } from '../../../shared/ink-chat-privacy.js'
 import { prisma } from '../prisma.js'
 import { assertAdminCreditMutationActor } from '../admin-credit-adjustment.js'
+import { withRuleSnapshot } from '../agent/personalization.js'
 import { studioBridge } from '../ink-assistant/workspace.js'
 import { inJournal } from '../ink-assistant/read-scope.js'
 import { readableTurns } from '../ink-assistant/history.js'
@@ -29,9 +30,9 @@ export async function readConversation(tx: Prisma.TransactionClient, adminId: st
         AND data#>>'{turn,at}' < ${start === undefined ? '' : new Date(start + 86400000).toISOString()})
     ORDER BY seq DESC LIMIT 41`
   const page = rows.slice(0, 40).reverse().map(r => r.data)
-  const visible = await inJournal(prisma, tx, () => readableTurns(studioBridge(prisma), owner, page, {
+  const visible = await withRuleSnapshot(tx, () => inJournal(prisma, tx, () => readableTurns(studioBridge(prisma), owner, page, {
     active: new Set(account.agreements.map(a => a.id)), grants: account.pictureGrants, now: +now, version: account.version,
-  }))
+  })))
   for (const turn of visible) {
     const append = (role: 'user' | 'assistant', key: string, at: string, text?: string, attachments: string[] = []) => {
       if ((!text?.trim() && !attachments.length) || text && containsCredential(text)) return

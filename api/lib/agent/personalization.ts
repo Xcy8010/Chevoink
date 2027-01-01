@@ -1,5 +1,6 @@
 /// <reference lib="es2022.intl" />
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { Prisma, type AgentPersonalization, type AgentPersonalizationMemory as StoredMemory } from '@prisma/client'
 import {
@@ -72,9 +73,17 @@ async function lockProfile(tx: Prisma.TransactionClient, userId: string) {
   return tx.agentPersonalization.findUniqueOrThrow({ where: { userId } })
 }
 
+// History projections use one repeatable-read, read-only snapshot. PostgreSQL
+// forbids row locks there. Scope this exception to that exact transaction:
+// normal tool execution and any nested writes retain their original locking.
+const ruleSnapshot = new AsyncLocalStorage<Prisma.TransactionClient>()
+export function withRuleSnapshot<T>(tx: Prisma.TransactionClient, read: () => Promise<T>) {
+  return ruleSnapshot.run(tx, read)
+}
+
 export async function readPersonalizationRules(userId: string, db: Prisma.TransactionClient = prisma, lock?: 'share' | 'update') {
   if (lock === 'update') return projectRules((await lockProfile(db, userId)).toolRules)
-  if (lock === 'share') {
+  if (lock === 'share' && ruleSnapshot.getStore() !== db) {
     const rows = await db.$queryRaw<Array<{ tool_rules: Prisma.JsonValue }>>`SELECT tool_rules FROM agent_personalizations WHERE user_id = ${userId} FOR SHARE`
     return projectRules(rows[0]?.tool_rules)
   }

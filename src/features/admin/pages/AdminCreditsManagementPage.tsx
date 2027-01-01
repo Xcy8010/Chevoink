@@ -3,7 +3,6 @@ import AdminFilters from '../components/AdminFilters'
 import { FilteredQuotas, InkQuotaFilter, QuotaCell } from '../ink/InkQuotas'
 import { usePageQuotas } from '../ink/useInkRead'
 import { InkFailure } from '../ink/InkRead'
-import { time as timeLabel } from '../ink/display'
 import { PlanFilter } from '../components/PlanFilter'
 import { useAdminNumberQuery } from './admin-page-query'
 import { useAdminQueryState } from '../admin-query-state'
@@ -226,9 +225,8 @@ export default function AdminCreditsManagementPage() {
           </div>)}
           {batchResult ? <p role="status" className="mb-3 text-sm">已处理 {batchResult.processed} 位。完成 {batchResult.applied} 位，跳过 {batchResult.skipped} 位，共 {batchResult.targetCount} 位。</p> : null}
           {ink.error && <InkFailure error={ink.error} refresh={ink.refresh} />}
-          {ink.data && <p className="admin-ink-caption">剩余额度比例截至 {timeLabel(ink.data.snapshotAt)} · 恢复时间为北京时间</p>}
           {data.users.length === 0 ? <p className="py-6 text-center text-sm text-[var(--text-secondary)]">{search ? '未找到匹配的用户' : '暂无用户'}</p> : <div className="wb-credits admin-ink-credits" data-bulk={bulk}>
-            <div aria-hidden="true"><span/><span>用户 / 套餐</span><span>已用 / 额度</span><span>创作区与小墨额度</span><span>奖励余额</span><span>当前可用</span><span/></div>
+            <div aria-hidden="true"><span/><span>用户 / 套餐</span><span>已用 / 额度</span><span>小墨剩余额度</span><span>奖励余额</span><span>当前可用</span><span/></div>
             {visibleUsers.map(item=><article key={item.user.id}>{bulk&&<input type="checkbox" checked={isSelected(item.user.id)} onChange={event => changeSelection([item.user.id], event.target.checked)} aria-label={`选择 ${item.user.nickname}`} />}
               <div><Link className="font-medium hover:underline" to={`/admin/users/${item.user.id}`}>{item.user.nickname}</Link>
                 <small>{item.planLabel} · {item.suspended ? '已暂停' : '正常'}</small>

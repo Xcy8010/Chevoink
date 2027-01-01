@@ -285,10 +285,16 @@ it('joins a reversed quota page by ID, then uses server filtering without cross-
     throw new Error('Unexpected read')
   })
   mount('/admin/credits?plan=free&activeWithinDays=5')
-  await screen.findByText('小墨剩余 76% · 正常')
+  await screen.findByRole('link', { name: '小墨剩余额度 76%' })
   const rows = screen.getAllByRole('article')
-  expect(within(rows[0]).getByText('小墨剩余 0% · Free 一次性体验结束')).toBeTruthy()
-  expect(within(rows[1]).getByText('小墨剩余 76% · 正常')).toBeTruthy()
+  for (const [index, value] of [0, 76].entries()) {
+    const row = within(rows[index])
+    const link = row.getByRole('link', { name: '小墨剩余额度 ' + value + '%' })
+    expect(link.getAttribute('href')).toBe('/admin/ink-runs?view=adopters&userId=' + [user.id, other.id][index])
+    expect(link.textContent).toBe(value + '%')
+    expect(row.getByRole('progressbar', { name: '小墨剩余额度' }).getAttribute('value')).toBe(String(value))
+    expect(row.getByRole('progressbar', { name: '使用率' }).getAttribute('value')).toBe('4')
+  }
   expect(latest().get('userIds')).toBe('actor,other')
   fireEvent.click(screen.getByRole('button', { name: /^筛选/ }))
   fireEvent.change(screen.getByLabelText('小墨状态'), { target: { value: 'trialEnded' } })
@@ -297,6 +303,23 @@ it('joins a reversed quota page by ID, then uses server filtering without cross-
   expect(screen.queryByRole('button', { name: '批量管理' })).toBeNull()
   fireEvent.click(screen.getByText('清除小墨状态'))
   await screen.findByRole('button', { name: '批量管理' })
+})
+
+it('distinguishes unknown, unadopted and above-plan Ink balances on the credits list', async () => {
+  const pagination = { page: 1, pageSize: 20, total: 3 }
+  const items = [{ ...quota, user, state: 'unadopted', inkRemainingPercent: null },
+    { ...quota, user: other, state: 'unknown', inkRemainingPercent: null },
+    { ...quota, user: { id: 'gift', nickname: '合成丙' }, state: 'normal', inkRemainingPercent: 130 }]
+  read.mockImplementation(async (path: string) => path.startsWith('/api/admin/credits?')
+    ? { pagination, summary: { publicBetaEnabled: true }, users: items.map(item => ({
+      user: item.user, planLabel: 'Free', dailyUsed: 0, dailyAllowance: 100, bonusBalance: 0, totalRemaining: 100, usedPercent: 0,
+    })) } : path.startsWith('/api/admin/ink/quotas?') ? { pagination, items, snapshotAt: at } : [])
+  mount('/admin/credits')
+  await screen.findByRole('link', { name: '小墨剩余额度 未领养' })
+  expect(screen.getByRole('link', { name: '小墨剩余额度 未知' })).toBeTruthy()
+  const bar = screen.getByRole('progressbar', { name: '小墨剩余额度' })
+  expect(bar.getAttribute('value')).toBe('100')
+  expect(bar.getAttribute('aria-valuetext')).toBe('130%')
 })
 
 const directoryUrl = '/admin/ink-runs'
@@ -309,13 +332,14 @@ function directory(page = 1) {
   return { items: [adopter], adoptedCount: 84, exhaustedCount: 12, canManage: true,
     pagination: { page, pageSize: 20, total: 84 } }
 }
-function fixtureDirectory() {
+function fixtureDirectory(emptyFirstPage = false) {
   read.mockImplementation(async (path: string) => {
     if (path.startsWith(api + 'adopters?')) return directory(Number(parse(path).get('page') ?? 1))
     if (path.startsWith(api + 'users/actor/conversations')) {
       const params = parse(path)
       const item = { id: 'm1', role: 'user', text: '明天有雨吗', at, attachments: ['练习.txt'] }
       if (params.has('before')) return { items: [{ ...item, id: 'm0', text: '上一页内容' }], before: null }
+      if (emptyFirstPage) return { items: [], before: 'older' }
       return { items: [item, { ...item, role: 'assistant', text: '写一场小雨吧', attachments: [] }], before: 'older' }
     }
     throw Error('Unexpected path')
@@ -414,6 +438,15 @@ it('非超管无法通过对话链接访问正文，普通列表不显示调整�
   expect(screen.queryByText('增加额度')).toBeNull()
   expect(screen.queryByText('看对话')).toBeNull()
   expect(read).toHaveBeenCalledOnce()
+})
+
+it('最近一页被权限过滤后仍能查看更早的可见记录', async () => {
+  fixtureDirectory(true)
+  mount(directoryUrl + '?chat=actor')
+  fireEvent.click(await screen.findByText('查看更早的记录'))
+  await screen.findByText('上一页内容', { exact: false })
+  expect(screen.queryByText('暂无对话记录')).toBeNull()
+  expect(screen.queryByText('查看更早的记录')).toBeNull()
 })
 
 it('加载历史被拒立即隐藏对话内容，不渲染原始错误', async () => {
