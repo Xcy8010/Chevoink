@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client'
 import type { AdminInkMetrics, AdminInkRunsQuery, AdminInkStats, AdminInkUser } from '../../../shared/contracts/admin-ink.js'
+import { inkLookIds, type InkLook } from '../../../shared/ink-profile-look.js'
 import { planOrder, type PlanId } from '../../../shared/membership.js'
 import { adminCreditEffectiveTerm } from '../admin-credit-accounts.js'
 import { abnormal, active, facts, notes } from './facts.js'
@@ -62,7 +63,7 @@ export async function readInkStats(db: Reader, q: AdminInkRunsQuery, now: Date, 
 type Counts = Pick<AdminInkUser, 'chatCount' | 'toolCount' | 'taskCount' | 'errorCount' | 'lastActiveAt'>
   & Omit<AdminInkUser['coverage'], 'reset'>
 type Profile = Pick<AdminInkUser, 'memoryCount' | 'memoryEnabled' | 'adopted'> & {
-  name: string | null; look: 'ink' | 'fish' | null; adoptedAt: number | null; reset: boolean
+  name: string | null; look: InkLook | null; adoptedAt: number | null; reset: boolean
 }
 
 export async function readInkUser(db: Reader, userId: string, now: Date): Promise<AdminInkUser> {
@@ -72,7 +73,7 @@ export async function readInkUser(db: Reader, userId: string, now: Date): Promis
     (${integer(Prisma.sql`i.data->>'adoptedAt'`)})::float8 AS "adoptedAt",
     CASE WHEN char_length(i.data#>>'{profile,name}') BETWEEN 1 AND 24 AND jsonb_typeof(i.data#>'{profile,name}')='string'
       THEN i.data#>>'{profile,name}' END AS name,
-    ${pick(Prisma.sql`i.data#>>'{profile,look}'`, ['ink','fish'])} AS look,
+    ${pick(Prisma.sql`i.data#>>'{profile,look}'`, inkLookIds)} AS look,
     ${notes} AS "memoryCount", (i.data->>'assistantMemoryDisabled' IS DISTINCT FROM 'true') AS "memoryEnabled",
     coalesce((${integer(Prisma.sql`i.data->>'epoch'`)})>0,false) AS reset
     FROM ink_assistant_accounts i WHERE i.owner=${userId}`

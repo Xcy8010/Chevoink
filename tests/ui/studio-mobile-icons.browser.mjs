@@ -51,6 +51,42 @@ async function verifyTabs(page) {
   }
 }
 
+async function verifyFoldEdges(page) {
+  // Android fits the cutout outside the WebView. Its pixels are painted
+  // with the bridge's top color even when the status bar is hidden.
+  await page.addInitScript(() => {
+    const insets = async () => ({
+      top:0, bottom:16, left:0, right:0, edgeToEdge:true, immersive:false,
+      measurement:'remaining', foldLayout:'regular'
+    })
+    window.Capacitor = {Plugins:{ImmersiveMode:{
+      getInsets:insets, enableEdgeToEdge:insets,
+      addListener:async () => ({remove:async () => {}}),
+      setSystemBarAppearance:async ({color}) => { window.edgeColor = color },
+      setFoldStatus:async ({enabled}) => ({
+        active:enabled, fold:enabled, statusBarHidden:enabled, batteryLevel:72, transport:'offline'
+      }),
+    }}}
+  })
+  await page.setViewportSize({width:762, height:712})
+  await page.goto(origin+'/studio/novel/novel-0?session=session-A')
+  await page.locator('[data-fold-layout] .fold-status').waitFor()
+  const tabs = page.locator('.ink-tabs button')
+  for (const index of [0,1,2,3]) {
+    await tabs.nth(index).tap()
+    await page.locator(`.ink-tabs button:nth-of-type(${index+1})[aria-current="page"]`).waitFor()
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.waitForFunction(() => {
+      const studio = document.querySelector('.studio-workspace[data-studio-rail]')
+      if (!studio || !window.edgeColor) return false
+      const paper = getComputedStyle(studio).backgroundColor
+      const edge = document.createElement('span').style
+      edge.color = window.edgeColor
+      return edge.color === paper && getComputedStyle(document.documentElement).backgroundColor === paper
+    })
+  }
+}
+
 async function verifyIcon(locator) {
   await locator.scrollIntoViewIfNeeded()
   assert.ok(await locator.isVisible())
@@ -136,8 +172,9 @@ try {
       await page.locator('.ink-prefbar').getByRole('button',{name:'返回创作区'}).click()
       await history.click({trial:true})
       assert.equal(await pane.evaluate(node=>getComputedStyle(node).overflowX),'clip')
+      await verifyFoldEdges(page)
       assert.deepEqual(errors,[])
-      console.log(theme, 'Android action group, history selection and return reachable')
+      console.log(theme, 'Android actions, history and four fold edges verified')
       await page.close()
       continue
     }

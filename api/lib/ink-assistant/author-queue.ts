@@ -53,7 +53,7 @@ export function matchesAuthor(entry: RecordEntry | null, delivery: Delivery) {
         newSessionTitle(delivery.target.title) !== delivery.target.title) return false
     } else if (!delivery.targetRunId || delivery.targetRunId.trim() !== delivery.targetRunId || delivery.targetRunId.length > 64) return false
   }
-  return !!entry?.turn.message?.trim() && entry.phase === 'pending' && !entry.hidden &&
+  return !!entry && !!prompt?.trim() && entry.phase === 'pending' && !entry.hidden &&
     entry.scope === delivery.target.novelId && isDeepStrictEqual(entry.delivery, delivery) &&
     entry.approvedOrder === orderBinding(entry, delivery) &&
     readCreditResetCardCommand(delivery.prompt) !== 'use'
@@ -80,7 +80,7 @@ async function confirmedSource(tx: Prisma.TransactionClient, owner: string, entr
       action?.kind !== 'submit' || !source.actionOffer || source.actionOffer.deadline <= Date.parse(entry.turn.at)) return false
   if (delivery.mode === 'delegate' && !isDeepStrictEqual(delivery.contextRefs ?? [],
     writingRefs(origin, delivery.target.novelId, delivery.prompt))) return false
-  if (delivery.mode === 'delegate' ? !authorizedInstruction(origin.turn.message, grant.instruction, origin)
+  if (delivery.mode === 'delegate' ? !authorizedInstruction(origin.turn.message, grant.instruction, origin, 'delegate')
     : origin.turn.message !== grant.instruction) return false
   if (instruction) {
     const card = origin.turn.reply.component

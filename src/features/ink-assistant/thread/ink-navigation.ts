@@ -58,6 +58,9 @@ export function inkNavigation(node: HTMLElement, links: InkLink[] | undefined, n
   }
   if (Array.isArray(links)) {
     const targets = links.map(link => inkDestination(link, pathname))
+    // A result shortcut stays on its own line even if the model named
+    // the work in the body. Reserve that destination before auto-linking.
+    links.forEach((link, index) => { if (link?.below) add(targets[index]) })
     // Prefer the most specific title for overlapping names, keeping order
     // between names of the same length (including repeated session titles).
     if (body) for (const target of [...targets].sort((a, b) => (b?.label.length ?? 0) - (a?.label.length ?? 0))) {

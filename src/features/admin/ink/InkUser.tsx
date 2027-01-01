@@ -1,3 +1,4 @@
+import { inkLookLabel } from '../../../../shared/ink-profile-look'
 import { Link } from 'react-router-dom'
 import type { AdminInkQuota, AdminInkUser } from '../../../../shared/contracts/admin-ink'
 import { adminInkOwner } from '../../../../shared/contracts/admin-ink'
@@ -23,7 +24,7 @@ function Summary({ data }: { data: AdminInkUser }) {
     </h2>
     <Facts entries={[
       ['领养时间', data.adopted ? time(data.adoptedAt) : '不适用'], ['当前名称', profile?.name ?? '未知'],
-      ['形象', profile ? { ink: '小墨 · 墨滴精灵', fish: '大肥鱼' }[profile.look] : '未知'],
+      ['形象', profile ? inkLookLabel(profile.look) : '未知'],
       ['最近活跃', time(data.lastActiveAt)], ['长期记忆数', metric(data.memoryCount)],
       ['记忆设置', data.memoryEnabled == null ? '未知' : data.memoryEnabled ? '开启' : '关闭'],
     ]} />

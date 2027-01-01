@@ -1,4 +1,4 @@
-
+@import '../look-picker.css';
   :host{all:initial}*{box-sizing:border-box}
   dialog{margin:auto;padding:22px 23px 20px;width:min(410px,calc(100vw - 24px));max-height:calc(100dvh - 26px);overflow:auto;border-radius:22px;color:#f2f2f2;background:#1b1b1b;border:1px solid #ffffff12;box-shadow:0 24px 80px #0006;font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif;color-scheme:dark;overscroll-behavior:contain}
   dialog::backdrop{background:#05050583;backdrop-filter:blur(3px)}
@@ -20,29 +20,25 @@
   .name:focus-within svg{color:inherit}
   input{display:block;min-width:2em;max-width:100%;field-sizing:content;width:auto;text-align:left;outline:0;font-size:24px;font-weight:600;padding:0;caret-color:#c3dcfa}
   @supports not (field-sizing:content){input{width:var(--label-width,2em)}}
-  .options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-  .options button{overflow:clip;background:#272727;border:2px solid transparent;border-radius:17px;height:140px;flex-direction:column;gap:4px;transition:border-color .18s,background .2s}
-  .options button:hover{background:#303030}
-  .options button[aria-pressed=true]{border-color:#f2f2f2;box-shadow:inset 0 0 0 2px #161616}
-  .options :is(video,img){width:88px;height:88px;object-fit:contain;pointer-events:none}
   footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:17px}
   footer button{height:35px;border-radius:19px;min-width:70px;padding:0 18px}
   #save{background:#f4f4f4;color:#1c1c1c}#save:hover{background:white}
-  @media(max-height:500px){.portrait{height:70px}.portrait .paint{width:78px;height:78px}.options button{height:85px}.options :is(video,img){height:52px}}
+  @media(max-height:500px){.portrait{height:70px}.portrait .paint{width:78px;height:78px}}
+  @media(max-height:350px){
+    dialog{padding-block:12px}
+    .name{margin-block:0 10px}
+    footer{margin-top:10px}
+  }
   @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
+  :host([data-ink-ui=windows]) .ink-look-picker{--look-hover:#303030;--look-line:transparent;--studio-inset-bg:#272727;--studio-canvas:#161616;--focus-ring:#95bbec}
   :host([data-ink-ui=studio]) dialog{color:var(--text-primary);background:var(--studio-modal-bg,var(--studio-canvas,var(--surface-default)));border-color:var(--border-subtle);color-scheme:inherit}
-  :host([data-ink-ui=studio]) .options button{background:var(--studio-inset-bg);box-shadow:inset 0 0 0 1px var(--border-subtle)}
-  :host([data-ink-ui=studio]) .options button:hover{background:var(--studio-selection)}
-  :host([data-ink-ui=studio]) .options button[aria-pressed=true]{border-color:var(--text-primary);box-shadow:inset 0 0 0 2px var(--studio-canvas,var(--surface-default))}
   :host([data-ink-ui=studio]) #save{background:var(--surface-contrast);color:var(--text-contrast)}
   :host([data-ink-ui=studio]) #save:hover{background:var(--surface-contrast-hover)}
   :host([data-ink-ui=studio]) input{caret-color:var(--text-primary)}
   :host([data-ink-ui=studio]) #cancel:hover{background:var(--studio-composer-bg)}
   :host([data-ink-ui=studio]) button:focus-visible{outline-color:var(--focus-ring,var(--text-secondary))}
 
-  .options button > .ink-portrait{display:block;pointer-events:none}
-  .options button .ink-portrait video{width:100%;height:100%}
   .name input{padding-inline:0}
   .name svg{width:17px;height:17px}
   [role=status]{margin:10px 0;color:var(--text-secondary,#aaa)}

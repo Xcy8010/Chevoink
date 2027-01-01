@@ -1,6 +1,8 @@
+import { FoldAction, FoldActions } from './mobile/FoldActions'
 import { useContext, useLayoutEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { MessageUnreadContext } from '@/components/layout/message-unread-context'
+import { useRailSlide } from '@/components/layout/use-rail-slide'
 import { useMoreDrag } from './MoreDrag'
 import { ChevronRight, Search, X, PencilLine, BookOpen, Brain, Image as Cover, Wand2, Bot, Settings, Eye, Folder } from 'lucide-react'
 import { useToolArtwork } from './use-tool-artwork'
@@ -41,16 +43,28 @@ function CommunityIcon({name}:{name:string}){
  </svg>
 }
 type Action={key:string;label:string;icon:React.ElementType;disabled?:boolean;danger?:boolean;action:()=>void}
-export function PhoneTabs({nav,drawer=false}:{nav:Pocket;drawer?:boolean}){
- return <nav className={drawer?'ink-switches':'ink-tabs'} aria-label={drawer?'导航快捷入口':'创作视图'}>
-   {tabs.map(([key,label,icon])=>{const unread=key==='ink'?nav.unread>0:key==='assistant'&&nav.agentUnread;return <button key={key} type="button" aria-label={key==='ink'?nav.inkName:label}
-     aria-current={key===nav.active?'page':undefined} aria-pressed={key===nav.active}
-     aria-description={unread?'有未读消息':undefined}
-     onClick={()=>nav.change(key)}>
-     <Mark name={icon+(key===nav.active?'On':'')} unread={unread}/>
-     {drawer&&<span>{key==='ink'?nav.inkName:label}</span>}
-   </button>})}
- </nav>
+export function PhoneTabs({nav, drawer = false}: {nav: Pocket; drawer?: boolean}) {
+  const rail = nav.rail && !drawer
+  const slide = useRailSlide(rail, index => nav.change(tabs[index][0]))
+  const active = tabs.findIndex(([key]) => key === nav.active)
+  return <nav {...slide} className={drawer ? 'ink-switches' : 'ink-tabs'}
+    data-studio-rail={rail || undefined} aria-label={drawer ? '导航快捷入口' : '创作视图'}>
+    {rail && <span className="fold-lens" aria-hidden="true" style={{ '--rail-index': active } as React.CSSProperties} />}
+    {tabs.map(([key, label, icon]) => {
+      const name = key === 'ink' ? nav.inkName : label
+      const unread = key === 'ink' ? nav.unread > 0 : key === 'assistant' && nav.agentUnread
+      return <button key={key} type="button" aria-label={name} title={rail ? name : undefined}
+        aria-current={key === nav.active ? 'page' : undefined} aria-pressed={key === nav.active}
+        aria-description={unread ? '有未读消息' : undefined}
+        onClick={event => {
+          nav.change(key)
+          if (rail && !event.detail) event.currentTarget.focus({preventScroll: true})
+        }}>
+        <Mark name={icon + (key === nav.active ? 'On' : '')} unread={unread} />
+        {drawer && <span>{name}</span>}
+      </button>
+    })}
+  </nav>
 }
 type Props={nav:Pocket,metadata?:React.ReactNode,canOpen?:(key:string)=>boolean,switchingWork?:boolean,guestInbox?:()=>void,actions:Action[],settings:()=>void,operations:()=>void,voiceSettings:()=>void,title:string,owner?:string}
 const all=tools.map(x=>x[0])
@@ -105,6 +119,7 @@ function OwnerTools({nav,actions,settings,operations,voiceSettings,title,owner,g
  const matches=(guest?guestOrder:drag.order).filter(key=>tools.find(t=>t[0]===key)?.[1].toLowerCase().replace(/\s/g,'').includes(nav.queryText.trim().toLowerCase().replace(/\s/g,'')))
  const groups=[['meta','preview','detail','export','import'],['publish','completion','create-chapter','memory'],['delete-novel']]
  return <section aria-label={heading} data-mode={page} data-phase={parked?"parked":nav.live.phase} data-pocket-parked={parked||undefined} className="ink-tools" {...(parked||nav.live.phase==="closing"?{inert:"" as const,"aria-hidden":true}:{})}>
+   <FoldActions page="tools" enabled={nav.rail&&!guest} active={!parked}>
    <header className="ink-topline">
     {manage||meta
       ? <button type="button" className="ink-round" aria-label={parent} onClick={nav.back}><Mark name="ArrowLeft"/></button>
@@ -112,8 +127,9 @@ function OwnerTools({nav,actions,settings,operations,voiceSettings,title,owner,g
         ? <button type="button" className="ink-round" aria-label="打开创作区导航" onClick={()=>nav.menu(true)}><Mark name="Menu"/></button>
         : <span aria-hidden="true"/>}
     {manage||meta?<h2>{heading}</h2>:<span role="status">{filtering?'搜索结果':guest?'更多':drag.message||'长按拖动'}</span>}
-    <button type="button" className="ink-round" aria-label="创作区设置" onClick={()=>nav.openSettings(settings)}><Mark name="Settings"/></button>
+    <FoldAction page="tools"><button type="button" className="ink-round" aria-label="创作区设置" onClick={()=>nav.openSettings(settings)}><Mark name="Settings"/></button></FoldAction>
    </header>
+   </FoldActions>
    {meta?<div key="metadata" ref={list} className="ink-work-info" aria-busy={switchingWork}>{!switchingWork&&metadata}</div>:<div key={page} ref={list} className="ink-browser">
    {manage?<div className="ink-groups">
       <p>{title}</p>

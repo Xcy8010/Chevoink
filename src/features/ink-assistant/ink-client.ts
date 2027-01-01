@@ -12,7 +12,7 @@ type NoticeMode = 'off' | 'page' | 'push'
 export type InkNoticeSetting = { mode: NoticeMode; publicKey: string | null; owner: string; binding: string }
 export type InkNotice = { kind: 'agreed' | 'attention' | 'both' | 'result'; result?: true }
 const base = '/api/ink-assistant'
-const controls = { 'X-Ink-Controls': '2' }
+const controls = { 'X-Ink-Controls': '3' }
 const deviceControls = { ...controls, 'X-Ink-Device': '1' }
 function post<T>(path: string, payload: unknown) {
   return requestJson<T>(base + path, { method: 'POST', body: JSON.stringify(payload),

@@ -34,6 +34,14 @@ function mount(turns: InkTurn[] = [], older?: InkTurn) {
 }
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 
+it('checks only the original attachment attempt when the author sent no caption', async () => {
+  const ui = mount([{ ...saved('doc'), message: '', attachmentNames: ['片段.txt'] }])
+  await act(async () => { await ui.result.current.retryOne('doc') })
+  expect(ui.status).toHaveBeenCalledExactlyOnceWith('doc', 4)
+  expect(ui.retry).toHaveBeenCalledExactlyOnceWith(4, 'doc', 'attempt')
+  expect(ui.post).not.toHaveBeenCalled()
+})
+
 it('checks the selected saved attempt once, then reloads that same message without submitting a command', async () => {
   const ui = mount([saved('first'), saved('second')])
   ui.retry.mockImplementation(async () => {
@@ -178,7 +186,7 @@ it('binds the controls and epoch for status and sends only the original id and a
   const request = vi.spyOn(api, 'requestJson').mockResolvedValue(failed)
   await inkApi.status('first', 0)
   await inkApi.retryOne(0, 'first', 'attempt')
-  const headers = { 'X-Ink-Controls': '2' }
+  const headers = { 'X-Ink-Controls': '3' }
   expect(request.mock.calls).toEqual([
     ['/api/ink-assistant/status/first?epoch=0', { headers, cache: 'no-store' }, { retryRead: false }],
     ['/api/ink-assistant/retry', { headers, method: 'POST', body: JSON.stringify({ epoch: 0, request: 'first', attempt: 'attempt' }) }],

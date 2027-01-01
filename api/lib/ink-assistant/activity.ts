@@ -1,4 +1,5 @@
 import { activityName, activityStep, type ActivityKind, type ActivityState, type InkActivity } from '../../../shared/ink-activity.js'
+import { workAction } from './activity-title.js'
 import type { RecordEntry } from './store.js'
 
 // A successful query may return zero matches. Publish only the receipt, never
@@ -26,24 +27,35 @@ function readUpdates(row: RecordEntry): InkActivity['steps'] {
   return updates
 }
 
+function completed(title: string): InkActivity['steps'][number] {
+  return { side: 'ack', title, state: 'done', nonNavigable: true }
+}
+
 // Compute the list from the *readable* original turns. A view never starts,
 // replays or polls a job. A withdrawal, retry or reaction has no second row.
 export function describeActivity(row: RecordEntry, active: ReadonlySet<string>): InkActivity | undefined {
   const { turn, picture, delivery, phase } = row
   const { component: card } = turn.reply
-  if (row.hidden || row.followUp || row.withdrawing || !turn.message || turn.reply.reaction) return
+  if (row.hidden || row.followUp || row.withdrawing || (!turn.message && !turn.attachmentNames?.length && !turn.image && !picture && !delivery) || turn.reply.reaction) return
   let kind: ActivityKind
   let state: ActivityState = phase === 'done' ? 'done' : 'running'
   let stage: string | undefined
+  let needsInput: InkActivity['needsInput']
+  const milestones: InkActivity['steps'] = []
+  const confirmed = row.trace?.kind === 'actionConfirm' || row.trace?.kind === 'studioConfirm' ||
+    !!row.confirmedAction || picture?.permission?.kind === 'click'
   if (delivery && card?.kind === 'task') {
     kind = delivery.mode === 'search' ? 'searching' : delivery.mode === 'cover' ? 'cover' : 'assigning'
     state = card.status === 'attention' ? 'attention' : card.status === 'withdrawn' ? 'cancelled' :
       card.status === 'done' ? 'done' : 'running'
+    const waiting = !!row.approvalId && row.approvalId === row.answeredBy && state === 'attention'
     if (phase === 'cancel-pending' || card.status === 'pending' || phase === 'unknown') {
       state = 'running'
       stage = phase === 'cancel-pending' ? '正在核对撤回结果' : '尚未确认是否送达'
-    } else if (row.approvalId && row.approvalId === row.answeredBy && state === 'attention') {
-      stage = '等待你确认或回答'
+    } else if (waiting) {
+      const status = row.trace?.taskStatus
+      if (status === 'approval' || status === 'question') needsInput = status
+      stage = needsInput === 'approval' ? '等待你确认' : needsInput === 'question' ? '等待你回答' : '等待你确认或回答'
     } else if (card.status === 'queued') {
       stage = '已排队，尚未开始'
     } else if (state === 'done' && (kind === 'cover' && !card.result?.covers?.length ||
@@ -51,14 +63,32 @@ export function describeActivity(row: RecordEntry, active: ReadonlySet<string>):
       state = 'attention'
       stage = kind === 'cover' ? '会话已回复，暂未取到封面' : '会话已回复，暂未取到来源'
     }
+    if (confirmed && phase !== 'unknown' && (waiting || card.status === 'running' || card.status === 'done')) {
+      milestones.push(completed('已交给创作会话'))
+    }
   } else if (picture) {
     kind = picture.shape === 'jacket' ? 'cover' : 'drawing'
+    const target = picture.coverTarget
+    const bound = kind === 'cover' && target && target.id === row.scope
+    if (bound) milestones.push(completed('已核对目标作品'))
     if (row.outcome === 'cancelled') state = 'cancelled'
     else if (row.waitingForPicture) stage = '等待上一张图片返回'
     else if (phase === 'unknown') stage = '尚未收到绘图结果'
     else if (state === 'done' && card?.kind !== 'picture') {
       state = 'attention'
       stage = '未收到可展示的图片'
+    } else if (state === 'done' && card?.kind === 'picture' && picture.asset && picture.asset.url === card.url) {
+      milestones.push(completed(kind === 'cover' ? '已生成候选封面' : '已生成插图'))
+      // The generated asset, delivery and application are distinct receipts.
+      // Neither the author's request to apply nor a text response proves a write.
+      if (bound && picture.applied === target.id && card.applied?.novelId === target.id) {
+        milestones.push(completed('封面已发到对话'))
+        stage = '已设为作品封面'
+      } else if (bound && picture.apply && !card.applied && turn.reply.statusText) {
+        milestones.push(completed('封面已发到对话'))
+        state = 'attention'
+        stage = '封面未更换'
+      }
     }
   } else if (card?.kind === 'reminder' || card?.kind === 'watch') {
     kind = card.kind
@@ -71,23 +101,32 @@ export function describeActivity(row: RecordEntry, active: ReadonlySet<string>):
     kind = row.work
   } else if (row.work && (phase === 'pending' || phase === 'done' && row.context && !turn.reply.delivery)) {
     kind = row.work
+  } else if (phase === 'pending' && turn.modelReadAt && (turn.attachmentNames?.length || turn.image)) {
+    kind = 'attachment'
   } else if (phase === 'pending' && row.chatRetry) {
     kind = 'thinking'
   } else return
   const title = kind === 'assigning' && delivery ? '交给「' + delivery.target.title + '」' : activityName(kind)
-  stage ??= activityStep(kind, state)
+  const action = !stage && state === 'running' && !turn.reply.failure && (!delivery || card?.kind === 'task' && card.status === 'running')
+    ? workAction(row, kind, row.workTitle) : undefined
+  const workTitle = action && '正在' + action
+  stage ??= workTitle ?? activityStep(kind, state)
   const updates = readUpdates(row)
+  if (row.sentMessages && !turn.acknowledgement) updates.unshift(completed('已回应你的请求'))
+  updates.push(...milestones)
   if (card?.kind === 'task' && (state === 'done' || state === 'attention')) {
     const count = kind === 'cover' ? card.result?.covers?.length : kind === 'searching' ? card.result?.sources?.length : undefined
     if (count) updates.push({ side: 'ack', title: kind === 'cover' ? '收到候选封面' : '收到资料来源',
       summary: kind === 'cover' ? count + ' 张候选图' : count + ' 条来源', state: 'done', nonNavigable: true })
   }
-  const steps: InkActivity['steps'] = [{ side: 'user', title: '已收到你的消息', state: 'done' }]
+  const steps: InkActivity['steps'] = [confirmed
+    ? { side: 'user', title: picture ? '已确认绘图请求' : '已确认委托', state: 'done', nonNavigable: true }
+    : { side: 'user', title: picture ? '已收到绘图请求' : '已收到你的消息', state: 'done' }]
   const ongoingAck = state === 'running' && !updates.length
   if (turn.acknowledgement) steps.push({ side: 'ack', title: ongoingAck ? stage : '已回应你的请求', state: ongoingAck ? 'running' : 'done' })
   steps.push(...updates)
   if (!ongoingAck || !turn.acknowledgement) {
     steps.push({ side: 'ink', title: stage, state })
   }
-  return { kind, title, state, summary: stage, steps }
+  return { kind, title, state, summary: stage, steps, ...(workTitle && { workTitle }), ...(needsInput && { needsInput }) }
 }

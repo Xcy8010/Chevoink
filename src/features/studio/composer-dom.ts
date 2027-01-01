@@ -120,6 +120,22 @@ export function ensureTrailingCaret(root: HTMLDivElement) {
   root.append(br)
 }
 
+/** Some mobile IMEs emit beforeinput without an Enter keydown. Keep the
+ * editor's plain newline and reference offsets instead of nesting DIVs. */
+export function bindMobileLineBreaks(editor: HTMLDivElement | null, composing: { current: boolean }) {
+  if (!editor) return
+  const onBeforeInput = (event: InputEvent) => {
+    if (event.inputType !== 'insertParagraph' && event.inputType !== 'insertLineBreak') return
+    if (!event.cancelable || event.defaultPrevented || event.isComposing || composing.current ||
+        editor.getAttribute('contenteditable') !== 'true') return
+    event.preventDefault()
+    insertPlainText(editor, '\n')
+    editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }))
+  }
+  editor.addEventListener('beforeinput', onBeforeInput)
+  return () => editor.removeEventListener('beforeinput', onBeforeInput)
+}
+
 export function insertPlainText(root: HTMLDivElement, value: string): void {
   const selection = editorSelection(root)
   if (!selection || selection.rangeCount === 0 || !root.contains(selection.anchorNode)) {

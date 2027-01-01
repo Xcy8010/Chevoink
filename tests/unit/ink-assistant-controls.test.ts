@@ -64,43 +64,141 @@ describe('assistant message controls', () => {
     expect(paper.querySelectorAll('.bubble.user')).toHaveLength(4)
     expect(list.find('first')?.querySelector('.retry-one')).toBeTruthy()
   })
-  it('embeds a picture command in the owning message and sends its original source once', () => {
+  it('separates picture and caption, keeps the original action on older pictures and suppresses legacy receipts', () => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
-    const { paper, act, render, list } = mount({ kind: 'picture', url: '/api/ink-assistant/pictures/abc' })
-    const button = paper.querySelector<HTMLButtonElement>('.bubble > .message-options button')!
+    const { paper, act, render, list, turn } = mount({ kind: 'picture', url: '/api/ink-assistant/pictures/abc' })
+    expect(paper.querySelectorAll('.bubble.ink')).toHaveLength(2)
+    expect(list.find(turn.id, 'ink')?.querySelector('.content')).toBeNull()
+    expect(list.find(turn.id, 'ink')?.querySelector('.picture')).toBeTruthy()
+    const button = paper.querySelector<HTMLButtonElement>('.ink-media > .message-options button')!
     expect(button?.textContent).toBe('用作封面')
     expect(button.type).toBe('button')
     expect(button.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
     expect(paper.querySelector('.jump')).toBeNull()
     render()
     expect(paper.querySelector('.message-options button')).toBe(button)
+    list.render([turn, { id: 'extra', at: turn.at, reply: { text: '下一条' } }])
+    expect(paper.querySelector('.message-options button')).toBe(button)
     button.click()
-    expect(act.mock.calls).toEqual([[{ kind: 'choose-book', imageId: 'original' }]])
+    expect(act.mock.calls).toEqual([[{ kind: 'choose-book', applyBound: true, imageId: 'original' }]])
+    render({ ...turn, reply: { ...turn.reply, text: '图片已生成。' } })
+    expect(paper.querySelectorAll('.bubble.ink')).toHaveLength(1)
+    expect(paper.textContent).not.toContain('图片已生成。')
     list.dispose()
     expect(paper.childElementCount).toBe(0)
   })
 
-  it('shows no book list as commands and only offers confirmation for a specific, identified book', () => {
+  it('allows one explicit choice for unique book names without guessing ambiguous targets', () => {
     const { paper, act, navigate, render, turn } = mount({ kind: 'books', url: '', options: [
       { id: 'a', title: '雾港来信', public: true }, { id: 'b', title: '灯塔以北', public: false },
     ] })
     const buttons = paper.querySelectorAll<HTMLButtonElement>('.message-options button')
-    expect(buttons).toHaveLength(0)
+    expect(buttons).toHaveLength(2)
+    expect(buttons[1].textContent).toContain('灯塔以北')
+    buttons[1].click()
+    expect(act).toHaveBeenCalledWith({ kind: 'apply-cover', offerId: 'original', novelId: 'b', confirm: '设为作品封面' })
+    act.mockClear()
+    render({ ...turn, reply: { text: '同名作品', component: { kind: 'books', url: '', options: [
+      { id: 'a', title: '同名', public: false }, { id: 'b', title: '同名', public: false },
+    ] } } })
+    expect(paper.querySelector('.message-options')).toBeNull()
     const single = [{ id: 'b', title: '灯塔以北', public: false }]
     render({ ...turn, reply: { text: '想换哪本书？', component: { kind: 'books', url: '', options: single, askTitle: true } } })
     expect(paper.querySelector('.message-options')).toBeNull()
     render({ ...turn, reply: { text: '要给《灯塔以北》换封面吗？', component: { kind: 'books', url: '', options: single } } })
     const confirm = paper.querySelector<HTMLButtonElement>('.message-options button')!
-    expect(confirm.textContent).toBe('确认更换')
+    expect(confirm.textContent).toContain('灯塔以北')
     confirm.click()
     expect(act.mock.calls).toEqual([[{ kind: 'apply-cover', offerId: 'original', novelId: 'b', confirm: '设为作品封面' }]])
     render({ ...turn, reply: { text: '换好了。', component: { kind: 'applied', title: '灯塔以北', novelId: 'b', url: '' } } })
     expect(paper.querySelector('.message-options')).toBeNull()
-    const link = paper.querySelector<HTMLElement>('.bubble .jump')!
+    const bubble = paper.querySelector('.bubble.ink')!
+    expect(bubble.textContent).toBe('换好了。查看《灯塔以北》')
+    expect(paper.querySelectorAll('.jump')).toHaveLength(1)
+    expect(paper.querySelector('[role=status],.ink-notice')).toBeNull()
+    const link = bubble.querySelector<HTMLElement>('.jump')!
     expect(link.textContent).toBe('查看《灯塔以北》')
     link.click()
-    expect(navigate.mock.calls[0][0]).toBe('/studio/novel/b')
+    expect(navigate.mock.calls.map(([path]) => path)).toEqual(['/studio/novel/b'])
     expect(act).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps structured facts and explicit grant actions out of assistant speech', () => {
+    const { paper, act, turn, render, list } = mount({ kind: 'action', label: '仅本次', detail: '生成一本书的封面', remember: '始终允许这本书' })
+    render({ ...turn, reply: { ...turn.reply, statusText: '预计费用' } })
+    expect(paper.querySelector('.bubble.ink')?.textContent).toBe(turn.reply.text)
+    const status = paper.querySelector('[role=status]')!
+    expect(status.textContent).toContain('预计费用')
+    expect(status.querySelector('.rx-tools')).toBeNull()
+    const buttons = status.querySelectorAll('button')
+    expect(buttons[1]?.textContent).toBe('始终允许这本书')
+    buttons[0].click()
+    buttons[1].click()
+    expect(act.mock.calls).toEqual([[{ kind: 'actionConfirm', offerId: turn.id }],
+      [{ kind: 'actionConfirm', offerId: turn.id, remember: true }]])
+    render({ ...turn, reply: { text: '', status: true, component: { kind: 'applied', title: '书', novelId: 'b', url: '' } } })
+    expect(paper.querySelector('.bubble')).toBeNull()
+    expect(paper.querySelector('[role=status],.jump')).toBeNull()
+    render({ ...turn, reply: { text: '', status: true, component: { kind: 'books', url: '', options: [{ id: 'b', title: '书', public: false }] } } })
+    expect(paper.querySelector('[role=status] button')?.textContent).toContain('《书》')
+    expect(paper.querySelector('.bubble')).toBeNull()
+    list.dispose()
+  })
+
+  it('offers revocation but no duplicate application on an already applied picture', () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+    const url = '/api/ink-assistant/pictures/art'
+    const { paper, act, list, turn, render } = mount({ kind: 'picture', url })
+    const picture = paper.querySelector('.picture')
+    render({ ...turn, reply: { text: '', component: { kind: 'picture', url,
+      applied: { novelId: 'b', title: '潮汐' }, revokeGrant: 'grant' } } })
+    expect(paper.querySelector('.picture')).toBe(picture)
+    const controls = paper.querySelectorAll<HTMLButtonElement>('.message-options button')
+    expect(controls).toHaveLength(1)
+    controls[0].click()
+    expect(act.mock.calls).toEqual([[{ kind: 'revokePictureGrant', grantId: 'grant' }]])
+    render({ ...turn, reply: { text: '', statusText: '《潮汐》封面已更新', component: { kind: 'picture', url,
+      applied: { novelId: 'b', title: '潮汐' } } } })
+    expect(paper.querySelector('.picture')).toBe(picture)
+    expect(paper.querySelector('.message-options')).toBeNull()
+    expect(paper.querySelector('[role=status],.jump')).toBeNull()
+    expect(paper.textContent).not.toContain('封面已更新')
+    list.dispose()
+  })
+
+  it('distinguishes a catalogue sticker from inline emoji and a reaction', () => {
+    const { paper, turn, render, list } = mount({ kind: 'greeting' })
+    render({ ...turn, reply: { text: '🥳', sticker: true } })
+    expect(paper.querySelector('.ink-sticker > .rx-emoji')?.textContent).toBe('🥳')
+    expect(paper.querySelector('.rx-badge,.content')).toBeNull()
+    render({ ...turn, reply: { text: '🥳' } })
+    expect(paper.querySelector('.ink-sticker')).toBeNull()
+    expect(paper.querySelector('.content')?.textContent).toBe('🥳')
+    list.dispose()
+  })
+
+  it('lets an unanswered attachment retry without requiring an invented caption', () => {
+    const { paper, render, turn, retryOne, list } = mount({ kind: 'recheck' })
+    render({ ...turn, attachmentNames: ['导读.txt'], reply: { text: '', delivery: 'not-sent' } })
+    const retry = paper.querySelector<HTMLButtonElement>('.bubble.user button.retry-one')
+    expect(retry).not.toBeNull()
+    retry!.click()
+    expect(retryOne).toHaveBeenCalledWith(turn.id)
+    list.dispose()
+  })
+
+  it('renders a structured welcome and service notices outside ordinary speech', () => {
+    const { list, paper, turn } = mount({ kind: 'greeting' })
+    list.render([{ ...turn, reply: { text: '', component: { kind: 'greeting', name: '小鱼' } } }], undefined, { nickname: '小满', version: 3 })
+    expect(paper.querySelector('.ink-welcome')?.textContent).toContain('小鱼')
+    expect(paper.querySelector('.ink-welcome button')?.textContent).toBe('小满')
+    expect(paper.querySelector('.bubble.ink,[data-msg]')).toBeNull()
+    list.render([{ ...turn, reply: { text: '创作任务等待回答', status: true, plain: true } }])
+    expect(paper.querySelector('.ink-notice')?.textContent).toBe('创作任务等待回答')
+    expect(paper.querySelector('.bubble.ink,[data-msg]')).toBeNull()
+    list.render([{ ...turn, reply: { text: '这封信是提前写好的。', plain: true } }])
+    expect(paper.querySelector('.bubble.ink')?.textContent).toBe('这封信是提前写好的。')
+    list.dispose()
   })
 
   it('offers the current nickname for the last question only and does not interpret it as an instruction', () => {
@@ -175,14 +273,20 @@ it.each([
 ] as const)('embeds server-issued %o controls while preserving bubble and action identity', (item, label, expected) => {
   const { paper, list, act, render, turn } = mount(item as InkComponent)
   const bubble = paper.querySelector<HTMLElement>('.bubble.ink')!
-  const options = bubble.querySelector<HTMLElement>(':scope > .message-options')!
+  const container = item.kind === 'action' ? paper.querySelector<HTMLElement>('.ink-notice')! : bubble
+  if (item.kind === 'action') {
+    expect(container.textContent).toContain(item.detail)
+    expect(bubble.textContent).not.toContain(item.detail)
+  }
+  const options = container.querySelector<HTMLElement>(':scope > .message-options')!
   const buttons = Array.from(options.querySelectorAll('button'))
   expect(buttons.map(button => button.textContent)).toEqual([label, '取消'])
   expect(paper.querySelector('.bubble + .message-options')).toBeNull()
   render()
   expect(paper.querySelector('.bubble.ink')).toBe(bubble)
-  expect(bubble.querySelector('.message-options')).toBe(options)
-  expect(bubble.classList.contains('has-options')).toBe(true)
+  expect(container.isConnected || paper.contains(container)).toBe(true)
+  expect(container.querySelector('.message-options')).toBe(options)
+  expect(container.classList.contains('has-options')).toBe(true)
   act.mockReturnValue(true)
   buttons[0].click()
   expect(act).toHaveBeenCalledExactlyOnceWith(expected)

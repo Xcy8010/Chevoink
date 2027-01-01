@@ -28,7 +28,11 @@ export class TestStore implements InkStore {
     })
   }
   history<T>(owner: string, run: (tx: HistoryReader) => Promise<T>) {
-    return this.locked(owner, run)
+    // The production history reader uses a repeatable-read snapshot, not
+    // the writer's account lock. Only committed turns can reach other tabs.
+    const snapshot = new TestStore()
+    snapshot.rows.set(owner, this.read(owner))
+    return snapshot.locked(owner, run)
   }
   async inbox(owner: string) {
     const { epoch, inbox } = this.read(owner).account
@@ -60,7 +64,8 @@ export class TestStore implements InkStore {
         issued: async id => row.issued.has(id),
         tracking: async id => [...row.entries.values()].some(e => e.phase !== 'done' &&
           e.delivery?.mode === 'delegate' && !e.delivery.targetRunId && e.delivery.queueId === id),
-        issue: async id => {
+        issue: async (id, operation, existingTurn) => {
+          if (existingTurn && operation && row.issued.has(id)) return
           if (row.issued.has(id)) throw Error('fixture-duplicate-attempt')
           row.issued.add(id)
         },

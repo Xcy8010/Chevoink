@@ -3,6 +3,7 @@ import type { DeviceGrant, DeviceOffer } from '../ink-device-plan.js'
 import { z } from 'zod'
 import { startAgentLoopRunSchema } from './schemas.js'
 import { MAX_AGENT_FILE_COUNT, MAX_AGENT_IMAGE_COUNT } from './agent-attachments.js'
+import { inkLookIds } from '../ink-profile-look.js'
 import { inkDeviceState } from '../ink-device-settings.js'
 import type { InkActivity } from '../ink-activity.js'
 import { publicWebQuestionSchema } from './public-web-research.js'
@@ -16,7 +17,7 @@ export const INK_CUSTOM_INSTRUCTIONS_MAX = 4000
 const version = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 const direction = z.strictObject({ root: z.uuid(), rank: version })
 export type InkDirection = z.infer<typeof direction>
-const profile = { name: copy(24), look: z.enum(['ink', 'fish']) }
+const profile = { name: copy(24), look: z.enum(inkLookIds) }
 const repeat = z.enum(['daily', 'weekdays', 'weekly'])
 export type InkRepeat = z.infer<typeof repeat>
 const minute = z.number().int().min(0).max(1439)
@@ -92,13 +93,14 @@ const action = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('delegate'), novelId: ref, sessionId: ref, text: copy(4000) }),
   z.strictObject({ kind: z.literal('search'), novelId: ref, sessionId: ref, query: publicWebQuestionSchema.refine(text => !text.includes('\0')) }),
   z.strictObject({ kind: z.literal('draw'), prompt: copy(1800), shape: z.enum(['wide', 'square', 'tall', 'jacket']).default('square') }),
-  z.strictObject({ kind: z.literal('choose-book'), imageId: z.uuid(), filter: copy(100).optional() }),
+  z.strictObject({ kind: z.literal('choose-book'), imageId: z.uuid(), applyBound: z.literal(true).optional(), filter: copy(100).optional() }),
   z.strictObject({ kind: z.literal('apply-cover'), offerId: z.uuid(), novelId: ref, confirm: z.literal('设为作品封面') }),
   z.strictObject({ kind: z.literal('cover'), novelId: ref, sessionId: ref, brief: copy(1400) }),
   z.strictObject({ kind: z.literal('profileAvatarConfirm'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('profileAvatarCancel'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('draftBook'), offerId: z.uuid(), accept: z.boolean() }),
-  z.strictObject({ kind: z.literal('actionConfirm'), offerId: z.uuid(),
+  z.strictObject({ kind: z.literal('revokePictureGrant'), grantId: z.uuid() }),
+  z.strictObject({ kind: z.literal('actionConfirm'), offerId: z.uuid(), remember: z.literal(true).optional(),
     attachments: startAgentLoopRunSchema.shape.attachments.unwrap().min(1).optional() }),
   z.strictObject({ kind: z.literal('actionCancel'), offerId: z.uuid() }),
   z.strictObject({ kind: z.literal('studioConfirm'), offerId: z.uuid() }),
@@ -151,9 +153,9 @@ export type InkProfile = Pick<Extract<InkAction, { kind: 'profile' }>, 'name' | 
 export type InkTarget = { sessionId: string; title: string; novelId: string; novelTitle: string }
 export type InkResult = { summary?: string; sources?: { title: string; url: string }[]; covers?: string[] }
 export type InkComponent =
-  | { kind: 'greeting' }
+  | { kind: 'greeting'; name?: string }
   | { kind: 'studio'; label: string }
-  | { kind: 'action'; label: string; detail: string; localOriginals?: number; originalsTurnId?: string }
+  | { kind: 'action'; label: string; remember?: string; detail: string; localOriginals?: number; originalsTurnId?: string }
   | { kind: 'craft'; label: string }
   | { kind: 'draftBook' }
   | { kind: 'profileAvatar'; url: string }
@@ -166,7 +168,7 @@ export type InkComponent =
   | { kind: 'passage'; novelId: string; chapterId: string; title: string; quote: string }
   | { kind: 'target'; options: InkTarget[] }
   | { kind: 'task'; result?: InkResult; target: InkTarget; by: string; status: 'queued' | 'withdrawn' | 'running' | 'done' | 'pending' | 'attention' }
-  | { kind: 'picture'; url: string }
+  | { kind: 'picture'; url: string; applied?: { novelId: string; title: string }; revokeGrant?: string }
   | { kind: 'books'; url: string; askTitle?: boolean; options: Array<{ id: string; title: string; public: boolean; current?: string }> }
   | { kind: 'applied'; novelId: string; title: string; url: string }
   | { kind: 'note'; scope: InkScope; label: string; value: string; noteId: string }
@@ -177,7 +179,7 @@ export type InkComponent =
   | { kind: 'recheck'; request?: string }
 
 export type InkForm = { source: string; id: string; kind: 'draw' | 'remind'; submitted?: boolean }
-export type InkLink = { label?: string } & (
+export type InkLink = { label?: string; below?: true } & (
   | { kind: 'post'; postId: string; commentId?: string; title: string }
   | { kind: 'message'; conversationId?: string; messageId?: string; title: string }
   | { kind: 'notification'; notificationId?: string; source: 'personal' | 'announcement'; title: string }
@@ -187,7 +189,7 @@ export type InkLink = { label?: string } & (
   | { kind: 'settings'; novelId?: string; page: 'personalization' | 'security' | 'usage' | 'cards' | 'subscription' | 'styles' | 'skills' | 'memory' | 'model' | 'model-assignments' | 'appearance' | 'permissions' | 'archive' | 'profile' | 'companion' | 'packs' }
 )
 export type InkBookEffect = { kind: 'created' | 'renamed'; novelId: string; title: string; genre?: string }
-export type InkReply = { text: string; bookEffects?: InkBookEffect[]; quickReplies?: string[]; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; devicePlan?: DeviceGrant; deviceOffer?: DeviceOffer; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
+export type InkReply = { text: string; resetEpoch?: number; status?: true; statusText?: string; sticker?: true; bookEffects?: InkBookEffect[]; quickReplies?: string[]; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; devicePlan?: DeviceGrant; deviceOffer?: DeviceOffer; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
 export type InkTurn = {
   contextLabels?: { kind: import('./context-refs.js').ContextRef['kind']; offset: number; name: string }[]
   drawing?: InkDirection

@@ -84,13 +84,20 @@ export function addressedText(raw: string, name: string) {
   // Nicknames are untrusted. In particular, a name must never consume a
   // negation, a condition or a quote and turn it into an instruction.
   const reserved = /(?:不|别|禁|勿|取消|停止|先等|等我|假如|如果|例如|比如|举例|假设|无需|暂缓|示例|[「“"『])/u
-  for (const alias of ['小墨', name]) {
+  // Match only the salutation. Keep the original spelling of the message
+  // and of any user-selected nickname, including longer names like Moki Lee.
+  const wake = /^(?:小墨|moki)/iu.exec(raw)?.[0]
+  for (const alias of [name, wake]) {
     if (!alias || !raw.startsWith(alias) || reserved.test(alias) || workOnHold(alias) || refusesSpending(alias)) continue
     const rest = raw.slice(alias.length)
+    if (alias === wake) {
+      const separator = /^(?:[，,、。！？!?：:~～\s]|\.(?=\s|$))+/u
+      if (!rest || separator.test(rest)) return rest.replace(separator, '')
+    }
     if (/^[，,、\s]/u.test(rest)) return rest.replace(/^[，,、\s]+/u, '')
     // The fixed wake name also works in ordinary unpunctuated Chinese.
     // Never cut arbitrary custom names out of the start of an author's text.
-    if (alias === '小墨' && /^(?:帮我|替我|麻烦你|请你|记住[，,:：]|提醒我|不用提醒了|改到(?:今天|明天|后天|下周)|(?:每天|今晚|晚上|明天).{0,26}(?:别打扰|免打扰)|(?:今天|明天|后天|明早|今晚|下周|每天|每周).{0,16}提醒我)/u.test(rest)) return rest
+    if (alias === wake && /^(?:帮我|替我|麻烦你|请你|记住[，,:：]|提醒我|不用提醒了|改到(?:今天|明天|后天|下周)|(?:每天|今晚|晚上|明天).{0,26}(?:别打扰|免打扰)|(?:今天|明天|后天|明早|今晚|下周|每天|每周).{0,16}提醒我)/u.test(rest)) return rest
   }
   return raw
 }

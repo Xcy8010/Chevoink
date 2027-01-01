@@ -1,4 +1,4 @@
-import { useEffect, useRef, type PointerEvent } from 'react'
+import { useCallback, useEffect, useRef, type PointerEvent } from 'react'
 import type { MobileView } from '../types'
 import { cancelPocketEntrance, gesturePath, inkSwipeBlocked, blockedPocketPath, type PocketPage, type PocketSwipeDirection } from './use-pocket-adjacent-swipe'
 
@@ -20,6 +20,13 @@ const ignored = 'input:focus, textarea:focus, input[type="range"], select, [cont
 const primary = (view: MobileView | PocketPage): view is PrimaryView => view === 'assistant' || view === 'editor'
 const group = (page: PocketPage) => page === 'ink' ? 1 : page === 'tools' ? 2 : 0
 const isPage = (value?: string): value is PocketPage => value === 'assistant' || value === 'editor' || value === 'ink' || value === 'tools'
+
+function mark(element: HTMLDivElement, active: Swipe, name: string, value?: string) {
+  for (const node of new Set([element, active.shell])) {
+    if (value === undefined) node.removeAttribute(name)
+    else node.setAttribute(name, value)
+  }
+}
 
 export function useStudioMobileSwipe(
   enabled: boolean,
@@ -89,7 +96,7 @@ export function useStudioMobileSwipe(
     }
     const targets = Array.from(element.querySelectorAll<HTMLElement>(drawer
       ? '.studio-mobile-motion-main, .studio-mobile-push-navigation > .studio-mobile-drawer'
-      : '.studio-mobile-tab-page, .studio-mobile-tab-indicator'))
+      : '.studio-mobile-tab-page'))
     return targets.map(target => {
       if (target.classList.contains('studio-mobile-motion-main')) {
         return { element: target, start: 0, distance: extent, lift: active.reducedMotion ? 0 : -10 }
@@ -97,19 +104,10 @@ export function useStudioMobileSwipe(
       if (target.classList.contains('studio-mobile-drawer')) {
         return { element: target, start: -extent, distance: extent, lift: 0 }
       }
-      if (target.dataset.page) {
-        return { element: target, start: target.dataset.page === 'editor' ? extent : 0, distance: -extent, lift: 0 }
-      }
-      return { element: target, start: 0, distance: 84, lift: 0 }
+      return { element: target, start: target.dataset.page === 'editor' ? extent : 0, distance: -extent, lift: 0 }
     })
   }
-  function mark(element: HTMLDivElement, active: Swipe, name: string, value?: string) {
-    for (const node of new Set([element, active.shell])) {
-      if (value === undefined) node.removeAttribute(name)
-      else node.setAttribute(name, value)
-    }
-  }
-  function reset(element: HTMLDivElement) {
+  const reset = useCallback((element: HTMLDivElement) => {
     const active = swipe.current
     swipe.current = null
     if (!active?.surface) return
@@ -120,7 +118,18 @@ export function useStudioMobileSwipe(
     settlingUntil.current[active.surface] = performance.now() + settleMs
     window.clearTimeout(settle.current)
     settle.current = window.setTimeout(() => mark(element, active, 'data-swipe-moving'), settleMs)
-  }
+  }, [])
+
+  useEffect(() => {
+    if (!enabled) return
+    // A fold or rotation invalidates both the origin and travel distance.
+    function onResize() {
+      const active = swipe.current
+      if (active) reset(root.current ?? active.shell)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [enabled, reset])
 
   function down(event: PointerEvent<HTMLDivElement>) {
     if (!enabled || event.pointerType !== 'touch' || !isPage(page)) return

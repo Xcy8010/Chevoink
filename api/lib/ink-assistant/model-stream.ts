@@ -29,7 +29,8 @@ export async function readInkStream(response: Response, responses: boolean, rece
   const native = responses ? createResponsesToolFrameAdapter(true) : undefined
   const calls = new Map<number, { type: 'function'; id: string; function: { name: string; arguments: string } }>()
   let id: string | undefined, answer = '', refusal = '', finish: string | undefined, usage: unknown, error: unknown
-  let completed = false, started = false, informed = false, result: unknown, size = 0
+  let completed = false, started = false, result: unknown, size = 0
+  let notice: Promise<void> | undefined
   const bind = (next?: string) => {
     if (!next) return
     if (id && id !== next) throw Error('Conflicting assistant stream identifier')
@@ -89,10 +90,10 @@ export async function readInkStream(response: Response, responses: boolean, rece
       size += next.value.byteLength
       if (size > 4 * 1024 * 1024) throw Error('Assistant stream exceeds bounded receipt')
       frames.push(decoder.decode(next.value, { stream: true }))
-      if (started && !informed) {
-        informed = true
-        // A notification write failure cannot discard the provider receipt.
-        await received?.().catch(() => {})
+      if (started && !notice && received) {
+        // Start the single acknowledgement on a real delta. Backpressure on
+        // this independent write must not stop reception of the paid stream.
+        notice = Promise.resolve().then(received).catch(() => {})
       }
       if (completed) break
     }
@@ -104,8 +105,12 @@ export async function readInkStream(response: Response, responses: boolean, rece
     return { id, usage, ...(error != null && { error }), choices: [{ finish_reason: finish ?? 'error',
       message: { content: answer, ...(refusal && { refusal }), tool_calls: [...calls].sort(([a], [b]) => a - b).map(([, call]) => call) } }] }
   } finally {
-    // No replay, and no waiting for another frame after a terminal SSE event.
-    try { await reader.cancel() } catch { /* transport already ended */ }
+    // Cancellation closes the reader immediately. After a terminal event,
+    // transport teardown must not hold an already validated receipt hostage.
+    const closing = reader.cancel().catch(() => {})
+    if (!completed) await closing
     reader.releaseLock()
+    // Keep acknowledgement ordered before settlement or failure recovery.
+    if (notice) await notice
   }
 }

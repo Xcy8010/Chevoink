@@ -11,6 +11,9 @@ const mine = 'assistant_profile_update'
 const theirs = 'user_address_preference_update'
 const display = /^我(?:现在|目前)?的?(?:助理|助手|伙伴)?(?:显示名|名字|昵称|名称)(?:已经|已|现在|就|刚刚)*(?:从(.+?))?(?:是|叫做?|改成|改为|改回|换成|更名为)(?:了)?(.+)$/u
 const fieldText = (raw: string) => end(raw).replace(/^(?:(?:从)?现在起?|以后|从此|今后|之后|往后|接下来|那|就)+/u, '').trim()
+// A verb with a result complement ("called someone by the wrong name")
+// does not state the speaker's identity. Keep checking adjacent clauses.
+const addressCorrection = /^我(?:刚才|刚刚|又)?叫错(?:人|你|名字|称呼)?了$/u
 function matches(value: string, expected?: string) {
   const text = value.trim().replace(/[\p{Extended_Pictographic}\uFE0F]+$/gu, '').trim()
   return !!expected && [value.trim(), text, text.replace(/(?:了|啦|哦|呀|呢)$/u, '').trim()].includes(expected)
@@ -24,8 +27,12 @@ function invitation(clause: string, name?: string) {
   if (!match) return
   const value = match[2].trim()
   if (matches(value, name) || matches(value.replace(/吧$/u, ''), name)) return mine
-  if (matches(value.replace(/吧$/u, ''), '小墨')) return
-  if (match[1] === '叫我' && /^(?:帮(?:忙|你|您|着)|来|去|一起|替你|给你|看看|一声|一下|吧$)/u.test(value)) return
+  const alias = value.replace(/吧$/u, '')
+  if (matches(alias, '小墨') || matches(alias.toLowerCase(), 'moki')) return
+  // An adverb of time followed by an action can also precede the
+  // requested errand. A bare name or explicit form of address still fails.
+  if (clause.startsWith('叫我') && /^(?:得空|有空|抽空|回头|稍后|记得)(?:再)?(?:去|来|帮|把|到|看|送|带|给|找|替)\p{Script=Han}+/u.test(value)) return
+  if (match[1] === '叫我' && /^(?:帮(?:忙|你|您|着)|来|去|一起|替你|给你|看看|找(?:一?[个位名家辆张条件把]|人)|一声|一下|吧$)/u.test(value)) return
   return false
 }
 
@@ -35,6 +42,7 @@ function invitation(clause: string, name?: string) {
 export function conflictsWithName(raw: string, name?: string, introduction = false) {
   if (!name || /^(?:如果|假如|假设|倘若|要是|若是|比如|例如|是否|一旦|[“「『《"'])|[?？]$/u.test(raw.trim())) return false
   const clause = fieldText(raw)
+  if (addressCorrection.test(clause)) return false
   const value = display.exec(clause)?.[2] ??
     /^(?:我|小墨)(?:现在|以后|从此|已经|就|改)*(?:叫做?|是名为|名为)(?!你|我|用户|作者)(.+)$/u.exec(clause)?.[1] ??
     (introduction ? /^我是(?:启创墨域的?(?:私人)?(?:助理|助手|伙伴))?\s*(?!AI$)([a-zA-Z][\w.-]{0,23})$/iu.exec(clause)?.[1] : undefined)
@@ -45,6 +53,7 @@ export function conflictsWithName(raw: string, name?: string, introduction = fal
 
 export function assignment(raw: string, name?: string, address?: string, before?: string) {
   const clause = fieldText(raw)
+  if (addressCorrection.test(clause)) return
   const stated = /^(?:(?:我|以后|今后|现在|私下|会|就|也|直接|将|改)*(?:叫你|称呼你)(?:为)?|我对你的(?:私人)?称呼(?:现在)?是)(.*)$/u.exec(clause)
   if (stated) return matches(stated[1], address) ? theirs : false
   const statedName = display.exec(clause)

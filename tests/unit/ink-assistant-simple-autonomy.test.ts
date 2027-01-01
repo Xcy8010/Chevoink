@@ -115,7 +115,7 @@ describe('autonomous private blank novel', () => {
     const request = command({ kind: 'chat', text: '帮我创建一本玄幻类型的小说' })
     queueTools(f, [[discover('novel_blank_create')], [nativeCall('novel_blank_create', { title: '云荒纪', titleSource: 'suggested', genre: '玄幻' })]], '好')
     expect(await f.service.execute('a', request)).toMatchObject({ plain: true, component: { kind: 'draftBook' },
-      text: expect.stringContaining('待确认创建《云荒纪》，仅自己可见，分类为玄幻。') })
+      text: '好', statusText: expect.stringContaining('待确认创建《云荒纪》，仅自己可见，分类为玄幻。') })
     const approved = command({ kind: 'draftBook', offerId: request.id, accept: true })
     expect(await f.service.execute('a', approved)).toMatchObject({ plain: true, settingsChanged: 'library',
       text: '《云荒纪》已创建，仅自己可见，分类为玄幻。', links: [{ kind: 'book', novelId: 'book', title: '云荒纪' }] })
@@ -143,7 +143,7 @@ describe('autonomous private blank novel', () => {
     const createBlankBook = vi.fn().mockResolvedValue({ kind: 'created', book: { novelId: 'book', title: '远山' } })
     Object.assign(f.studio, { createBlankBook })
     queueTools(f, [[discover('novel_blank_create')], [nativeCall('novel_blank_create', { title: '远山', titleSource: 'suggested', genre: '不存在的分类' })]], '好')
-    expect((await f.say('新建一本不存在的分类的小说')).text).toContain('暂未设置分类')
+    expect((await f.say('新建一本不存在的分类的小说')).statusText).toContain('暂未设置分类')
     expect(createBlankBook).toHaveBeenCalledExactlyOnceWith('a', '远山', false)
   })
 })

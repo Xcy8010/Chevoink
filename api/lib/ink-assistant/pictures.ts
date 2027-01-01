@@ -8,18 +8,19 @@ import { coverPath, currentCoverPath, hasPrivateArt, validPreview } from './priv
 
 export type Draw = Extract<InkAction, { kind: 'draw' }>
 export type PictureProof = { operation: string; stamp: string }
-export type Picture = PictureProof & { prompt: string; shape: Draw['shape']; sources?: string[]; asset?: Asset; coverTarget?: import('./cover-proposal.js').CoverIdentity }
+export type Picture = PictureProof & { revisionOf?: string; permission?: import('./picture-permission.js').Purchase; remember?: import('./picture-permission.js').PictureGrant; apply?: boolean; applied?: string; prompt: string; shape: Draw['shape']; sources?: string[]; asset?: Asset; coverTarget?: import('./cover-proposal.js').CoverIdentity }
 export type Asset = { id: string; url: string }
 export type ArtState =
   | { state: 'ready'; asset: Asset }
   | { state: 'pending' | 'stopped' | 'refused' | 'credits' | 'reserved' | 'unavailable' }
 export type Gallery = {
+  permissions?(): Promise<import('./picture-permission.js').Permissions>
   coverIdentity?(title: string): Promise<import('./cover-proposal.js').CoverIdentity | undefined>
   books(filter?: string, currentBook?: string, exact?: boolean): Promise<Book[]>
   assign(asset: Asset, expected: Book): Promise<'set' | 'changed' | 'unavailable'>
 }
 export type Book = { id: string; title: string; previous: string | null; url?: string; public: boolean; revision: string }
-export type Choice = { source: string; books: Book[]; deadline: number; used?: boolean }
+export type Choice = { source: string; books: Book[]; deadline: number; used?: boolean; selectable?: true }
 export interface Pictures {
   draw(owner: string, picture: Picture): Promise<ArtState>
   inspect(owner: string, picture: PictureProof): Promise<ArtState>
@@ -39,7 +40,7 @@ export function newPicture(action: Draw, sources?: string[]): Picture {
 }
 export function imageReply(outcome: ArtState): InkReply {
   switch (outcome.state) {
-    case 'ready': return { text: '图片已生成。', component: { kind: 'picture', url: outcome.asset.url } }
+    case 'ready': return { text: '', component: { kind: 'picture', url: outcome.asset.url } }
     case 'pending': return { text: '图片结果待核对，未重复提交。', component: { kind: 'recheck' } }
     case 'refused': return { text: '图片生成请求被拒绝。' }
     case 'stopped': return { text: '图片未返回，没有重新提交。费用可在用量设置中核对。' }
@@ -127,6 +128,12 @@ export function gallery(tx: Prisma.TransactionClient, owner: string): Gallery {
   const select = { id: true, title: true, displayTitle: true, updatedAt: true, coverAssetId: true,
     coverAsset: { select: { imageUrl: true } }, visibility: true, status: true } as const
   return {
+    async permissions() {
+      const { readPersonalizationRules } = await import('../agent/personalization.js')
+      const rules = await readPersonalizationRules(owner, tx, 'share')
+      return { generate: rules.find(r => r.toolName === 'cover_generate')?.permission,
+        apply: rules.find(r => r.toolName === 'cover_apply')?.permission }
+    },
     async coverIdentity(title) {
       const rows = await tx.novel.findMany({ where: { ...where, OR: [{ title }, { displayTitle: title }] },
         select: { id: true, title: true, displayTitle: true, updatedAt: true, author: { select: { nickname: true } } }, take: 2 })
@@ -156,8 +163,13 @@ export function gallery(tx: Prisma.TransactionClient, owner: string): Gallery {
       const exposed = row.visibility !== 'private' && row.status !== 'draft'
       if (row.coverAssetId !== expected.previous || row.updatedAt.toISOString() !== expected.revision ||
         exposed !== expected.public || (row.displayTitle || row.title) !== expected.title) return 'changed'
-      await assertGovernanceAllowed(owner, 'agent', tx)
-      if (exposed) await assertGovernanceAllowed(owner, 'novel_publish', tx)
+      try {
+        await assertGovernanceAllowed(owner, 'agent', tx)
+        if (exposed) await assertGovernanceAllowed(owner, 'novel_publish', tx)
+      } catch (error) {
+        if ((error as { code?: string }).code === 'ACCOUNT_FEATURE_RESTRICTED') return 'unavailable'
+        throw error
+      }
       const promoted = await tx.$executeRaw`
         UPDATE ink_assistant_drawings SET applied = true
         WHERE owner = ${owner} AND asset_id = ${asset.id}::uuid AND pixels IS NOT NULL AND NOT dismissed

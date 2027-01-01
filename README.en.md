@@ -395,6 +395,7 @@ Thank you to the maintainers, contributors and documentation authors behind thes
 | [React Flow / xyflow](https://github.com/xyflow/xyflow) | The [memory graph](./src/features/studio/components/MemoryGraphCanvas.tsx) uses `@xyflow/react` for nodes, edges, zoom, pan and minimap navigation. |
 | [react-markdown](https://github.com/remarkjs/react-markdown) | Renders Markdown in [Agent replies](./src/features/studio/agent/components/AgentMarkdownText.tsx) and [plan previews](./src/features/studio/components/PlanMarkdownEditor.tsx). |
 | [Lucide](https://github.com/lucide-icons/lucide) | The workspace uses `lucide-react` icons for toolbar, sidebar and task controls. |
+| [dsh-pet · PC2005-cloud](https://github.com/PC2005-cloud/dsh-pet) | Source of the fish companion animations. Chevoink adapts the timing and transitions. The character credits are listed in the [upstream notes](https://github.com/PC2005-cloud/dsh-pet#许可). |
 | [Three.js](https://github.com/mrdoob/three.js) | 3D graphics and relationship visualization. |
 | [Milkdown](https://github.com/Milkdown/milkdown) | Markdown rich-text editing capabilities. |
 | [Tauri](https://github.com/tauri-apps/tauri) / [Capacitor](https://github.com/ionic-team/capacitor) | Application frameworks for the Windows and Android clients. |

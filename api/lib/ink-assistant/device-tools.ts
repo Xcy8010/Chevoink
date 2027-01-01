@@ -152,9 +152,12 @@ export async function expireDevice(tx: ControlJournal, now: number) {
     step.error = 'timeout'
   }
   entry.phase = 'done'
-  entry.turn.reply = unclaimed ? { text: '等待设备响应超时，这项设置没有改动。', settingsChanged: entry.settingsChanged }
+  entry.turn.reply = unclaimed ? { status: true, text: '等待设备响应超时，这项设置没有改动。', settingsChanged: entry.settingsChanged }
     : { text: '', delivery: 'unanswered', failure: 'unknown', settingsChanged: entry.settingsChanged }
-  if (entry.trace) entry.trace.error = 'timeout'
+  if (entry.trace) {
+    entry.trace.error = 'timeout'
+    entry.trace.replySource = 'system'
+  }
   finishTrace(entry, now)
   await tx.save(entry)
 }

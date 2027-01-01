@@ -74,7 +74,7 @@ export function watchAndroidLayoutMotion(shell: HTMLElement, studio: boolean) {
     const box = shell.getBoundingClientRect()
     // Transforming a non-viewport ancestor changes fixed positioning. Keep
     // active text, focus, selections and dialogs in their original coordinates.
-    const stationary = !full || box.left || box.top || editing ||
+    const stationary = !full || box.left || box.top || editing || document.documentElement.hasAttribute('data-android-lite') ||
       document.querySelector('dialog[open]') || window.getSelection()?.isCollapsed === false
     const entry = stationary ? { opacity: .64 } : {
       opacity: .58,

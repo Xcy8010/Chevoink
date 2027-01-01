@@ -1,3 +1,4 @@
+import { expectedFirstTools } from './ink-assistant-native.fixture.js'
 import { directReview } from './ink-assistant-direct.fixture.js'
 import { memoryReview, closeMemory, personalNote } from './ink-assistant-memory.fixture.js'
 import { describe, expect, it, vi } from 'vitest'
@@ -55,7 +56,7 @@ describe('native provider protocol with isolated assistant journal', () => {
       await f.say(text)
       const draft = f.model.prepare.mock.calls.at(-1)![0]
       expect(draft.messages.at(-1)?.content).toBe(text)
-      expect(draft.tools).toEqual(nativeTools())
+      expect(draft.tools).toEqual(expectedFirstTools())
     }
     expect(f.store.read().account.profile?.name).toBe('小墨')
     expect(f.store.read().account.notes).toEqual([])

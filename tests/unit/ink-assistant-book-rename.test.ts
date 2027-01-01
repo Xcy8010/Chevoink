@@ -149,7 +149,8 @@ describe('one user-visible narration for a real direct book effect', () => {
     queueTools(f, [[nativeCall('novel_rename', { book: '雾港来信', title: '潮汐留言' }),
       nativeCall('novel_rename', { book: '没有那本书', title: '远山' })]], '另一个目标未找到。')
     const reply = await f.say('把《雾港来信》改名《潮汐留言》，还想把《没有那本书》改成《远山》。')
-    expect(reply.text).toContain('书名已改为《潮汐留言》')
+    expect(reply.text).toBe('另一个目标未找到。')
+    expect(reply.statusText).toContain('书名已改为《潮汐留言》')
     expect(reply.bookEffects).toEqual([{ kind: 'renamed', novelId: 'book', title: '潮汐留言' }])
     expect(reply.links?.some(l => l.kind === 'book' && l.title === '远山')).toBe(false)
   })

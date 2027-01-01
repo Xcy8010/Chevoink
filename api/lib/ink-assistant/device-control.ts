@@ -49,7 +49,7 @@ export async function decideDevice(tx: ControlJournal, owner: string, origin: De
     step.error = 'interrupted'
     // A mixed turn may already have committed other independent changes.
     row.phase = 'done'
-    row.turn.reply = { text: '已取消，这项设置没有改动。', settingsChanged: row.settingsChanged }
+    row.turn.reply = { status: true, text: '已取消，这项设置没有改动。', settingsChanged: row.settingsChanged }
     if (row.trace) row.trace.replySource = 'system'
     finishTrace(row, at)
     await tx.save(row)

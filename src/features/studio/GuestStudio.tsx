@@ -1,3 +1,4 @@
+import { messageEnter } from '@/lib/message-enter'
 import { useShortcuts } from './studio-shortcuts'
 import { usePocketNavigation } from './use-pocket-navigation'
 import { useAccountField } from '@/app/navigation-type'
@@ -46,7 +47,7 @@ function GuestReply({ animate }: { animate: boolean }) {
 function GuestComposer({ draft, setDraft, promptLogin }: {
   draft: string; setDraft: (text: string) => void; promptLogin: () => void
 }) {
-  const { modEnter } = useShortcuts()
+  const enter = messageEnter(useShortcuts().modEnter)
   const field = useRef<HTMLTextAreaElement>(null)
   const composing = useRef(false)
   const ruler = useRef<HTMLSpanElement>(null)
@@ -72,11 +73,11 @@ function GuestComposer({ draft, setDraft, promptLogin }: {
     <span ref={ruler} aria-hidden="true" className="gs-draft-ruler">{draft}</span>
     <button type="button" className="gs-attach" aria-label="添加创作资料" onClick={promptLogin}><Plus /></button>
     <div className="gs-draft-field">
-      <textarea ref={field} enterKeyHint={modEnter?'enter':'send'} rows={1} aria-label="Agent 提示词" placeholder="描述任务，或粘贴原文" value={draft}
+      <textarea ref={field} enterKeyHint={enter.hint} rows={1} aria-label="Agent 提示词" placeholder="描述任务，或粘贴原文" value={draft}
         onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
         onChange={event => setDraft(event.target.value)} onKeyDown={event => {
           if (composing.current || event.nativeEvent.isComposing || event.keyCode===229) return
-          if (event.key === 'Enter' && !event.shiftKey && (!modEnter || event.ctrlKey || event.metaKey)) {
+          if (enter.sends(event.nativeEvent)) {
             event.preventDefault()
             if (!event.repeat && draft.trim()) promptLogin()
           }

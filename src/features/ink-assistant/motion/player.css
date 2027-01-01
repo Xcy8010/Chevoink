@@ -2,6 +2,8 @@
 .paint img,.paint video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:transparent}
 .paint video{opacity:0}
 .paint .front{opacity:1}
+.paint .ink-frame{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.paint[data-projected] video.front,.paint[data-tracking] .ink-frame{opacity:0!important}
 .paint[hidden],.paint img[hidden]{display:none!important}
 .paint canvas.ink-step,.paint canvas.ink-gaze{inset:0;position:absolute;display:block;width:100%;height:100%;pointer-events:none}
 .paint[data-tracking] video.front{opacity:0!important;transition:none!important}

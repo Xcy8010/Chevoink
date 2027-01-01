@@ -114,14 +114,18 @@ describe('one private assistant across Studio', () => {
     expect(queryFor({ area: 'sessions', current: 'session' }, undefined, { kind: 'chat', text: '当前会话进度' })).toBeUndefined()
     expect(queryFor({ area: 'sessions', current: 'book' }, undefined, { kind: 'chat', text: '这本书的任务有哪些？' })).toBeUndefined()
   })
-  it('routes a named task to another book and only acts after ambiguity is resolved', async () => {
+  it.each([false, true])('routes a named task after resolving ambiguity (read workspace first: %s)', async read => {
     const f = fixture()
     await f.adopt()
     const other = { ...target, novelId: 'other', sessionId: 'otherThread', novelTitle: '白昼' }
     f.studio.lookup.mockResolvedValueOnce([target, other])
     f.studio.readable.mockResolvedValue({ books: new Set(['book', 'other']), sessions: new Map([['thread', 'book'], ['otherThread', 'other']]), chapters: new Map() })
-    tool(f, 'studio_delegate', { session: target.title })
+    if (read) queueTools(f, [[discover('workspace_context')], [nativeCall('workspace_context', { source: 'current' })],
+      [nativeCall('studio_delegate', { session: target.title })]])
+    else tool(f, 'studio_delegate', { session: target.title })
     const reply = await f.act({ kind: 'chat', ...address, text: '小墨，发给「灯塔下的信」核对日期' })
+    if (read) expect([...f.store.read().entries.values()].at(-1)?.tools?.steps).toContainEqual(
+      expect.objectContaining({ name: 'workspace_context', state: 'ok', readOnly: true }))
     expect(f.studio.lookup).toHaveBeenCalledWith('a', target.title, undefined)
     expect(reply.component?.kind).toBe('target')
     expect(f.studio.send).not.toHaveBeenCalled()

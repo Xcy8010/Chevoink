@@ -48,13 +48,14 @@ describe('workshop layout in a confirmed private jacket', () => {
     const { f, accept } = await propose()
     await accept()
     const imageId = [...f.store.read().entries.values()].find(row => row.picture?.asset)!.turn.id
-    const choose = command({ kind: 'choose-book', imageId })
+    const choose = command({ kind: 'choose-book', applyBound: true, imageId })
     const second = { id: 'other', title: '另一本', previous: null, public: false, revision: 'version' }
     f.store.gallery.books.mockResolvedValue([second, { ...second, id: 'book', title: '雾港来信' }])
     const preview = await f.boot().execute('a', choose)
-    expect(preview.component).toMatchObject({ kind: 'books', options: [{ id: 'book', title: '雾港来信' }] })
-    expect(f.store.gallery.assign).not.toHaveBeenCalled()
+    expect(preview.component).toMatchObject({ kind: 'applied', novelId: 'book', title: '雾港来信' })
+    expect(f.store.gallery.assign).toHaveBeenCalledOnce()
     await f.act({ kind: 'apply-cover', offerId: choose.id, novelId: 'book', confirm: '设为作品封面' })
+    expect(f.store.gallery.assign).toHaveBeenCalledOnce()
     expect(f.store.gallery.assign).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: 'book' }))
     expect(f.pictures.draw).toHaveBeenCalledTimes(1)
   })

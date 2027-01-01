@@ -6,7 +6,7 @@ import { inkApi, command } from './ink-client'
 import { InkPortrait } from './InkPortrait'
 import { InkShadow } from './InkShadow'
 import css from './motion/editor.css?inline'
-import { inkLookLabel } from '../../../shared/ink-profile-look'
+import { InkLookPicker } from './InkLookPicker'
 
 function EditDialog({ close }: { close: () => void }) {
   const ink = useInk()!
@@ -40,17 +40,13 @@ function EditDialog({ close }: { close: () => void }) {
   return <dialog aria-label="编辑伙伴" ref={ref} onCancel={close}>
     <button id="close" type="button" ref={exit} aria-label="关闭编辑" onClick={close}><X size={18}/></button>
     <form onSubmit={e => { e.preventDefault(); void save() }}>
-      <div className="portrait"><InkPortrait fish={look === 'fish'} size={132} preview/></div>
+      <div className="portrait"><InkPortrait look={look} size={132} preview/></div>
       <label className="name" htmlFor="nickname"><PencilLine/>
         <input maxLength={24} id="nickname" autoComplete="off" aria-label="伙伴名称" spellCheck={false}
           value={name} onChange={event => setName(event.target.value)} placeholder="小墨"
           style={{ width: Math.min(12, Math.max(2.2, [...name].reduce((n, c) => n + (/[^\x20-\x7E]/u.test(c) ? 1 : .64), .24))) + 'em' }}/>
       </label>
-      <div className="options" role="group" aria-label="选择形象">
-        {(['ink', 'fish'] as const).map(id => <button type="button" key={id} aria-pressed={look === id} onClick={() => setLook(id)}>
-          <InkPortrait fish={id === 'fish'} size={82} still/><span>{inkLookLabel(id)}</span>
-        </button>)}
-      </div>
+      <InkLookPicker editor selected={look} busy={saving} choose={setLook}/>
       <footer><button id="cancel" type="button" onClick={close}>取消</button>
         <button type="submit" id="save" disabled={saving || !name.trim()}>保存</button></footer>
     </form>

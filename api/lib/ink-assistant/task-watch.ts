@@ -85,7 +85,7 @@ export async function checkTaskWatch(tx: ControlJournal, studio: StudioBridge, o
     follow.waitingKey = waiting.key
     const { title, novelId, sessionId } = current.target
     const id = randomUUID()
-    const turn: InkTurn = { id, at: new Date(now).toISOString(), reply: { plain: true, text: prompt(title, waiting),
+    const turn: InkTurn = { id, at: new Date(now).toISOString(), reply: { status: true, plain: true, text: prompt(title, waiting),
       component: { kind: 'session', novelId, sessionId } } }
     await publish(tx, { turn, version: account.version, epoch: account.epoch, phase: 'done', scope: novelId,
       trace: startTrace('notice', now), watchId: item.id, approvalKey: waiting.key, readTools: taskList, notification: 'attention', fingerprint: 'waiting:' + id }, now)
@@ -102,7 +102,7 @@ export async function checkTaskWatch(tx: ControlJournal, studio: StudioBridge, o
   if (!done) return { keep: false }
   const id = randomUUID()
   const { sessionId, novelId, title } = current.target
-  const turn: InkTurn = { id, at: new Date(now).toISOString(), reply: { plain: true, text: '「' + title + '」已完成。', component: {
+  const turn: InkTurn = { id, at: new Date(now).toISOString(), reply: { status: true, plain: true, text: '「' + title + '」已完成。', component: {
     kind: 'session', novelId, sessionId,
   } } }
   await publish(tx, { turn, version: account.version, epoch: account.epoch, phase: 'done', scope: novelId,

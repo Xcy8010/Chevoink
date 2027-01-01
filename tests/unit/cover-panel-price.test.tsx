@@ -13,7 +13,7 @@ beforeEach(() => {
     static revokeObjectURL = vi.fn()
   })
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear() })
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear() })
 const cover = { id: 'cover', novelId: 'novel', ownerUserId: 'author', sourceType: 'ai_generated', imageUrl: '/cover.png',
   prompt: '雨中的车站', negativePrompt: null, modelName: null, width: 768, height: 1024, createdAt: '2026-11-06T12:00:00Z' } as const
 
@@ -96,6 +96,19 @@ it('keeps image generation gated, even on Enter, without blocking applying a sel
   expect(screen.queryByRole('button', { name: '生成提示词' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '使用此封面' }))
   expect(props.onApplyAsset).toHaveBeenCalledExactlyOnceWith(cover)
+})
+
+it('does not generate from the modal prompt on a wide Android WebView until the author taps send', () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 15) ChevoinkApp/1.0')
+  const { client, props } = fixture()
+  render(<QueryClientProvider client={client}><CoverPanel {...props} modal /></QueryClientProvider>)
+  const prompt = screen.getByRole('textbox', { name: '封面描述' })
+  expect(prompt.getAttribute('enterkeyhint')).toBe('enter')
+  expect(fireEvent.keyDown(prompt, { key: 'Enter' })).toBe(true)
+  expect(fireEvent.keyDown(prompt, { key: 'Enter', ctrlKey: true })).toBe(true)
+  expect(props.onGenerateImages).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  expect(props.onGenerateImages).toHaveBeenCalledExactlyOnceWith(undefined, undefined, false)
 })
 
 it('sends mobile references only on explicit send, not Enter', () => {

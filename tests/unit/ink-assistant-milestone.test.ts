@@ -21,6 +21,7 @@ it('delivers the reviewed condition once after restart without reading prose or 
   f.state.now += 300001
   f.studio.progress.mockResolvedValue({ chapters: 18, words: 25000 })
   expect((await Promise.all([f.boot().due(), f.boot().due()])).flat()).toHaveLength(1)
+  expect((await f.view()).turns.at(-1)?.reply.status).toBe(true)
   expect((await f.view()).turns.at(-1)?.reply.text).toContain('17 个非空章节')
   expect(f.store.read().account.agreements).toHaveLength(0)
   expect(await f.boot().due()).toEqual([])

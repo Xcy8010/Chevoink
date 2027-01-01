@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, typ
 
 import { requestJson } from '@/app/api-client'
 import { nextModelPriceRefreshAt, useModelPriceRefresh } from '@/app/live-configuration'
+import { messageEnter } from '@/lib/message-enter'
 import { useNativeSystemSurface } from '@/lib/useNativeSystemSurface'
 import { cn } from '@/lib/utils'
 import type { GetAiConfigResponse } from '../../../../shared/contracts/api'
@@ -140,6 +141,7 @@ export default function CoverPanel({
   const localInput = useRef<HTMLInputElement>(null)
   const referenceInput = useRef<HTMLInputElement>(null)
   const promptInput = useRef<HTMLTextAreaElement>(null)
+  const enter = messageEnter()
   const titleId = useId()
   const menuTrigger = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -502,7 +504,7 @@ export default function CoverPanel({
               </div>}
             {!multiple && <button type="button" className="cover-workshop-icon" aria-label="移除参考图片" disabled={busy} onClick={clearSource}><X /></button>}
           </div>}
-          <textarea ref={promptInput} value={coverForm.prompt} rows={2} aria-label="封面描述" maxLength={2000}
+          <textarea ref={promptInput} enterKeyHint={enter.mobile ? 'enter' : undefined} value={coverForm.prompt} rows={2} aria-label="封面描述" maxLength={2000}
             disabled={busy} placeholder={multiple ? (editOriginal ? '例如，保留图1的画面，书名换成图2的字形…' : '例如，图1参考构图，图2参考字形…') : editOriginal ? '描述要修改的地方，其他部分尽量保留…' : '描述你想要的封面，留空按作品资料设计…'}
             onChange={event => {
               if (!event.target.value && !reference && sourceMode === 'new') setSourceMode(null)
@@ -510,7 +512,7 @@ export default function CoverPanel({
               onChange({ ...coverForm, prompt: event.target.value })
             }}
             onKeyDown={event => {
-              if (modal && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 && draft && canSend) {
+              if (modal && enter.sends(event.nativeEvent) && draft && canSend) {
                 event.preventDefault()
                 void send()
               }

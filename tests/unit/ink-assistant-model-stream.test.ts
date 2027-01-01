@@ -32,6 +32,93 @@ describe('Ink streaming receipt without early tool execution', () => {
     expect(read).toHaveBeenCalledOnce()
   })
 
+  it('drains the provider during a slow read acknowledgement but waits for its ordering before returning a receipt', async () => {
+    const started = Promise.withResolvers<void>(), persisted = Promise.withResolvers<void>()
+    const notify = vi.fn(async () => { started.resolve(); await persisted.promise })
+    const frames = [
+      frame({ id: 'stream', choices: [{ delta: { content: '真正' } }] }),
+      frame({ id: 'stream', choices: [{ delta: { content: '的回答' }, finish_reason: 'stop' }] }),
+      frame({ id: 'stream', choices: [], usage }) + 'data: [DONE]\n\n',
+    ]
+    const pull = vi.fn((c: ReadableStreamDefaultController<Uint8Array>) => {
+      const item = frames.shift()
+      if (item) c.enqueue(encoder.encode(item))
+      else c.close()
+    })
+    const body = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 })
+    const resolved = vi.fn()
+    const reply = readInkStream(new Response(body), false, notify).then(data => resolved(modelReply(data, false)))
+    try {
+      await started.promise
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(pull).toHaveBeenCalledTimes(3)
+      expect(notify).toHaveBeenCalledOnce()
+      expect(resolved).not.toHaveBeenCalled()
+    } finally {
+      persisted.resolve()
+      await reply
+    }
+    expect(resolved).toHaveBeenCalledWith(expect.objectContaining({
+      receipt: 'stream', answer: '真正的回答', usage: expect.objectContaining({ input: 11, output: 7 }),
+    }))
+  })
+
+  it('accepts a fragmented activity heading only with the completed tool receipt', async () => {
+    const call = { type: 'function', id: 'count', function: { name: 'account_books_count', arguments: '{}' } }
+    const messages = [
+      { delta: { reasoning_content: '<activity-title>核对隐藏材料</activity-title>' } },
+      { delta: { content: '<activity-ti' } },
+      { delta: { content: 'tle>统计作品数量</activity-title>' } },
+      { delta: { tool_calls: [{ index: 0, ...call }] }, finish_reason: 'tool_calls' },
+    ].map(choice => frame({ id: 'books', choices: [choice] })).join('')
+    const result = await readInkStream(response(messages + frame({ id: 'books', choices: [], usage }) + 'data: [DONE]\n\n'), false)
+    expect(modelReply(result, false)).toMatchObject({ answer: '', activityTitle: '统计作品数量', calls: [call] })
+    await expect(readInkStream(response(messages), false)).rejects.toThrow('Incomplete assistant stream')
+  })
+
+  it('still rejects a broken stream while the read marker is pending, even if that write fails', async () => {
+    const started = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>()
+    const sent = vi.fn(async () => { started.resolve(); await gate.promise; throw Error('read marker failed') })
+    const feed = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(encoder.encode(frame({ id: 'broken', choices: [{ delta: { content: '半条' } }] })))
+        c.enqueue(encoder.encode('data: {partial\n\n'))
+        c.close()
+      },
+    })
+    const reply = readInkStream(new Response(feed), false, sent)
+    const result = expect(reply).rejects.toThrow(SyntaxError)
+    await started.promise
+    gate.resolve()
+    await result
+    expect(sent).toHaveBeenCalledOnce()
+  })
+
+  it('returns a metered terminal answer without waiting for transport cleanup', async () => {
+    const closing = Promise.withResolvers<void>()
+    const cancel = vi.fn(() => closing.promise)
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(frame({ id: 'final', choices: [
+          { delta: { content: '正文' }, finish_reason: 'stop' },
+        ], usage }) + 'data: [DONE]\n\n'))
+      },
+      cancel,
+    })
+    const delivered = vi.fn()
+    const reply = readInkStream(new Response(body), false).then(data => delivered(modelReply(data, false)))
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(delivered).toHaveBeenCalledWith(expect.objectContaining({
+        receipt: 'final', answer: '正文', usage: expect.objectContaining({ input: 11, output: 7 }),
+      }))
+    } finally {
+      closing.resolve()
+      await reply
+    }
+  })
+
   it('assembles native tool fragments only after the terminal usage frame and rejects missing terminal usage', async () => {
     const parts = frame({ id: 'model-id', choices: [{ delta: { tool_calls: [
       { index: 0, id: 'c1', type: 'function', function: { name: 'assistant_message_send', arguments: '{"text":"' } }

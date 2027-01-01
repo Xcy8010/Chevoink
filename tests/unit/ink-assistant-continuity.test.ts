@@ -25,6 +25,31 @@ function forget(f: ReturnType<typeof fixture>, label: string) {
 }
 
 describe('assistant continuity across short, ordinary replies', () => {
+  it('starts a reset with one new name question and accepts a short answer after restart', async () => {
+    const f = fixture()
+    await f.adopt()
+    await f.act({ kind: 'profile', version: 1, name: '小舟', look: 'fish' })
+    await f.act({ kind: 'remember', version: 2, scope: { kind: 'personal' }, label: '称呼', value: '旧称' })
+    const old = await f.view()
+    const request = command({ kind: 'reset', version: old.version, agreements: 'cancel', confirm: '确认重置' })
+    const charges = f.post.mock.calls.length
+    expect((await f.service.execute('a', request)).resetEpoch).toBe(1)
+    expect((await f.boot().execute('a', request)).resetEpoch).toBeUndefined()
+    const fresh = await f.boot().view('a')
+    expect(fresh.turns).toMatchObject([{ reply: { component: { kind: 'greeting', name: '小舟' }, text: '' } }])
+    const [hello] = fresh.turns
+    expect(hello.message).toBeUndefined()
+    expect(hello.reply.status).toBeUndefined()
+    expect(old.turns.map(t => t.id)).not.toContain(hello.id)
+    expect((await f.view()).turns[0].id).toBe(hello.id)
+    expect(fresh.inbox).toEqual({ epoch: 1, received: 0, seen: 0 })
+    expect(f.store.read().account.notes).toEqual([])
+    expect(f.post).toHaveBeenCalledTimes(charges)
+    f.identity({ user_address: '阿夏' })
+    queueTools(f, [[nativeCall('user_address_preference_update', { name: '阿夏' })]], '阿夏，记住啦。')
+    await f.act({ kind: 'chat', text: '阿夏' }, 1)
+    expect(f.store.read().account.notes).toMatchObject([{ label: '称呼', value: '阿夏' }])
+  })
   it('accepts an unambiguous nickname only in response to the greeting, even in a book', async () => {
     const f = fixture()
     await f.adopt()

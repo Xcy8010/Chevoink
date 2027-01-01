@@ -81,6 +81,8 @@ export type ImmersiveInsets = {
   right?: number
   immersive?: boolean
   edgeToEdge?: boolean
+  /** Android window bounds include cutouts that may already be fitted outside the WebView. */
+  foldLayout?: 'none' | 'regular' | 'compact'
   measurement?: 'stable' | 'remaining'
   /** Capability and measured remaining keyboard overlap, supplied together by newer Android shells. */
   studioCenterImeOverlay?: boolean

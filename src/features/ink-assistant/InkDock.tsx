@@ -10,7 +10,8 @@ import { maxPetSize, portraitJourney } from './motion/portrait-journey'
 import { trip } from './motion/trip.js'
 import { touchPet } from './motion/touch.js'
 import { behavior } from './motion/behavior.js'
-import { observeStudioPet, studioHeaderMotion, studioPetSlot } from './motion/studio-pet'
+import { observePetControl, observeStudioPet, studioHeaderMotion, studioPetControl, studioPetSlot } from './motion/studio-pet'
+import { measureSitePet, observeSitePet } from './motion/site-pet'
 import './motion/studio-pet.css'
 import workspace from './motion/workspace.css?inline'
 import poses from './motion/player.css?inline'
@@ -20,7 +21,8 @@ function Companion() {
   const state = useInk()!
   const { profile } = state.identity!
   const navigate = useNavigate()
-  const studio = /^\/studio(?:\/|$)/.test(useLocation().pathname)
+  const { pathname, search } = useLocation()
+  const studio = /^\/studio(?:\/|$)/.test(pathname)
   const latest = useRef(state)
   latest.current = state
   const ref = useRef<HTMLButtonElement>(null)
@@ -35,7 +37,8 @@ function Companion() {
   useLayoutEffect(() => {
     const host = ref.current!
     const journey = portraitJourney(portrait)
-    const size = () => Math.round(Math.min(maxPetSize, innerWidth * .38, innerHeight * .34))
+    let site: ReturnType<typeof measureSitePet>
+    const size = () => site?.size ?? Math.round(Math.min(maxPetSize, innerWidth * .38, innerHeight * .34))
     const reduce = matchMedia('(prefers-reduced-motion: reduce)')
     const handheld = isStudioPocketViewport
     const frame = host.parentElement!
@@ -51,6 +54,13 @@ function Companion() {
         host.style.setProperty('--size', slot.size + 'px')
         host.style.left = Math.max(slot.left, Math.min(slot.right, x)) + 'px'
         host.style.top = slot.top + 'px'
+        return
+      }
+      if (site) {
+        const { left, top } = site.position(point)
+        host.style.setProperty('--size', site.size + 'px')
+        host.style.left = left + 'px'
+        host.style.top = top + 'px'
         return
       }
       const n = size(), compact = innerWidth < 650
@@ -71,20 +81,53 @@ function Companion() {
     }
     const blocked = () => moving.current || host.hidden || !!menuRef.current ||
       !!document.querySelector('dialog[open], [aria-modal="true"]:not([inert] *)')
-    const header = studioHeaderMotion(measure)
+    // Window, visual viewport, insets and header observers can all fire for
+    // a single keyboard/rotation frame. Read the final rectangles only once.
+    let pending: number | undefined
+    function scheduleMeasure() {
+      if (pending !== undefined) return
+      pending = requestAnimationFrame(() => {
+        pending = undefined
+        resize()
+      })
+    }
+    const header = studioHeaderMotion(scheduleMeasure)
+    // Both panes may stay mounted through a tab switch. The viewport can
+    // stay still while the book title or the active set of actions changes.
+    const tab = studio ? new MutationObserver(scheduleMeasure) : undefined
+    const bounds = studio && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : undefined
+    let watched: Element | null = null
+    function watchHeader(actions: Element | null) {
+      if (actions === watched) return
+      tab?.disconnect()
+      bounds?.disconnect()
+      watched = actions
+      const page = actions?.closest('[data-mobile-page]')
+      if (page) tab?.observe(page, { attributes: true, attributeFilter: ['data-mobile-page'] })
+      const workspace = page?.closest('[data-studio-rail], .studio-workspace')
+      if (workspace) tab?.observe(workspace, { attributes: true, attributeFilter: ['data-studio-rail'] })
+      if (actions && bounds) observePetControl(bounds, actions)
+    }
     function measure() {
       slot = undefined
+      site = studio ? undefined : measureSitePet()
       if (docked() && frame.offsetWidth) {
         const menu = document.querySelector('.studio-workspace > .ink-navigation-trigger')
-        const actions = document.querySelector('[data-mobile-page=assistant] [data-agent-mobile-header]')
+        const page = document.querySelector('[data-mobile-page=assistant], [data-mobile-page=editor]')
+        const rail = !!menu?.closest('[data-studio-rail]')
+        const actions = page && studioPetControl(page, rail)
+        watchHeader(actions)
         const movingHeader = header.moving(actions)
         if (menu && actions && !movingHeader) slot = studioPetSlot(menu.getBoundingClientRect(), actions.getBoundingClientRect(),
-          window.visualViewport?.height ?? innerHeight)
-      } else header.clear()
+          window.visualViewport?.height ?? innerHeight, rail && !!page?.matches('[data-mobile-page=assistant]'))
+      } else { header.clear(); watchHeader(null) }
       position()
     }
     measure()
-    const travel = trip(host, journey.paint, () => ({ x: host.offsetLeft, min: 0, max: innerWidth - size(), distance: size() * .95 }),
+    const travel = trip(host, journey.paint, () => ({
+      x: host.offsetLeft, distance: size() * .95,
+      ...(site?.limits(host.offsetTop) ?? { min: 0, max: innerWidth - size() }),
+    }),
       commit, () => moving.current)
     const depart = journey.visit({ page: 'pet', target: host, step: travel.step })
     const art = journey.actor
@@ -113,7 +156,7 @@ function Companion() {
       if (next === wasDocked) return
       wasDocked = next
       unwatch?.()
-      unwatch = next ? observeStudioPet(frame, resize) : undefined
+      unwatch = next ? observeStudioPet(frame, scheduleMeasure) : undefined
     }
     watchPhone()
     const releaseViewport = studio ? subscribeStudioViewport(watchPhone) : undefined
@@ -122,18 +165,27 @@ function Companion() {
       point = latest.current.pet.point
       resize()
     }
-    window.addEventListener('resize', resize)
+    const onResize = studio ? scheduleMeasure : resize
+    window.addEventListener('resize', onResize)
     return () => {
+      if (pending !== undefined) cancelAnimationFrame(pending)
       header.clear()
+      watchHeader(null)
       releaseViewport?.()
       unwatch?.()
-      window.removeEventListener('resize', resize)
+      window.removeEventListener('resize', onResize)
       depart()
       release()
       mind.dispose()
     }
   }, [portrait, studio])
   useLayoutEffect(() => { reposition.current?.() }, [x, y, state.novelId])
+  useLayoutEffect(() => {
+    if (studio) return
+    const resize = () => reposition.current?.()
+    resize()
+    return observeSitePet(resize)
+  }, [studio, pathname, search])
   useLayoutEffect(() => { portrait.current?.actor.calm(state.pet.quiet) }, [state.pet.quiet, portrait])
   useLayoutEffect(() => {
     if (!menu) return

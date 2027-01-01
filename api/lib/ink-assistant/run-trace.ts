@@ -33,6 +33,7 @@ export function actionFailure(entry: RecordEntry, error: 'conflict' | 'unavailab
 }
 
 export function finishTrace(entry: RecordEntry, at: number) {
+  if (entry.phase === 'done') delete entry.workTitle
   const t = entry.trace
   if (!t || entry.followUp || t.finishedAt !== undefined) return
   if (entry.phase === 'unknown') {

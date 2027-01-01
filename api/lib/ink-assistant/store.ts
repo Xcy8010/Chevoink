@@ -28,6 +28,9 @@ export type Observation = { evidenceKey?: string; received?: number; chapterId: 
 export type ReactionOffer = { target: InkSource; revision: number; at: number; version: number; received: number; latest?: string }
 export type Account = Funding & {
   adoptedAt?: number
+  // Only admitted author turns advance this cursor. Progress, notices and late
+  // replies cannot grant an older instruction a second chance to dispatch.
+  latestAuthorTurn?: string
   customInstructions?: string
   customInstructionsRevision?: number
   customInstructionsPrevious?: { text: string; revision: number; origin?: string }
@@ -50,6 +53,7 @@ export type Account = Funding & {
   reminderQuestionId?: string
   // The latest author-facing choice is the only one that can publish a cover.
   // Automatic notices may arrive before its answer, including on other devices.
+  pictureGrants?: import('./picture-permission.js').PictureGrant[]
   coverQuestionId?: string
   inbox?: Pick<InkInbox, 'received' | 'seen'> & { lastDelivery?: { sequence: number; at: string; id: string; side: 'ack' | 'ink' } }
   drawing?: PictureProof & { request: string; preparing?: true; replacement?: string; direction?: import('../../../shared/contracts/ink-assistant.js').InkDirection }
@@ -100,7 +104,7 @@ export type RecordEntry = {
     // labels, values or model arguments belong in the durable receipt.
     memoryState?: { version: number; enabled: boolean; closed: boolean; removed: number[]; superseded: number[] }
     steps: (InkTraceStep & { name: string; state: 'ok' | 'pending' | 'failed' | 'unknown'; at: number; target?: number
-      profileFields?: ('name' | 'look')[]; reading?: 'title' | 'selection' | 'excerpt' })[]
+      emptyBookMemory?: true; profileFields?: ('name' | 'look')[]; reading?: 'title' | 'selection' | 'excerpt' })[]
     additional?: import('./action-tools.js').ActionOffer[]
     cards?: InkReply[]
     presentation?: InkReply
@@ -151,6 +155,7 @@ export type RecordEntry = {
   milestoneEvidence?: { agreement: string; metric: 'chapters' | 'words'; threshold: number; measured: number; measuredAt: number }
   deferredInsight?: { quote: string; note: string; watch?: number }
   feedback?: ReactionOffer
+  coverMessageOf?: string
   passage?: { novelId: string; title: string; chapterTitle?: string; chapterId: string; savedAt: number }
   dependencies?: Dependency[]
   inquiry?: import('./account-context.js').Inquiry
@@ -169,7 +174,8 @@ export type RecordEntry = {
   sessionReference?: { novelId: string; sessionId: string }
   outcome?: 'done' | 'cancelled'
   followUp?: boolean
-  work?: 'reading' | 'checking' | 'writing' | 'organizing' | 'comparing' | 'books' | 'tasks' | 'preferences' | 'recalling' | 'information' | 'confirming'
+  workTitle?: string
+  work?: 'composing' | 'materials' | 'outline' | 'reading' | 'checking' | 'writing' | 'organizing' | 'comparing' | 'books' | 'tasks' | 'preferences' | 'recalling' | 'information' | 'confirming'
   offeredHelp?: boolean
   chatBubbles?: true
   sentMessages?: true
@@ -224,7 +230,7 @@ export interface Journal {
   entries(ids: string[]): Promise<RecordEntry[]>
   tracking(queueId: string): Promise<boolean>
   issued(id: string): Promise<boolean>
-  issue(id: string, operation?: string): Promise<void>
+  issue(id: string, operation?: string, existingTurn?: true): Promise<void>
   upload?(path: string): Promise<Buffer | undefined>
   attach?(id: string, image: Buffer, secondary?: Buffer): Promise<void>
   save(entry: RecordEntry, position?: 'resend'): Promise<void>
@@ -243,7 +249,7 @@ export interface Journal {
 export type ControlAccount = Omit<Account, 'notes'>
 export type ControlJournal = Omit<Journal, 'account'> & { account: ControlAccount }
 export type HistoryReader = Pick<Journal, 'entries' | 'recent' | 'latestVisibleId'> & {
-  account: Pick<Account, 'epoch' | 'version' | 'inbox' | 'profile' | 'agreements' | 'silence' | 'quietOnce' | 'coverQuestionId' | 'assistantMemoryDisabled' | 'drawing' | 'syncReceipt'>
+  account: Pick<Account, 'epoch' | 'version' | 'inbox' | 'profile' | 'agreements' | 'silence' | 'quietOnce' | 'coverQuestionId' | 'pictureGrants' | 'assistantMemoryDisabled' | 'drawing' | 'syncReceipt'>
 }
 
 function historyQueries(tx: Prisma.TransactionClient, owner: string): Omit<HistoryReader, 'account'> {
@@ -336,8 +342,8 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
           `
           return row.used
         },
-        async issue(id, operation) {
-          await tx.$executeRaw`
+        async issue(id, operation, existingTurn) {
+          if (!existingTurn) await tx.$executeRaw`
             INSERT INTO ink_assistant_issued (owner, request_id) VALUES (${owner}, ${id}::uuid)
           `
           if (operation) await tx.$executeRaw`
@@ -567,7 +573,8 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
     })
   }
   return {
-    // Read the cursor, mailbox and permissions under one shared snapshot.
+    // Read the last committed cursor, mailbox and permissions in a single
+    // MVCC snapshot. A subsequent slow tool can already hold the owner lock.
     // Decompose the JSON once in Postgres. No transfer or reserialization
     // of the long-term notebook, reservations or outstanding receipts.
     history: (owner, run) => db.$transaction(async tx => {
@@ -575,12 +582,12 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
         SELECT meta.* FROM ink_assistant_accounts AS a
         CROSS JOIN LATERAL jsonb_to_record(a.data) AS meta(
           epoch int, version int, inbox jsonb, profile jsonb, agreements jsonb, "syncReceipt" jsonb,
-          silence jsonb, "quietOnce" jsonb, "coverQuestionId" text, "assistantMemoryDisabled" boolean, drawing jsonb
+          silence jsonb, "quietOnce" jsonb, "coverQuestionId" text, "pictureGrants" jsonb, "assistantMemoryDisabled" boolean, drawing jsonb
         )
-        WHERE a.owner = ${owner} FOR SHARE OF a
+        WHERE a.owner = ${owner}
       `
       return inJournal(db, tx, () => run({ account: row ?? emptyAccount(), ...historyQueries(tx, owner) }))
-    }),
+    }, { isolationLevel: 'RepeatableRead' }),
     duplicate: (owner, request, epoch) => countDuplicate(db, owner, request, epoch),
     async inbox(owner) {
       const [row] = await db.$queryRaw<Pick<Account, 'epoch' | 'inbox'>[]>`

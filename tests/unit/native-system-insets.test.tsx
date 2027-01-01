@@ -4,6 +4,7 @@ import { cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enterNativeImmersive, exitNativeImmersive, observeNativeInsets, type ImmersiveInsets } from '@/lib/native-app'
 import { setNativeImmersiveSafeArea, setupSafeAreaFallback } from '@/lib/safe-area'
+import { foldLayout } from '@/lib/handheld'
 import { useNativeReaderImmersive } from '@/features/reader/useNativeReaderImmersive'
 
 const normal: ImmersiveInsets = { top: 0, bottom: 0, left: 0, right: 0, immersive: false, measurement: 'remaining' }
@@ -54,6 +55,81 @@ afterEach(async () => {
 })
 
 describe('native system-bar safe-area ownership', () => {
+  it('coalesces shrinking fold insets on a constrained device without delaying protection or a cover handoff', async () => {
+    const cpu = vi.spyOn(navigator, 'hardwareConcurrency', 'get').mockReturnValue(4)
+    vi.stubGlobal('innerWidth', 712)
+    const style = document.documentElement.style
+    const top = () => style.getPropertyValue('--safe-top')
+    const frames = new Map<number, FrameRequestCallback>()
+    let id = 0
+    const paint = () => {
+      const batch = [...frames.values()]
+      frames.clear()
+      batch.forEach(fn => fn(0))
+    }
+    try {
+      current = { ...normal, edgeToEdge: true, top: 37, foldLayout: 'regular' }
+      stop = setupSafeAreaFallback()
+      await waitFor(() => expect(top()).toBe('37px'))
+      vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { frames.set(++id, fn); return id })
+      vi.stubGlobal('cancelAnimationFrame', (token: number) => frames.delete(token))
+      for (const value of [34, 30, 25]) {
+        notify({ ...current, top: value })
+        paint()
+        expect(top()).toBe('37px')
+        expect(frames.size).toBe(1)
+      }
+      paint()
+      expect(top()).toBe('25px')
+      notify({ ...current, top: 19 })
+      notify({ ...current, top: 44 })
+      expect(top()).toBe('44px')
+      expect(frames.size).toBe(0)
+      notify({ ...current, top: 0 })
+      expect(top()).toBe('0px')
+      notify(current)
+      notify({ ...current, top: 24 })
+      notify({ ...current, top: 28, foldLayout: 'none' })
+      expect(top()).toBe('28px')
+      expect(frames.size).toBe(0)
+      notify(current)
+      notify({ ...current, top: 21 })
+      stop?.()
+      stop = undefined
+      expect(frames.size).toBe(0)
+    } finally {
+      cpu.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('takes the native fold layout independently of status visibility and clears it on teardown', async () => {
+    vi.stubGlobal('innerWidth', 758)
+    vi.stubGlobal('screen', { width: 800, height: 712 })
+    const cpu = vi.spyOn(navigator, 'hardwareConcurrency', 'get').mockReturnValue(4)
+    const root = document.documentElement
+    try {
+      current = { ...normal, edgeToEdge: true, top: 37, foldLayout: 'regular' }
+      stop = setupSafeAreaFallback()
+      await waitFor(() => expect(foldLayout()).toBe('regular'))
+      expect(root.hasAttribute('data-android-lite')).toBe(true)
+      notify({ ...current, top: 0 })
+      expect(foldLayout()).toBe('regular')
+      notify({ ...current, foldLayout: 'none' })
+      expect(foldLayout()).toBe('none')
+      expect(root.style.getPropertyValue('--safe-top')).toBe('37px')
+      notify({ ...current, foldLayout: 'compact' })
+      expect(foldLayout()).toBe('compact')
+      stop?.()
+      stop = undefined
+      expect(root.hasAttribute('data-android-lite')).toBe(false)
+      expect(foldLayout()).toBe('none')
+    } finally {
+      cpu.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps only the tablet rail steady while Studio hides and restores the status bar', async () => {
     vi.stubGlobal('innerWidth', 1280)
     vi.stubGlobal('screen', { width: 1280, height: 800 })

@@ -393,6 +393,7 @@ npm run dev
 | [React Flow / xyflow](https://github.com/xyflow/xyflow) | [作品记忆关系图](./src/features/studio/components/MemoryGraphCanvas.tsx)使用 `@xyflow/react` 绘制节点与连线，支持缩放、平移和缩略图导航。 |
 | [react-markdown](https://github.com/remarkjs/react-markdown) | 渲染 [Agent 回复](./src/features/studio/agent/components/AgentMarkdownText.tsx)和[计划预览](./src/features/studio/components/PlanMarkdownEditor.tsx)中的 Markdown。 |
 | [Lucide](https://github.com/lucide-icons/lucide) | 创作区通过 `lucide-react` 展示工具栏、侧栏和任务操作图标。 |
+| [dsh-pet · PC2005-cloud](https://github.com/PC2005-cloud/dsh-pet) | 鱼酱的动画源自该项目，启创墨域调整了节奏和衔接。形象原型与设计署名见[原项目说明](https://github.com/PC2005-cloud/dsh-pet#许可)。 |
 | [Three.js](https://github.com/mrdoob/three.js) | 三维图形与关系网相关能力。 |
 | [Milkdown](https://github.com/Milkdown/milkdown) | Markdown 富文本编辑相关能力。 |
 | [Tauri](https://github.com/tauri-apps/tauri) / [Capacitor](https://github.com/ionic-team/capacitor) | Windows 和 Android 客户端的应用框架。 |

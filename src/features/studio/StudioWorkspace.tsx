@@ -1,3 +1,4 @@
+import { FoldActions } from './mobile/FoldActions'
 import { useNativeAndroidTabletLandscape } from '@/lib/handheld'
 import { usePocketNavigation } from './use-pocket-navigation'
 import { PocketTools, PhoneTabs } from './PocketTools'
@@ -365,10 +366,9 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
   const metaDialog = useRef<HTMLDivElement>(null)
   useDialogFocusTrap({ panel: metaDialog, open: desktopLayout && activeToolPanel === 'meta' && Boolean(novelForm), onClose: closeToolPanel })
   const platformCapabilities = useMemo(() => getPlatformCapabilities(), [])
-  const mobileMotion = platformCapabilities.native && /Android/i.test(navigator.userAgent)
+  const mobileMotion = pocket.swipePanes
   const mobilePrimary = mobileView === 'assistant' || mobileView === 'editor'
-  const nativePrimaryPanes = mobileMotion && pocket.nativePaneLayout
-  const ownPrimaryHeaders = nativePrimaryPanes && mobilePrimary
+  const ownPrimaryHeaders = mobileMotion && mobilePrimary
   function selectMobileView(view: 'assistant' | 'editor' | 'chapters') {
     setMobileView(view)
     selectWorkspacePerspective(view === 'assistant' ? 'work' : 'ide')
@@ -5243,27 +5243,25 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
     return 'selected'
   }} />
   const renderMobileHeader = (view: MobileView, systemSurface = true) => (
-    <StudioMobileHeader sharedNavigation={pocket.phone}
-              work={pocket.phone&&view==='editor'?{
+    <StudioMobileHeader
+              work={view==='editor'?{
                 title:novelForm?.title.trim()||currentNovel.title||'未命名作品',
                 busy:switchingWork,open:pocket.openWork,
               }:undefined}
             view={view}
-            animatedTabs={mobileMotion} systemSurface={systemSurface}
-            navigationOpen={mobileMoreOpen}
-            onOpenNavigation={() => setMobileMoreOpen(true)}
+            systemSurface={systemSurface}
             onBack={() => pocket.route==="detail" ? pocket.back() : setMobileView(mobileBackView)}
             backLabel={pocket.route==='detail'?'返回更多':mobileBackView === 'editor' ? '返回写作' : '返回工作台'}
             onExit={() => navigate('/')}
-            onSelectView={selectMobileView}
           />
   )
-  // The real pane body keeps the previous centered 48rem layout and the same
-  // React instance. Only Android's primary page backing is now viewport-wide
-  // so the real page-specific header can follow the body without a duplicate.
-  const mobilePaneBody = (children: ReactNode) => nativePrimaryPanes
-    ? <div data-studio-tab-body className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pl-[var(--safe-left,0px)] pr-[var(--safe-right,0px)]">{children}</div>
-    : children
+  // Keep the conversation/editor mounted when unfolding changes the swipe
+  // backing. Compact web already has its insets on the shared parent.
+  const mobilePaneBody = (children: ReactNode) => (
+    <div key="body" data-studio-tab-body={mobileMotion || undefined} className={mobileMotion
+      ? 'mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col pl-[var(--safe-left,0px)] pr-[var(--safe-right,0px)]'
+      : 'contents'}>{children}</div>
+  )
   const mobileConversationOwner = workspaceOwnerRef.current
   const chapterCopiesPanel = taskUiUserId && workPanelReady && <ChapterLocalCopies ref={localCopies} key={JSON.stringify([taskUiUserId, activeNovelId])}
     userId={taskUiUserId} novelId={activeNovelId} chapters={chapters} mobile={!desktopLayout}
@@ -5282,6 +5280,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
         className={cn('studio-workspace flex h-full min-h-0 flex-col overflow-hidden bg-[var(--app-bg)]', !desktopLayout && (ink?.full || pocket.adjacentEnabled) && 'relative')}
         data-platform={platformCapabilities.native ? 'app' : 'web'}
         data-visual-viewport={platformCapabilities.visualViewport ? 'supported' : 'fallback'}
+        data-studio-rail={pocket.rail || undefined}
         ref={mobileSwipe.workspace}
         data-pocket-adjacent={pocket.adjacentEnabled && !desktopLayout || undefined}
         data-pocket-active={pocket.adjacentEnabled && !desktopLayout ? pocket.active : undefined}
@@ -5351,17 +5350,19 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
                 data-page="editor"
                 className={cn('flex min-h-0 flex-1 flex-col', mobileMotion && 'studio-mobile-tab-page')}
               >
-                {ownPrimaryHeaders && renderMobileHeader('editor', pocket.active === 'editor')}
-                {ownPrimaryHeaders && chapterCopiesPanel}
-                {mobilePaneBody(<>{!chapterDraft || activeWorkspaceDocument ? (
-                  <div data-studio-region="mobile-writing-navigation" className="flex min-h-11 shrink-0 items-center border-b border-[var(--border-subtle)] px-3">
-                    <button type="button" onClick={openMobileChapters} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md px-1 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)] motion-reduce:transition-none">
-                      <BookOpenText aria-hidden="true" className="h-4 w-4 shrink-0" /><span>选择章节</span>
-                    </button>
-                    <span className="ml-3 min-w-0 truncate text-xs text-[var(--text-tertiary)]">{activeWorkspaceDocument?.title || activeChapterListItem?.title || '正文与卷章'}</span>
-                  </div>
-                ) : null}
-                {renderEditor({ variant: 'mobile', onSelectMobileChapter: openMobileChapters, mobileScope: taskUiScope })}</>)}
+                <FoldActions page="editor" enabled={pocket.rail} active={pocket.active === 'editor'}>
+                  {ownPrimaryHeaders && renderMobileHeader('editor', pocket.active === 'editor')}
+                  {ownPrimaryHeaders && chapterCopiesPanel}
+                  {mobilePaneBody(<>{!chapterDraft || activeWorkspaceDocument ? (
+                    <div data-studio-region="mobile-writing-navigation" className="flex min-h-11 shrink-0 items-center border-b border-[var(--border-subtle)] px-3">
+                      <button type="button" onClick={openMobileChapters} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md px-1 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-muted)] active:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--text-primary)] motion-reduce:transition-none">
+                        <BookOpenText aria-hidden="true" className="h-4 w-4 shrink-0" /><span>选择章节</span>
+                      </button>
+                      <span className="ml-3 min-w-0 truncate text-xs text-[var(--text-tertiary)]">{activeWorkspaceDocument?.title || activeChapterListItem?.title || '正文与卷章'}</span>
+                    </div>
+                  ) : null}
+                  {renderEditor({ variant: 'mobile', onSelectMobileChapter: openMobileChapters, mobileScope: taskUiScope })}</>)}
+                </FoldActions>
               </div>
             ) : null}
 
@@ -5410,8 +5411,10 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
               data-page="assistant"
               className={cn('z-20 min-h-0 flex-1 flex-col overflow-visible', mobileMotion && mobilePrimary ? 'studio-mobile-tab-page flex' : cn('relative', mobileView === 'assistant' ? 'flex' : 'hidden'))}
             >
-              {ownPrimaryHeaders && renderMobileHeader('assistant', pocket.active === 'assistant')}
-              {mobilePaneBody(renderWritingAgent(undefined, false, true))}
+              <FoldActions page="assistant" enabled={pocket.rail} active={pocket.active === 'assistant'}>
+                {ownPrimaryHeaders && renderMobileHeader('assistant', pocket.active === 'assistant')}
+                {mobilePaneBody(renderWritingAgent(undefined, false, true))}
+              </FoldActions>
             </div>
 
             {mobileView === 'memory' && !phoneRequired && featureFlags.memory2 ? (

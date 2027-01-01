@@ -60,7 +60,7 @@ export type InkRunTrace = {
 export const adminInkTabs = ['runs', 'users', 'tools', 'costs', 'tasks', 'memory', 'errors', 'stats'] as const
 export const adminInkKinds = ['adopt', 'profile', 'chat', 'remember', 'assistantMemory', 'forget', 'delegate',
   'search', 'draw', 'choose-book', 'apply-cover', 'cover', 'profileAvatarConfirm', 'profileAvatarCancel',
-  'draftBook', 'actionConfirm', 'actionCancel', 'studioConfirm', 'studioCancel', 'craftConfirm',
+  'draftBook', 'revokePictureGrant', 'actionConfirm', 'actionCancel', 'studioConfirm', 'studioCancel', 'craftConfirm',
   'communitySendConfirm', 'communitySendCancel', 'authorModelConfirm', 'authorModelCancel', 'global-memory',
   'redeem', 'withdraw', 'remind', 'watch', 'reschedule', 'cancel', 'silence', 'reset', 'notice', 'result',
   'proactive', 'unknown'] as const satisfies readonly (InkRunTrace['kind'] | 'unknown')[]

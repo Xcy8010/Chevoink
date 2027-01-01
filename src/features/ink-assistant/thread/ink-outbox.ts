@@ -8,7 +8,7 @@ export type Submission = {
   deviceApplied?: true
 }
 type Local = { turn: InkTurn; awaitingEcho?: true; retry?: Submission; sending?: Submission }
-type Arrival = { id: string; until: number }
+type Arrival = { id: string }
 type Snapshot = { shown?: { through: number; at: number }; slots: ReadonlyMap<string, Local | undefined>; checking: ReadonlySet<string>; sending: boolean; arrival?: Arrival; restored?: true }
 
 // Text, including instructions to draw a new picture, can be sent while
@@ -114,7 +114,7 @@ export function createInkOutbox(owner: string | null, epoch?: number) {
       } else if (!ordinaryChat(action) && (flights.size || !retry && [...slots.values()].some(item => item?.retry))) return false
       if (action.kind === 'actionCancel' || action.kind === 'actionConfirm' || action.kind === 'apply-cover') offers.set(action.offerId, id)
       flights.add(id)
-      if (!retry) arrival = { id, until: Date.now() + 350 }
+      if (!retry) arrival = { id }
       // Status checks and retransmission have no durable result yet. Keep
       // the failed submission recoverable across a reload until it settles.
       slots.set(id, prior
@@ -237,7 +237,7 @@ export function projectOutbox(history: InkTurn[], persisted: ReadonlyMap<string,
   const checking = state.checking
   const visible = checking.size ? history.map(turn =>
     checking.has(turn.id) && !turn.pending && (turn.reply.delivery || turn.reply.component?.kind === 'recheck')
-      ? { ...turn, pending: true, reply: { text: '' }, modelReadAt: undefined } : turn) : history
+      ? { ...turn, pending: true, reply: { text: '' }, modelReadAt: undefined, drawing: undefined, activity: undefined } : turn) : history
   const rows = before.size ? visible.flatMap(turn => before.get(turn.id)?.concat(turn) ?? turn) : visible
   return { rows: tail.length ? rows.concat(tail) : rows, ephemeral, retries }
 }

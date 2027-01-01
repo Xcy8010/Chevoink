@@ -20,6 +20,19 @@ const book: InkLink = { kind: 'book', title: '海边', novelId: 'n-2' }
 const session: InkLink = { kind: 'session', novelId: 'n-2', sessionId: 's_a', title: '看海' }
 
 describe('internal assistant destinations', () => {
+  it.each([book, session])('keeps a result shortcut below the prose inside its own bubble: %s', link => {
+    const label = link.kind === 'book' ? '查看《海边》' : '查看「看海」'
+    const reply = { text: '《海边》和「看海」是两个名字。', links: [{ ...link, label, below: true as const }] }
+    const { jumps, render, navigate } = mount(reply)
+    render(reply)
+    expect(jumps()).toHaveLength(1)
+    expect(jumps()[0].parentElement?.matches('.bubble.ink')).toBe(true)
+    expect(jumps()[0].textContent).toBe(label)
+    jumps()[0].click()
+    expect(navigate).toHaveBeenCalledWith(link.kind === 'book' ? '/studio/novel/n-2' : '/studio/novel/n-2?session=s_a',
+      link.kind === 'book' ? undefined : 's_a')
+  })
+
   it('renders community previews literally and only offers the separately verified reference', () => {
     const text = '**原文**\n[访问](https://example.org/) <img src=x>\n留白  两格'
     const link: InkLink = { kind: 'post', postId: 'post-2', commentId: 'comment_1', title: '原文' }

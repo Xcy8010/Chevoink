@@ -18,6 +18,8 @@ export function messageOptions(id: string, item: InkComponent | undefined, event
   switch (item?.kind) {
     case 'action':
       return [{ icon: 'ArrowUpRight', label: item.label, select: () => events.act({ kind: 'actionConfirm', offerId: id }) },
+        ...item.remember ? [{ icon: 'BookMarked' as const, label: item.remember,
+          select: () => events.act({ kind: 'actionConfirm', offerId: id, remember: true }) }] : [],
         cancelChoice(id, events)]
     case 'authorModel':
       return [{ icon: 'RotateCw', label: item.label, select: () => events.act({ kind: 'authorModelConfirm', offerId: id }) },
@@ -45,15 +47,22 @@ export function messageOptions(id: string, item: InkComponent | undefined, event
         select: () => events.act({ kind: 'remember', scope: { kind: 'personal' }, label: '称呼',
           value: profile.nickname, version: profile.version }),
       }] : []
-    case 'picture':
-      return [{ icon: 'BookMarked', label: '用作封面', select: () => events.act({ kind: 'choose-book', imageId: id }) }]
+    case 'picture': {
+      const choices: Choice[] = []
+      if (!item.applied) choices.push({ icon: 'BookMarked', label: '用作封面', select: () => events.act({ kind: 'choose-book', applyBound: true, imageId: id }) })
+      const grantId = item.revokeGrant
+      if (grantId) choices.push({ icon: 'RotateCw', label: '取消本书生图授权', select: () => events.act({ kind: 'revokePictureGrant', grantId }) })
+      return choices
+    }
     case 'books': {
       if (profile && profile.coverQuestionId !== id) return []
       const cancel = profile?.coverQuestionId === id ? [cancelChoice(id, events)] : []
-      if (item.askTitle || item.options.length !== 1) return cancel
-      return [{ icon: 'BookOpen', label: '确认更换',
-        select: () => events.act({ kind: 'apply-cover', offerId: id, novelId: item.options[0].id, confirm: '设为作品封面' }),
-      }, ...cancel]
+      if (item.askTitle) return cancel
+      const choices = item.options.filter(book => item.options.every(other => other === book || other.title !== book.title))
+      return [...choices.map(book => ({
+        icon: 'BookOpen' as const, label: '设为《' + book.title + '》封面' + (book.public ? '（已公开）' : ''),
+        select: () => events.act({ kind: 'apply-cover', offerId: id, novelId: book.id, confirm: '设为作品封面' }),
+      })), ...cancel]
     }
     case 'limit':
       return item.upgrade ? [upgrade] : []

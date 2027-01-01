@@ -36,7 +36,7 @@ export async function chooseTarget(ctx: ToolContext, index: number) {
   const order = prior?.targetQuestion
   if (!prior || !order || card?.kind !== 'target' ||
       !prior.turn.message || (order.kind === 'delegate'
-        ? order.inspectOnly || !authorizedInstruction(prior.turn.message, order.text, prior)
+        ? order.inspectOnly || !authorizedInstruction(prior.turn.message, order.text, prior, 'delegate')
         : prior.scope !== ctx.action.novelId || !!ctx.action.replyTo || !!ctx.action.image || !!ctx.action.document ||
           !!ctx.action.attachments || !suppliedText(prior.turn.message, order.query)) || prior.actionConsumedBy || prior.targetFrom ||
       ctx.action.localOriginals || ctx.runtime?.originals?.length || ctx.entry.actionOffer || ctx.entry.studioOffer ||

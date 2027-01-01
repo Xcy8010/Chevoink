@@ -15,6 +15,7 @@ import { createInkOutbox } from '@/features/ink-assistant/thread/ink-outbox'
 import { useMessageSequence } from '@/features/ink-assistant/thread/use-message-sequence'
 import { prepareArrival } from '@/features/ink-assistant/thread/message-motion'
 import { transcript } from '@/features/ink-assistant/thread/transcript'
+import { chatFlow } from '@/features/ink-assistant/thread/chat-flow.js'
 import type { InkCommand, InkReply, InkSource, InkTurn, InkView } from '../../shared/contracts/ink-assistant'
 import { inkCommand } from '../../shared/contracts/ink-assistant'
 
@@ -128,6 +129,121 @@ afterEach(() => {
 })
 
 describe('independent assistant messages', () => {
+  it.each(['cover', 'drawing'] as const)('shows admitted %s work after a button press without inventing speech or read evidence', async kind => {
+    const ui = session(), view = paper()
+    const action: InkTurn = { id: 'approval', at, pending: true,
+      activity: { kind, state: 'running', title: '', summary: '', steps: [] },
+      reply: { text: '', delivery: 'unanswered', component: { kind: 'recheck' } } }
+    const progress: InkTurn = { id: 'update', at, modelMessageOf: action.id, reply: { text: '灯塔放在远处。' } }
+    for (const extra of [[], [progress]]) {
+      await ui.publish(action, ...extra)
+      view.draw(ui.current())
+      expect(view.page.querySelectorAll('.waiting i')).toHaveLength(3)
+      expect(view.page.querySelector('.bubble.user,.ink-receipt')).toBeNull()
+      expect(ui.current().work).toBe(kind)
+    }
+    await ui.publish({ ...action, pending: false, reply: { text: '', failure: 'unknown' } })
+    view.draw(ui.current())
+    expect(view.page.querySelector('.waiting,.ink-receipt')).toBeNull()
+    expect(ui.current().work).toBe('')
+    view.close()
+  })
+
+  it('replaces a same-kind action in place and restores the correct label after reconnect or a new chat', async () => {
+    const ui = session(), view = paper()
+    const sheet = document.createElement('section')
+    view.thread.className = 'thread'
+    view.thread.querySelector('header')!.innerHTML = '<span class="work-status"></span>'
+    sheet.append(view.thread)
+    const label = sheet.querySelector('.work-status')!
+    const flow = chatFlow({ sheet, log: view.page.parentElement!, paper: view.page })
+    const row: InkTurn = { id: 'current', at, message: '对一下第二章和第一章。', pending: true, modelReadAt: at, reply: { text: '' } }
+    async function show(workTitle?: string) {
+      await ui.publish({ ...row, activity: { kind: 'reading', state: 'running', steps: [], summary: '', title: '', workTitle } })
+      const thread = ui.current()
+      flow.work(thread.work, thread.workTitle)
+      return label.textContent
+    }
+    try {
+      expect(await show('正在查阅章节')).toBe('正在查阅章节')
+      expect(await show('正在核对出场顺序')).toBe('正在核对出场顺序')
+      flow.reconnect(true)
+      expect(label.textContent).toBe('正在重连…')
+      expect(await show('正在对照人物称呼')).toBe('正在重连…')
+      flow.reconnect(false)
+      expect(label.textContent).toBe('正在对照人物称呼')
+      expect(await show()).toBe('正在读章节')
+      expect(await show('<b>正在读章节</b>')).toBe('正在读章节')
+      expect(label.childElementCount).toBe(0)
+      flow.work('thinking', '正在核对出场顺序')
+      expect(label.textContent).toBe('正在思考')
+      flow.work('taskQueued', '正在核对出场顺序')
+      expect(label.textContent).toBe('创作任务排队中')
+      flow.reset()
+      expect(label.textContent).toBe('')
+    } finally { flow.dispose(); view.close() }
+  })
+
+  it('shows delegated live work without holding the composer or masking newer foreground work', async () => {
+    const ui = session(), view = paper()
+    const sheet = document.createElement('section')
+    view.thread.className = 'thread'
+    view.thread.querySelector('header')!.innerHTML = '<span class="work-status"></span>'
+    sheet.append(view.thread)
+    const label = sheet.querySelector('.work-status')!
+    const flow = chatFlow({ sheet, log: view.page.parentElement!, paper: view.page })
+    const target = { novelId: 'book', novelTitle: '灯塔', sessionId: 'session', title: '开场' }
+    const task = (status: 'running' | 'queued' | 'done' | 'withdrawn' | 'attention' | 'pending'): InkTurn => ({
+      id: 'delegate', at, reply: { text: '交办状态', status: true, component: { kind: 'task', target, by: '小墨', status } },
+    })
+    const draw = () => {
+      const thread = ui.current()
+      view.draw(thread)
+      flow.work(thread.work)
+      return label.textContent
+    }
+    await ui.publish(task('queued'))
+    expect(draw()).toBe('创作任务排队中')
+    await ui.publish(task('running'))
+    expect(draw()).toBe('创作任务执行中')
+    expect(view.page.textContent).not.toContain('交办状态')
+    expect(view.page.querySelector('.ink-notice,.jump')).toBeNull()
+    expect(ui.current().pending).toBeUndefined()
+    expect(view.page.querySelector('.waiting,.ink-receipt')).toBeNull()
+    ui.send('新消息')
+    expect(draw()).toBe('')
+    const chat = { ...ui.echo(0), modelReadAt: at }
+    await ui.publish(task('running'), chat)
+    expect(draw()).toBe('正在思考')
+    expect(view.page.querySelectorAll('.waiting i')).toHaveLength(3)
+    await ui.publish(task('running'), ui.echo(0, '收到。'))
+    await act(async () => ui.requests[0].done({ text: '收到。' }))
+    expect(draw()).toBe('创作任务执行中')
+    for (const status of ['done', 'withdrawn', 'attention', 'pending'] as const) {
+      await ui.publish(task(status))
+      expect(draw()).toBe('')
+      expect(view.page.querySelector('.waiting')).toBeNull()
+    }
+    await ui.publish(task('running'))
+    expect(draw()).toBe('创作任务执行中')
+    ui.change('other')
+    expect(draw()).toBe('')
+    flow.dispose()
+    view.close()
+  })
+
+  it('never promotes a background watch, reminder or a silent non-user thinking row to foreground work', async () => {
+    const ui = session(), view = paper()
+    for (const kind of ['watch', 'reminder', 'thinking'] as const) {
+      await ui.publish({ id: kind, at, pending: true, reply: { text: '' },
+        activity: { kind, state: 'running', title: '', summary: '', steps: [] } })
+      view.draw(ui.current())
+      expect(ui.current().work).toBe('')
+      expect(view.page.querySelector('.waiting,.ink-receipt')).toBeNull()
+    }
+    view.close()
+  })
+
   it('snapshots the real popup, sheds workspace bindings on expansion, and uses the new page on return', () => {
     vi.stubGlobal('innerWidth', 390)
     const ui = session()
@@ -602,7 +718,7 @@ it('keeps recovered chat unread before the real receipt and shows only one bubbl
     activity: { kind: 'thinking', state: 'running', title: '正在思考', summary: '正在思考', steps: [] } }
   await ui.publish(sending)
   view.draw(ui.current())
-  expect(view.page.querySelector('.ink-receipt')?.textContent).toContain('已送达')
+  expect(view.page.querySelector('.ink-receipt')?.textContent).toContain('已发送')
   expect(view.page.querySelector('.waiting')).toBeNull()
   const read = { ...sending, modelReadAt: at }
   await ui.publish(read)

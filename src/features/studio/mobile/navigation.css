@@ -10,7 +10,6 @@ html:where([data-studio-pocket]) body .studio-workspace:has(>[data-mobile-page])
  display:inline-flex;align-items:center;justify-content:center;text-align:center;background:var(--ink-card);border-radius:50%;height:var(--ink-hit);width:var(--ink-hit);
  color:var(--ink-primary);padding:0;box-shadow:inset 0 0 0 1px rgba(var(--ink-frame-rgb),.83);transition:transform .22s var(--ink-speed),background-color .18s;flex:none}
 :where(html[data-studio-pocket]) [data-mobile-page] [data-studio-region="mobile-header"]>div>button svg{width:23px;height:23px;stroke-width:1.8}
-:where(html[data-studio-pocket]) [data-mobile-page] [aria-label="创作视图"].studio-mobile-tabs{visibility:hidden;pointer-events:none}
 :where(html[data-studio-pocket]) [data-mobile-page] [data-studio-region="mobile-header"]>div>span,
  :where(html[data-studio-pocket]) [data-mobile-page] [data-studio-region="mobile-header"] h1{font-size:18px;font-weight:510}
 :where(html[data-studio-pocket]) :is([data-mobile-page=assistant]:where(:not([data-native-primary-panes])),:where([data-native-primary-panes] .studio-mobile-tab-page)[data-page=assistant]) [data-studio-region="mobile-header"] [aria-label="退出创作区"]{visibility:hidden}

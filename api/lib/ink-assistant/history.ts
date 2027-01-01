@@ -1,6 +1,7 @@
-import type { InkReply, InkTurn } from '../../../shared/contracts/ink-assistant.js'
+import type { InkReply, InkTarget, InkTurn } from '../../../shared/contracts/ink-assistant.js'
 import { confirmedShelfReads, recordReadTools } from './read-policy.js'
 import { protectedCopy } from './disclosure.js'
+import { serviceReceipt } from './memory-context.js'
 import { describeActivity } from './activity.js'
 import { sourceKey, type Source } from './catalog-access.js'
 import type { RecordEntry } from './store.js'
@@ -20,7 +21,7 @@ export type Readable = {
   assets?: Set<string>
 }
 
-const inaccessible: InkReply = { text: '这里引用的内容已经变更，或是暂时无法查看。' }
+const inaccessible: InkReply = { status: true, text: '这里引用的内容已经变更，或是暂时无法查看。' }
 
 type HistoryAccess = Pick<StudioBridge, 'readable'> & Partial<Pick<StudioBridge, 'contextRefLabels' | 'accountAllowed' | 'communityReadable' | 'memoryAccess'>>
 
@@ -76,10 +77,19 @@ async function privateAccess(studio: HistoryAccess, owner: string, records: Reco
   return { allowed, labels }
 }
 
+export function withSessionShortcut(speech: InkReply, target: InkTarget): InkReply {
+  if (speech.status || !speech.text.trim() || speech.component || speech.sticker || speech.delivery) return speech
+  const { novelId, sessionId, title } = target
+  if (speech.links?.some(l => l.kind === 'session' && l.sessionId === sessionId && l.novelId === novelId && l.below)) return speech
+  const links = speech.links?.filter(l => l.kind !== 'session' || l.sessionId !== sessionId) ?? []
+  return { ...speech, links: [...links,
+    { kind: 'session', novelId, sessionId, title, label: '查看「' + title + '」', below: true }] }
+}
+
 // Persisted UI is a snapshot, never a permission. Resolve one page in
 // batches. Preserve the cursor without exposing the original turn.
 export async function readableTurns(studio: HistoryAccess, owner: string, records: RecordEntry[],
-  activity?: { active: ReadonlySet<string>; now?: number; version?: number; latest?: string }, purpose: 'display' | 'context' = 'display'): Promise<InkTurn[]> {
+  activity?: { active: ReadonlySet<string>; grants?: { id: string }[]; now?: number; version?: number; latest?: string }, purpose: 'display' | 'context' = 'display'): Promise<InkTurn[]> {
   const { allowed, labels } = await privateAccess(studio, owner, records, purpose === 'display')
   const refs: ReadSet = { books: new Set(), sessions: new Set(), chapters: new Set() }
   for (const row of records) {
@@ -101,6 +111,7 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
       if (link.kind === 'chapter') refs.chapters.add(link.chapterId)
     }
     const card = row.turn.reply.component
+    if (card?.kind === 'picture' && card.applied) refs.books.add(card.applied.novelId)
     if (card?.kind === 'books') card.options.forEach(b => refs.books.add(b.id))
     if (card?.kind === 'target') card.options.forEach(t => refs.sessions.add(t.sessionId))
     if (card?.kind === 'task') refs.sessions.add(card.target.sessionId)
@@ -119,7 +130,8 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
     if (labels.has(row)) turn.contextLabels = labels.get(row)
     const masked = { at: turn.at, id: turn.id, reply: inaccessible }
     if (hidden || !allowed(row) || (scope && !allow?.books.has(scope))) return masked
-    if (row.accountContext && protectedCopy(turn.reply.text, row.verifiedReward === true)) return masked
+    if (row.accountContext && (protectedCopy(turn.reply.text, row.verifiedReward === true) ||
+        turn.reply.statusText && protectedCopy(turn.reply.statusText, row.verifiedReward === true))) return masked
     if (turn.reply.component?.kind === 'task' && turn.reply.component.result?.summary && protectedCopy(turn.reply.component.result.summary)) return masked
     for (const link of turn.reply.links ?? []) {
       if ('novelId' in link && link.novelId && !allow?.books.has(link.novelId)) return masked
@@ -141,6 +153,22 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
       }
     }
     const card = turn.reply.component
+    // Never infer authorship from wording or plain formatting. Stored
+    // letters and model replies can also be verbatim text.
+    if (turn.reply.text && !turn.reply.delivery && !turn.reply.status && serviceReceipt(row)) {
+      turn.reply = { ...turn.reply, status: true }
+    }
+    // Older button receipts bundled program-authored copy with the result.
+    // Only a conversational tool turn can own its own generated prose.
+    if (card?.kind === 'applied' && row.trace?.kind === 'apply-cover' && turn.reply.plain) {
+      turn.reply = { text: '', status: true, component: card }
+    }
+    if (card?.kind === 'picture') {
+      if (card.applied && (card.applied.novelId !== scope || !allow?.books.has(card.applied.novelId))) return masked
+      if (activity && card.revokeGrant && !activity.grants?.some(g => g.id === card.revokeGrant)) {
+        turn.reply = { ...turn.reply, component: { ...card, revokeGrant: undefined } }
+      }
+    }
     if (card?.kind === 'task' && allow?.sessions.get(card.target.sessionId) !== card.target.novelId) return masked
     if (card?.kind === 'session' && allow?.sessions.get(card.sessionId) !== card.novelId) return masked
     if ((card?.kind === 'applied' || card?.kind === 'book') && !allow?.books.has(card.novelId)) return masked
@@ -184,21 +212,21 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
         card?.kind === 'draftBook' && (stale || !row.confirmBookTitle || !Number.isFinite(created) || now < created || now - created > 300000) ||
         card?.kind === 'authorModel' && (!row.authorModelOffer || row.authorModelOffer.owner !== owner ||
           row.authorModelOffer.turnId !== turn.id || row.authorModelOffer.deadline <= now))) {
-      return { ...turn, reply: { text: '这条确认已过期，请重新发起预览。', plain: true } }
+      return { ...turn, reply: { status: true, text: '这条确认已过期，请重新发起预览。', plain: true } }
     }
     if (card?.kind === 'communitySend' && (!row.communitySendOffer || row.communitySendOffer.owner !== owner ||
         row.communitySendOffer.turnId !== turn.id || row.communitySendOffer.deadline <= (activity?.now ?? Date.now()))) {
-      return { ...turn, reply: { text: '发送预览已过期，请重新核对后再发送。', plain: true } }
+      return { ...turn, reply: { status: true, text: '发送预览已过期，请重新核对后再发送。', plain: true } }
     }
     if (card?.kind === 'profileAvatar' && (stale || !row.profileAvatarOffer || row.profileAvatarOffer.owner !== owner ||
         row.profileAvatarOffer.turnId !== turn.id || row.profileAvatarOffer.deadline <= (activity?.now ?? Date.now()))) {
-      return { ...turn, reply: { text: '头像预览已过期，请重新选择图片。' } }
+      return { ...turn, reply: { status: true, text: '头像预览已过期，请重新选择图片。' } }
     }
     if (card?.kind === 'books') {
       const options = card.options.filter(b => allow?.books.has(b.id))
       if (!options.length) return masked
       if (activity && row.choice && (row.choice.used || row.choice.deadline <= (activity.now ?? 0))) {
-        return { ...turn, reply: { text: turn.reply.text } }
+        return { ...turn, reply: { text: turn.reply.text, ...(turn.reply.status && { status: true }) } }
       }
       return { ...turn, reply: { ...turn.reply, component: { ...card, options } } }
     }
@@ -222,6 +250,58 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
   if (purpose === 'display') {
     // Both rows already passed ownership and permission projection. Never
     // expose a link to a masked parent or revive a masked child.
+    const byId = new Map(records.map((record, index) => [record.turn.id, index]))
+    for (const [index, row] of records.entries()) {
+      // A confirmation is a button, not an authored message. Restore its
+      // request only from a reciprocal, same-epoch, visible decision. Never
+      // look up an absent page or expose private trace identifiers.
+      const decision = row.trace?.decision
+      const work = projected[index].activity
+      if (work?.steps[0]?.nonNavigable && decision?.state === 'confirmed') {
+        const origin = byId.get(decision.originId)
+        const offer = byId.get(decision.offerId)
+        const source = offer !== undefined && (records[offer].turn.resultOf ?? records[offer].turn.id)
+        const proposal = source ? byId.get(source) : undefined
+        if (origin !== undefined && offer !== undefined && proposal !== undefined &&
+            records[proposal].actionConsumedBy === row.turn.id &&
+            (records[proposal].actionSource ?? records[proposal].turn.id) === decision.originId &&
+            [origin, offer, proposal].every(i => records[i].epoch === row.epoch && projected[i].reply !== inaccessible) &&
+            projected[origin].message) {
+          work.requestId = projected[origin].id
+          delete work.steps[0].nonNavigable
+        }
+      }
+      const source = row.confirmedAction && byId.get(row.confirmedAction.source)
+      // A delayed result can be delivered at the tail after intervening
+      // chat. Follow only the reciprocal result reference on this operation.
+      const tail = row.answeredBy && byId.get(row.answeredBy)
+      const result = typeof tail === 'number' && projected[tail].resultOf === row.turn.id &&
+        records[tail].epoch === row.epoch ? projected[tail] : projected[index]
+      const task = result.reply.component
+      if (source === undefined || projected[index].reply === inaccessible || task?.kind !== 'task' || records[source].actionConsumedBy !== row.turn.id ||
+          records[source].epoch !== row.epoch || projected[source].reply === inaccessible) continue
+      if (work?.steps[0]?.nonNavigable && row.trace?.kind === 'studioConfirm' && projected[source].message) {
+        work.requestId = projected[source].id
+        delete work.steps[0].nonNavigable
+      }
+      const visible = byId.get(records[source].answeredBy ?? records[source].turn.id)
+      if (visible === undefined) continue
+      const speech = projected[visible].reply
+      projected[visible].reply = withSessionShortcut(speech, task.target)
+      // Reuse only the original message which already carries the link.
+      // A nearby chat or another job in the same session is not a match.
+      const spoken = records[source].actionOffer?.speechId
+      const indexOfReply = spoken ? byId.get(spoken) : visible
+      if (work?.requestId === projected[source].id && indexOfReply !== undefined) {
+        const response = projected[indexOfReply]
+        const authored = spoken ? records[indexOfReply].modelMessageOf === work.requestId :
+          indexOfReply === source || response.resultOf === work.requestId
+        if (authored && records[indexOfReply].epoch === row.epoch && response.reply.links?.some(link =>
+          link.kind === 'session' && link.below && link.novelId === task.target.novelId && link.sessionId === task.target.sessionId)) {
+          work.responseId = response.id
+        }
+      }
+    }
     const visibleParents = new Set(projected.filter(turn => turn.reply !== inaccessible &&
       (turn.message || turn.image || turn.attachmentNames?.length)).map(turn => turn.id))
     projected.forEach((turn, index) => {

@@ -1,3 +1,4 @@
+import { ToastContext } from '@/components/ui/toast-context'
 import { lazyPage } from '@/app/lazy-page'
 import { isHandheldUI } from '@/lib/handheld'
 import { useInkNotifications } from './use-ink-notifications'
@@ -5,7 +6,7 @@ import { useAgentNotifications } from '@/features/notifications/use-agent-notifi
 import { useForegroundNotice } from '@/features/notifications/use-foreground-notice'
 import { ForegroundNotice } from '@/features/notifications/ForegroundNotice'
 import { useAppliedReceipt } from './use-ink-receipts'
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
+import { Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { InkView } from '../../../shared/contracts/ink-assistant'
@@ -19,6 +20,7 @@ import { useInkDraftScope } from './thread/use-ink-draft'
 import { keepFailedChats } from './thread/ink-retry-cache'
 import { keepComposition } from './thread/draft-storage'
 import { useInspectorSession } from './thread/use-activity-panel'
+import { skinIds } from './motion/skins'
 
 const InkDock = lazyPage(() => import('./InkDock'))
 const InkPetDialog = lazyPage(() => import('./InkPetDialog'))
@@ -50,11 +52,18 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
     refetchInterval: query => query.state.data?.profile ? 120_000 : false,
     refetchIntervalInBackground: false,
   })
+  const notices = useContext(ToastContext)
   const refresh = useCallback((broadcast = false) => {
     if (!owner || feed.current?.owner !== owner) return
     void feed.current.sync.request()
     if (broadcast) channel.current?.postMessage('changed')
   }, [owner])
+  // The incoming epoch can remount InkChat before the command response arrives.
+  function resetComplete() {
+    if (!owner || feed.current?.owner !== owner) return
+    notices?.success('对话已重置。')
+    refresh(true)
+  }
   const updated = useCallback(({ inbox, epoch, version, profile, silence, quietOnce, profileTicket }: InkView) => {
     if (!owner || feed.current?.owner !== owner) return
     reader.current?.receive(inbox)
@@ -194,9 +203,15 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
   const draft = useInkDraftScope(owner, epoch, device)
   useEffect(() => keepFailedChats(draft.outbox, device), [draft, device])
   useLayoutEffect(() => keepComposition(draft, device), [draft, device])
-  const fish = identity.data?.profile?.look === 'fish'
+  const look = identity.data?.profile?.look ?? 'ink'
   // Same player across route and Shadow DOM changes, never across accounts or resets.
-  const portrait = useMemo<InkSessionState['portrait']>(() => ({ owner, epoch, fish, present }), [owner, epoch, fish, present])
+  const initialLook = useRef(look)
+  const portrait = useMemo<InkSessionState['portrait']>(() => ({ owner, epoch, look: initialLook.current, present }), [owner, epoch, present])
+  // Keep the live surface attached while its replacement artwork decodes.
+  useLayoutEffect(() => {
+    initialLook.current = portrait.look = look
+    portrait.current?.actor.select(skinIds[look])
+  }, [portrait, look])
   useLayoutEffect(() => () => {
     portrait.current?.dispose()
     portrait.current = undefined
@@ -218,7 +233,7 @@ export function InkSession({ children, owner }: PropsWithChildren<{ owner: strin
   }
   return <InkContext.Provider value={{
     owner, full, mini, novelId, situation, identity: identity.data, failed: identity.isError, pet, portrait, draft, unread: count, binding,
-    togglePet, setPet, open, leave, changeMini, viewed: inbox => { void reader.current?.viewed(inbox) }, refresh, updated,
+    togglePet, setPet, open, leave, changeMini, viewed: inbox => { void reader.current?.viewed(inbox) }, refresh, updated, resetComplete,
   }}>
     {children}
     <Suspense fallback={null}>

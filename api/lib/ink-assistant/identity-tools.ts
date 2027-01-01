@@ -20,10 +20,11 @@ import { communicationCapacityMessage, communicationChangeFits, isCommunicationP
 import { includeNoteSources, previousPersonalNote, recordOrigin, relevantNotes, personalLabels } from './memory-notebook.js'
 import { disclosureScope, metadataOnly, withoutWorkspace } from './reading.js'
 import { minimumChat } from './model.js'
-import { inkLookLabel, inkLookNames, inkLookOptions } from '../../../shared/ink-profile-look.js'
+import { inkLookCatalog, inkLookDescription, inkLookIds, inkLookLabel, inkLookNames, inkLookOptions, type InkLook } from '../../../shared/ink-profile-look.js'
+import { addressedText } from '../../../shared/ink-work-intent.js'
 import { privateUsage } from './private-usage.js'
 import { platformFacts, topics } from './product-context.js'
-import { failed, supplied, previous } from './personal-common.js'
+import { failed, supplied, suppliedText, previous } from './personal-common.js'
 import { inkTool, type InkTool, type ToolContext, type ToolResult } from './tool-contract.js'
 
 const empty = z.strictObject({})
@@ -69,8 +70,9 @@ async function selectedAgreement(ctx: ToolContext, selection: { agreementId: str
   return selection.index === undefined || agreements[selection.index - 1]?.id === actual.id && await ordinalAllowed(ctx)
 }
 const unavailable = () => failed('找不到唯一的授权对象，请重新查询')
-const profile = (ctx: ToolContext) => ({ ...ctx.tx.account.profile, defaultName: '小墨', alias: '小墨',
-  lookLabel: ctx.tx.account.profile && inkLookLabel(ctx.tx.account.profile.look) })
+const appearance = (look: InkLook) => ({ lookLabel: inkLookLabel(look), lookDescription: inkLookDescription(look) })
+const profile = (ctx: ToolContext) => ({ ...ctx.tx.account.profile, defaultName: '小墨', alias: '小墨', englishAlias: 'Moki',
+  ...(ctx.tx.account.profile && appearance(ctx.tx.account.profile.look)), lookCatalog: inkLookCatalog })
 
 async function resolveBook({ studio, owner, entry }: ToolContext, title: string) {
   if (!await studio.accountAllowed(owner, ['account_novels'])) return
@@ -202,17 +204,77 @@ export function setAssistantMemory(account: ToolContext['tx']['account'], enable
 
 const ambiguous = () => failed('本轮没有核实该对象的明确变更指令，未写入。区分公开账号、角色、会话和助理。只讨论时请自然回答，对象不明时请询问。')
 
-function changeProfile(ctx: ToolContext, field: 'name' | 'look', value: string, source?: string) : ToolResult {
+// Bind catalog values, never infer an operation. Keep whole English names
+// (e.g. "Chevoink" does not supply "ink") and standalone quoted labels only.
+function suppliedLooks(text: string) {
+  const { masked: original, quoted } = maskAuthorQuotations(text)
+  const masked = original.toLowerCase()
+  const words = new Set(masked.match(/[a-z0-9_]+/gu))
+  const scalars = quoted.filter(q => q.closed && q.kind === 'quotation' && masked.trim())
+    .map(q => text.slice(q.contentStart, q.contentEnd).trim().toLowerCase())
+  // "大肥鱼" must not consume the male variant's longer names.
+  const fish = inkLookNames('whale').reduce((s, label) => s.split(label).join('■'), masked)
+  return inkLookIds.filter(id => [id, ...inkLookNames(id)].some(label => {
+    const value = label.toLowerCase()
+    return scalars.includes(value) || (/^[a-z]+$/u.test(value) ? words.has(value) : (id === 'fish' ? fish : masked).includes(value))
+  }))
+}
+
+function lookWithheld(body: string) {
+  // Questions and refusals veto a proposed write only, never the conversation.
+  const { masked } = maskAuthorQuotations(body)
+  const text = masked.replace(/\s/gu, '')
+  return /[?？]$|(?:怎么样|好不好看|如何|[吗呢]|(?<!什)么)[呀啊]?[。!！]*$/u.test(text) ||
+    /(?:只(?:想|要|是|需)?(?:推荐|介绍|比较|问问|看看)|(?:别|不要|不用|无需|禁止|暂不|不许)(?:给我|帮我|真的|实际|马上|直接|再)?(?:切换|更换|替换|换|改形象|应用|穿上))/u.test(text)
+}
+
+// The calling model distinguishes a recommendation from an instruction.
+// Bind its two distinct pieces of evidence to this turn, never a previous offer.
+const delegationEvidence = z.strictObject({
+  choice: z.string().trim().min(1).max(6000).describe('本人授权你自主选择形象的连续原文'),
+  apply: z.string().trim().min(1).max(6000).describe('本人要求现在应用的另一段原文，不能用推荐、假设或询问代替'),
+})
+type Delegation = z.infer<typeof delegationEvidence>
+
+async function lookEvidence(ctx: ToolContext, body: string, look: InkLook, delegation?: Delegation) {
+  const named = suppliedLooks(body)
+  if (named.length && !named.includes(look)) return false
+  if (delegation) {
+    // Independent choice requires the author's current, unquoted authorization
+    // to both choose and apply. A previous suggestion cannot confer it.
+    const { choice, apply } = delegation
+    const first = body.indexOf(choice)
+    const second = body.indexOf(apply)
+    return companionValueBound(ctx, body, []) && choice !== apply && first >= 0 && second >= 0 &&
+      (first + choice.length <= second || second + apply.length <= first) &&
+      ctx.entry.tools?.steps.some(step => step.name === 'assistant_profile_get' && step.state === 'ok') === true
+  }
+  if (named.length) return true
+  if (!companionValueBound(ctx, body, [])) return false
+  // An ordinal can still choose one of the previous visible suggestions.
+  const prior = await previous(ctx)
+  return !!prior && prior.scope === ctx.entry.scope && !prior.noArchive && !prior.accountContext && !prior.communityPrivate &&
+    !prior.turn.reply.component && !prior.turn.reply.delivery && suppliedLooks(prior.turn.reply.text).includes(look)
+}
+
+async function changeProfile(ctx: ToolContext, ...[field, value, source, delegation]: ['name', string, string?] | ['look', InkLook, string?, Delegation?]): Promise<ToolResult> {
   const { account } = ctx.tx
   if (!account.profile) return unavailable()
   const before = account.profile[field]
   const nameChange = field === 'name'
   const target = nameChange ? '我（助理）的显示名' : '我（助理）的形象'
-  const data = { target, before, after: value, changed: before !== value }
+  const data = { target, before, after: value, changed: before !== value, ...(!nameChange && appearance(value)) }
   if (before === value) return { unchanged: true, data: { ...data, [field]: value } }
-  const values = nameChange ? [value] : [value, ...inkLookNames(value === 'fish' ? 'fish' : 'ink')]
-  if (source !== undefined ? !directCompanionDecision(ctx, source) || !companionValueBound(ctx, source, values) :
-      !matchesRequest(ctx, nameChange ? 'assistant_name' : 'assistant_look', value)) return ambiguous()
+  // A wake name alone supplies no decision, even if it is a valid look label.
+  // Preserve the complete author message for source and version checks.
+  const raw = ctx.action.text.trim()
+  const body = addressedText(raw, '')
+  if (!body || delegation && !source || !nameChange && lookWithheld(body)) return ambiguous()
+  if (nameChange && body !== raw && suppliedText(raw, value) && !suppliedText(body, value)) return ambiguous()
+  if (source !== undefined) {
+    if (!directCompanionDecision(ctx, source)) return ambiguous()
+    if (nameChange ? !companionValueBound(ctx, body, [value]) : !await lookEvidence(ctx, body, value, delegation)) return ambiguous()
+  } else if (!matchesRequest(ctx, nameChange ? 'assistant_name' : 'assistant_look', value)) return ambiguous()
   const revision = contextRevision(account)
   settings(account, { kind: 'profile', version: account.version, ...account.profile, [field]: value }, ctx.now)
   account.memoryRevision = revision
@@ -236,7 +298,7 @@ export function directCommunicationPreference(ctx: ToolContext, args: object) {
 }
 
 export const identityTools: InkTool[] = [
-  inkTool('assistant_profile_get', '伙伴', '查询自己的真实当前名字、默认名和外观；用空对象参数 {}，lookLabel 是当前外观中文名，不是新的身份。', empty, 'read', ctx => ({ data: profile(ctx) })),
+  inkTool('assistant_profile_get', '伙伴', '查当前助理昵称、形象及全部可选形象。列举、介绍、比较、推荐、自选前用 {} 读取。lookLabel 是当前外观，lookCatalog 每行依次为 ID、正式名、别名及介绍。按正式名列全，不重复计算别名。按真实设定说明理由，外观不改变身份。', empty, 'read', ctx => ({ data: profile(ctx) })),
   inkTool('assistant_profile_update', '伙伴', '本人明确要求时直接改助理显示名，默认名小墨。包含清楚选定刚才本人候选名，无须再确认；source 传当前本人完整原话。所指不清自然询问，只讨论时不调用。以实际结果回复。', z.strictObject({
     name, source: decisionSource,
   }), 'write', async (ctx, patch) => {
@@ -249,9 +311,10 @@ export const identityTools: InkTool[] = [
     }
     return changeProfile(ctx, 'name', patch.name, patch.source)
   }),
-  inkTool('assistant_look_update', '伙伴', '本人明确要求时直接切换助理形象，无须再确认。' + inkLookOptions + '，只改外观，不改名字或人格。source 为当前本人完整原话。', z.strictObject({
-    look: z.enum(['ink', 'fish']), source: decisionSource,
-  }), 'write', (ctx, { look, source }) => changeProfile(ctx, 'look', look, source)),
+  inkTool('assistant_look_update', '伙伴', '本人明确要求立即换装才执行，不改名字、人格和记忆。指定形象按别名选择，系列有多个版本且所指不明先询问。授权你自选并换上时，结合本人要求和你的设定从 assistant_profile_get 目录选一个合适形象，传 delegation 并实际执行。仅推荐、比较或询问不调用。成功后说出正式名和自选理由，失败不得声称换好。' + inkLookOptions, z.strictObject({
+    look: z.enum(inkLookIds), source: decisionSource,
+    delegation: delegationEvidence.optional().describe('仅自主选换填写，两段原话不得重叠。先读取目录，source 仍传本轮全文。仅推荐不授权。'),
+  }), 'write', (ctx, { look, source, delegation }) => changeProfile(ctx, 'look', look, source, delegation)),
   inkTool('user_address_preference_update', '伙伴', '助理今后私下如何称呼用户。只改用户的私人称呼，不改助理名字或账号昵称。', z.strictObject({ name }), 'write',
     (ctx, { name }) => {
       const { account } = ctx.tx
@@ -596,15 +659,24 @@ export const identityTools: InkTool[] = [
     async (ctx, { agreementId, index, selectedText }) => await selectedAgreement(ctx, { agreementId, index, selectedText })
       ? agreement(ctx, { kind: 'cancel', version: ctx.tx.account.version, agreementId }) : unavailable()),
   letterTool,
-  inkTool('assistant_contact_policy', '提醒关注', '本人要求设置主动作品建议的时机时，准备全账号确认卡。paused 暂停，standard 普通，adaptive 经确认后使用近两周站内聊天时段。不能代替准时提醒、私人记忆设置或静音。', z.strictObject({
-    mode: z.enum(['standard', 'paused', 'adaptive']),
-  }), 'confirm', async (ctx, { mode }) => {
+  inkTool('assistant_contact_policy', '提醒关注', '本人明确要求暂停全部主动作品建议用 paused 和 apply=true 直接生效。standard 恢复普通，adaptive 使用近两周站内聊天时段，开启联系和学习均需确认。不能代替准时提醒、私人记忆设置或静音。', z.strictObject({
+    mode: z.enum(['standard', 'paused', 'adaptive']), apply: z.literal(true).optional(),
+  }), 'confirm', async (ctx, { mode, apply }) => {
     const zone = ianaZone(ctx.action.zone)
     if (mode === 'adaptive' && (!zone || ctx.tx.account.assistantMemoryDisabled)) return failed('需要已开启的助理记忆和当前时区')
     const change = { kind: 'contact' as const, owner: ctx.owner, origin: ctx.entry.turn.id, mode,
       previous: ctx.tx.account.contact?.since, ...(mode === 'adaptive' && { zone }) }
     const { offer } = await import('./action-tools.js')
-    const { contactDetail } = await import('./contact-policy.js')
+    const { contactDetail, applyContact } = await import('./contact-policy.js')
+    if (apply) {
+      const account = ctx.tx.account
+      if (mode !== 'paused' || account.latestAuthorTurn !== ctx.entry.turn.id) return unavailable()
+      if (account.contact?.mode === mode) return { unchanged: true, data: { mode } }
+      const revision = contextRevision(account)
+      if (!applyContact(account, change, contactDetail(change), ctx.now)) return unavailable()
+      account.memoryRevision = revision
+      return { data: { mode, remindersChanged: false }, reply: { text: '主动作品建议已暂停', status: true } }
+    }
     return offer(ctx, change, '调整小墨主动联系', contactDetail(change))
   }),
   inkTool('assistant_silence', '提醒关注', '按本人明确决定调整免打扰；单项 daily 或 once 可传 apply=true 直接执行，无须确认。仅设置这一个通知时段，不改提醒内容或任务。全部恢复或旧流程生成确认卡。daily只改每日silence（零点起分钟、IANA时区），once只改临时once（毫秒时间戳），各传对应字段，null仅取消该项。两项分开调用。明确全部取消恢复跟随设备才用target=all和silence=null。', z.strictObject({

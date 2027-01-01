@@ -15,7 +15,6 @@ export function useComposerMotion({scope, invalid, sheet, editor, setSheet}:Opts
   activePlace.current=place
   const [editing,setEditing] = useState(false)
   const savedRange = useRef<Range>()
-  const lastHeight = useRef(0)
   const valid = !invalid && !sheet
   const pop = useStudioPresence(valid ? place : null, 186)
   const cancel = useCallback(() => {
@@ -31,13 +30,18 @@ export function useComposerMotion({scope, invalid, sheet, editor, setSheet}:Opts
     const reset=()=>{
       if (!isStudioPocketViewport() || document.querySelector('.ink-tools:not([data-pocket-parked]), #ink-studio-outlet:not([data-pocket-parked])')) cancel()
     }
+    // Rotation and unfolding can add more than a keyboard's height. Only
+    // dismiss the composer for a height-only visual viewport recovery.
+    let width = window.innerWidth
+    let height = window.visualViewport?.height ?? innerHeight
     const onResize=()=>{
       reset()
-      const height=window.visualViewport?.height ?? innerHeight
-      if (height>lastHeight.current+108 && editor.current===document.activeElement && !activePlace.current) editor.current?.blur()
-      lastHeight.current=height
+      const nextHeight = window.visualViewport?.height ?? innerHeight
+      if (width === window.innerWidth && nextHeight > height + 108 &&
+          editor.current === document.activeElement && !activePlace.current) editor.current?.blur()
+      width = window.innerWidth
+      height = nextHeight
     }
-    lastHeight.current=window.visualViewport?.height ?? innerHeight
     window.addEventListener('resize',reset)
     window.addEventListener('ink:tab',cancel)
     window.visualViewport?.addEventListener('resize',onResize)

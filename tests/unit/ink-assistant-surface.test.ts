@@ -6,6 +6,9 @@ import { inkCommand } from '../../shared/contracts/ink-assistant.js'
 import { bindInkTurn } from '../../src/features/studio/agent/ink-turn.js'
 import { decodePrivateArt, readArt, sealPrivateArt, undeliverableArt } from '../../api/lib/ink-assistant/private-art.js'
 
+const labels = vi.hoisted(() => vi.fn())
+vi.mock('../../api/lib/agent/context-refs.js', () => ({ contextRefLabels: labels }))
+
 const section = (body: string) => '<section><h3>第一章</h3>' + body + '</section>'
 const prepared = section('<form data-ink="draw"><textarea name="prompt">水墨江景</textarea><input name="shape" value="wide"></form>')
 const reminder = section('<form data-ink="remind"><textarea name="note">复核原文</textarea><input type="time" value="08:30"></form>')
@@ -156,5 +159,14 @@ describe('illustration storage', () => {
     expect(await readArt(tx, 'a', id, false)).toBeNull()
     sql.mockResolvedValueOnce([{ pixels: data.bytes, digest: data.digest, source }])
     expect(await readArt(tx, 'a', id, false)).toEqual(data.bytes)
+    const ref = { kind: 'novel' as const, id: 'book', offset: 0 }
+    const referenced = { ...source, contextRefs: [ref], turn: { ...source.turn, message: '按这部作品画封面' } }
+    try {
+      sql.mockResolvedValue([{ pixels: data.bytes, digest: data.digest, source: referenced }])
+      labels.mockResolvedValueOnce(new Map([[ref, '潮汐']])).mockResolvedValueOnce(new Map())
+      expect(await readArt(tx, 'a', id, false)).toEqual(data.bytes)
+      expect(labels).toHaveBeenCalledWith('a', [ref], tx)
+      expect(await readArt(tx, 'a', id, false)).toBeNull()
+    } finally { labels.mockReset() }
   })
 })

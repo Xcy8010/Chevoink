@@ -18,8 +18,8 @@ it('keeps approvals pending across old tabs, history reloads and upgrades withou
   expect(renderForClient(view, undefined)).toMatchObject({ turns: [{ reply: notice }] })
   expect(renderForClient(delta, '1')).toMatchObject({ changed: [{ reply: notice }] })
   expect(renderForClient(pending, undefined)).toMatchObject(notice)
-  expect(renderForClient(view, '2')).toBe(view)
-  expect(renderForClient(delta, '2')).toBe(delta)
+  expect(renderForClient(view, '2')).toEqual(view)
+  expect(renderForClient(delta, '2')).toEqual(delta)
   expect(renderForClient(pending, '2')).toBe(pending)
   expect(pending.component?.kind).toBe('communitySend')
   const greeting: InkReply = { text: '你好', component: { kind: 'greeting' } }
@@ -32,5 +32,14 @@ it('negotiates the same controls for sending, reconciling and both history paths
   await inkApi.view()
   await inkApi.checkHistory({ epoch: 1, items: [] })
   expect(request).toHaveBeenCalledTimes(4)
-  for (const [, init] of request.mock.calls) expect(init?.headers).toMatchObject({ 'X-Ink-Controls': '2' })
+  for (const [, init] of request.mock.calls) expect(init?.headers).toMatchObject({ 'X-Ink-Controls': '3' })
+})
+
+it('keeps the exact private approval visible in v2 tabs while v3 separates the receipt', () => {
+  const reply = { ...pending, statusText: '发给小海的内容：周五见' }
+  const expected = { text: pending.text + '\n\n' + reply.statusText, component: pending.component }
+  expect(renderForClient(reply, '2')).toEqual(expected)
+  expect(renderForClient(reply, '3')).toBe(reply)
+  expect(renderForClient(reply, undefined)).toMatchObject({ component: undefined, text: expect.stringContaining(reply.statusText) })
+  expect(reply.text).toBe(pending.text)
 })

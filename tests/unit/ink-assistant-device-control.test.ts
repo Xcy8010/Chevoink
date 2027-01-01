@@ -37,6 +37,34 @@ async function reserve(plan: DevicePlan = change) {
   return { ...f, request, claim, cancel, ticket, finish, origin, text }
 }
 
+it('marks an expired unclaimed device change as a service status, distinct from cancellation or an unknown grant', async () => {
+  const f = await reserve()
+  const initial = f.store.read().charges
+  f.state.now += 120001
+  const status = await f.boot().status('a', f.request.id, 0, f.origin.session)
+  const saved = f.store.read().entries.get(f.request.id)!
+  const current = (await f.boot().view('a')).turns.find(t => t.id === f.request.id)!
+  expect(current.reply.text).toContain('超时')
+  expect(current.reply.text).not.toContain('已取消')
+  expect(current.reply.status).toBe(true)
+  expect(status.status).toBe(true)
+  expect(saved.trace).toMatchObject({ error: 'timeout', replySource: 'system' })
+  expect(saved.deviceCancellation).toBeUndefined()
+  await f.store.locked('a', async tx => {
+    const legacy = (await tx.entry(f.request.id))!
+    delete legacy.turn.reply.status
+    delete legacy.trace!.replySource
+    await tx.save(legacy)
+  })
+  const legacy = (await f.boot().view('a')).turns.find(t => t.id === f.request.id)!
+  expect(legacy.reply).toEqual(current.reply)
+  expect(f.store.read().entries.get(f.request.id)!.turn.reply.status).toBeUndefined()
+  expect(saved.pendingDevice).toBeUndefined()
+  expect(saved.tools?.steps.at(-1)).toMatchObject({ state: 'failed', error: 'timeout' })
+  expect(await f.service.deviceControl('a', f.origin, f.claim)).toEqual({ state: 'unavailable' })
+  expect(f.store.read().charges).toEqual(initial)
+})
+
 it('withdraws an unclaimed plan exactly once without exposing or reissuing it', async () => {
   const f = await reserve()
   const view = await f.service.view('a', undefined, f.origin.session)
@@ -46,6 +74,7 @@ it('withdraws an unclaimed plan exactly once without exposing or reissuing it', 
   expect((await f.service.view('a', undefined, local('other').session)).cancellableDevice).toBeUndefined()
   const before = f.store.read().charges
   const responses = await Promise.all([f.cancel, f.claim, f.cancel].map(input => f.boot().deviceControl('a', f.origin, input)))
+  expect((await f.view()).turns.find(t => t.id === f.request.id)?.reply.status).toBe(true)
   expect(responses.map(r => r.state)).toEqual(['cancelled', 'cancelled', 'cancelled'])
   const row = f.store.read().entries.get(f.request.id)!
   expect(row.phase).toBe('done')

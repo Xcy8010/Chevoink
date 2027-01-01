@@ -37,6 +37,7 @@ export const studioDiscovery: OpenAIToolDefinition = {
 }
 
 export type StudioOffer = {
+  workTitle?: string
   deadline: number
   mode: StudioMode
   tool: string
@@ -133,12 +134,10 @@ export async function studioLookup(studio: StudioBridge, owner: string, entry: R
 
 // A prepared action has no execution receipt. Preserve the model's wording
 // unless it reports an effect which this pending offer could not have caused.
-export function proposalText(offer: StudioOffer, answer: string) {
+export function proposalText(answer: string) {
   const action = answer.replace(/[\s*_]/gu, '')
   const completed = /(?:已经?|刚刚|刚才).{0,24}(?:执行|处理|提交|交给|转交|转给|派发|发送|发给|排队|创建|建好|保存|合并|修订|修改|移到|生成|更新|交办|启动|完成|成功)|(?:交办|发过去|发给|提交|执行|处理|保存|合并|创建|改好|写好|弄好|做完|搞定|完成|开始)(?:好|完|成功)?了|(?:^|[，。！])(?:已完成|搞定|处理好了)|\b(?:done|completed|saved|merged|submitted|dispatched)\b/iu
-  if (!completed.test(action)) return answer
-  const destination = offer.newSession ? '《' + offer.target.novelTitle + '》的新会话' : '「' + offer.target.title + '」'
-  return '要把这条要求发给' + destination + '吗？'
+  return completed.test(action) ? '' : answer
 }
 
 export function offerLabel(offer: StudioOffer) {
@@ -168,7 +167,7 @@ export async function confirmedStudioDraft(studio: StudioBridge, owner: string, 
       now < Date.parse(source.turn.at) || now >= offer.deadline || offer.deadline > now + 300_000 || source.hidden ||
       source.phase !== 'done' || source.turn.reply.component?.kind !== 'studio' ||
       source.turn.reply.component.label !== offerLabel(offer) ||
-      offer.instruction && (!offerDetail(offer) || !source.turn.reply.text.endsWith(offerDetail(offer)))) return
+      offer.instruction && (!offerDetail(offer) || !(source.turn.reply.statusText ?? source.turn.reply.text).endsWith(offerDetail(offer)))) return
   const { mode, target, newSession } = offer
   const refs = writingRefs(source, target.novelId, prompt)
   if (!refs || !isDeepStrictEqual(offer.refs ?? [], refs) ||

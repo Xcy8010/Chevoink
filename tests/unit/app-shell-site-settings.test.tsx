@@ -30,6 +30,36 @@ function mount(content?: React.ReactNode, entries: NonNullable<React.ComponentPr
 beforeEach(()=>{vi.clearAllMocks();useShellStore.setState({authStatus:'guest',sessionUser:null,quickCreateOpen:false});vi.stubGlobal('ResizeObserver',class{observe(){}disconnect(){}});vi.spyOn(window,'scrollTo').mockImplementation(()=>{});Object.defineProperty(HTMLElement.prototype,'scrollTo',{configurable:true,value:vi.fn()});mocks.request.mockResolvedValue(data())})
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals()})
 
+it.each([
+  ['Android ChevoinkApp/1.1.1', '/studio', false],
+  ['Android Mobile', '/community', false],
+  ['iPad', '/messages', false],
+  ['Mozilla/5.0 (Windows NT 10.0)', '/community', true],
+] as const)('keeps the offline row and its layout reservation together on %s', (agent, path, desktop) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+  mount(undefined, [path])
+  const shell = document.querySelector('[data-app-shell]')!
+  function check(visible: boolean) {
+    expect(!!screen.queryByText(/当前无网络连接/)).toBe(visible)
+    expect(shell.hasAttribute('data-site-offline')).toBe(visible)
+  }
+  try {
+    check(desktop)
+    online.mockReturnValue(true)
+    fireEvent(window, new Event('online'))
+    check(false)
+    online.mockReturnValue(false)
+    fireEvent(window, new Event('offline'))
+    check(desktop)
+  } finally {
+    // The query client also observes these browser events.
+    online.mockRestore()
+    fireEvent(window, new Event('online'))
+  }
+})
+
 it('tracks late safe-area padding without using the scaled rotation bounds', () => {
   let inset = 0
   let notify: (() => void) | undefined

@@ -159,6 +159,17 @@ export function noteContext(notes: Note[], text: string) {
   return result
 }
 
+// Follow-ups can carry a receipt without a trace. Older unclaimed
+// device timeouts only recorded the failed step and the timeout error.
+// Never classify a model's prose by its wording or its plain formatting.
+export function serviceReceipt(row: RecordEntry): boolean {
+  if (row.turn.reply.status || row.trace?.replySource === 'system' || row.trace?.replySource === 'tool_receipt' ||
+      row.notification === 'agreed' || row.approvalKey && row.watchId || row.completedRun ||
+      row.deviceCancellation || row.milestoneEvidence) return true
+  return row.phase === 'done' && !row.trace?.replySource && row.trace?.error === 'timeout' &&
+    !!row.tools?.steps.some(step => step.name === 'device_settings_apply' && step.state === 'failed' && step.error === 'timeout')
+}
+
 // Legacy scheduled notifications were not marked as dialogue context. Only
 // include a committed, visible mailbox delivery, not a draft or internal log.
 export function deliveredReminder(row: RecordEntry) {
@@ -171,9 +182,23 @@ export function reminderOutcome(row: RecordEntry) {
     (row.outcome === 'done' ? '这项历史提醒已触发并发送' : row.outcome === 'cancelled' ? '这项历史提醒已取消' : undefined)
 }
 
+export function quoteExcerpt(text: string) {
+  return text.length <= 1200 ? { text } :
+    { text: text.slice(0, 1200).replace(/[\uD800-\uDBFF]$/u, ''), 摘录: '仅有开头，缺失内容不可臆补' }
+}
+
+// Only a current, readable text exchange can supply verbatim material. Never
+// expand a private result, a system receipt, or an older turn behind a gap.
+export function draftSource(row: RecordEntry) {
+  return row.phase === 'done' && row.context && !row.hidden && !row.noArchive && !row.accountContext &&
+    !row.communityPrivate && !row.notification && !row.privateReceipt && !row.tools?.private &&
+    !row.memoryAccess && !row.globalMemory && !row.globalMemoryPrivate && !serviceReceipt(row) &&
+    !row.turn.reply.component && !row.turn.reply.delivery && !row.outputLimit
+}
+
 // The unabridged originals remain available for paging and deliberate recall.
 // Fit recent pairs independently of manuscript excerpts and the live question.
-export function recentPairs(rows: RecordEntry[]) {
+export function recentPairs(rows: RecordEntry[], verbatim = false) {
   const pairs = []
   let remaining = 1850
   for (let i = rows.length - 1; i >= Math.max(0, rows.length - 6) && remaining >= 110; i--) {
@@ -188,14 +213,21 @@ export function recentPairs(rows: RecordEntry[]) {
     remaining -= question.length
     const limit = Math.min(pairs.length === 0 ? 430 : 210, Math.floor(remaining / 2))
     const stamp = turn.message && Number.isFinite(Date.parse(turn.at)) ? '[' + new Date(turn.at).toISOString() + '] ' : ''
-    const message = stamp + compact(turn.message ?? '', limit - stamp.length)
+    // Keep an exhausted turn on the author's side. Never invent an
+    // assistant reply, treat it as a live order, or dispatch it on reopen.
+    const stopped = row.outputLimit && row.context && !turn.reply.text && turn.reply.delivery === 'unanswered' &&
+      turn.message && row.phase === 'done' && !row.hidden
+    const note = stopped ? '[历史请求达到输出上限，未交付正文，非新授权] ' : ''
+    const roomForText = (stopped ? remaining - 60 : limit) - stamp.length - note.length
+    const message = stamp + note + compact(turn.message ?? '', roomForText)
     // Independent messages are real past assistant deliveries, not current author
     // requests. Prefer the committed publication time; legacy rows have turn.at.
     const deliveredAt = turn.replyAt ?? turn.at
     const independent = !turn.message && !!row.replySequence && (deliveredReminder(row) || row.followUp)
     const published = independent && Number.isFinite(Date.parse(deliveredAt)) ? new Date(deliveredAt).toISOString() : undefined
-    const notice = deliveredReminder(row) ? '定时提醒已发送' : independent ? '此前已发送的助理消息' : undefined
-    const receipt = row.trace?.replySource === 'tool_receipt' || row.trace?.replySource === 'system'
+    const receipt = serviceReceipt(row)
+    const notice = deliveredReminder(row) ? '定时提醒已发送' :
+      independent ? receipt ? '操作状态' : '此前已发送的助理消息' : undefined
     const prefix = notice ? '[' + [published, notice].filter(Boolean).join('，') + '] ' :
       receipt && turn.reply.text ? '[操作状态] ' : ''
     const outcome = reminderOutcome(row)
@@ -207,7 +239,20 @@ export function recentPairs(rows: RecordEntry[]) {
     const answer = prefix + excerpt + compact(answerText, Math.max(3, room - excerpt.length)) + suffix
     remaining -= message.length + answer.length
     if (remaining < 0) break
-    pairs.push({ message, answer, emoji, question })
+    // Count the compact exchange against the ordinary history budget. At
+    // most one source may use separate foreground headroom, never an archive.
+    const expand = verbatim && i === rows.length - 1 && draftSource(row)
+    const body = expand && excerpt && turn.reply.text
+    const original = expand && !excerpt && turn.message && turn.message.length > roomForText
+    // Distinguish the recent full exchange from older excerpts even when
+    // a shorter rewrite now fits in the ordinary window. Only consider
+    // drafts which actually made it into this bounded history.
+    const longSource = draftSource(row) && (answerText.length > 430 || (turn.message?.length ?? 0) > 430)
+    pairs.push({
+      longSource, recentAnswer: !!(expand && turn.reply.text), original: !!original,
+      message: original ? stamp + turn.message : message,
+      answer: body ? prefix + answerText + suffix : answer, emoji, question,
+    })
   }
   return pairs.reverse()
 }

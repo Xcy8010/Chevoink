@@ -1,3 +1,4 @@
+import { messageEnter } from '@/lib/message-enter'
 import { ImagePlus, LoaderCircle, Send } from 'lucide-react'
 import { useEffect, useRef, type ChangeEvent, type KeyboardEvent } from 'react'
 
@@ -12,6 +13,7 @@ type ChatComposerProps = {
 
 /** 聊天输入区（X 私信风格）：+ 发图 | 无边框胶囊输入框（短文本不出现滚动条）| 圆形发送键 */
 export default function ChatComposer({ value, onChange, onSend, onPickImage, isSending }: ChatComposerProps) {
+  const enter = messageEnter()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -25,7 +27,7 @@ export default function ChatComposer({ value, onChange, onSend, onPickImage, isS
   }, [value])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (enter.sends(event.nativeEvent)) {
       event.preventDefault()
       if (value.trim() && !isSending) onSend()
     }
@@ -62,6 +64,7 @@ export default function ChatComposer({ value, onChange, onSend, onPickImage, isS
       ) : null}
       <textarea
         ref={textareaRef}
+        enterKeyHint={enter.mobile ? 'enter' : undefined}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={handleKeyDown}

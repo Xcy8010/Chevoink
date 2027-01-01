@@ -14,13 +14,13 @@ import type { messageActions } from '@/features/ink-assistant/thread/chat-action
 const at = '2026-12-28T14:00:00.000Z'
 const turn = (id: string): InkTurn => ({ id, at, message: id, reply: { text: '' } })
 const sent = (id: string) => ({ command: { epoch: 1, id, action: { kind: 'chat' as const, text: id } } })
-const panel = (phone: boolean) => {
+const panel = (phone: boolean, activity = false) => {
   const sheet = document.createElement('section')
   if (phone) sheet.dataset.inkPhone = 'true'
   const paper = document.createElement('div')
   sheet.append(paper)
   const actions = { replyTarget: vi.fn(), paint: vi.fn(), record: vi.fn(), forget: vi.fn() } as unknown as ReturnType<typeof messageActions>
-  const list = transcript(paper, actions, { act: vi.fn(), navigate: vi.fn(), photo: vi.fn(), end: vi.fn() })
+  const list = transcript(paper, actions, { activity, act: vi.fn(), navigate: vi.fn(), photo: vi.fn(), end: vi.fn() })
   return { list, paper }
 }
 
@@ -172,7 +172,7 @@ it.each([true, false])('uses only a live server row to show delivery, then the m
   const first = list.find(row.id)
   list.render([{ ...row, contextLabels: [] }], undefined, profile)
   expect(list.find(row.id)).toBe(first)
-  expect(status()).toBe(phone ? '已送达' : '已送达 ' + clock(new Date(at)))
+  expect(status()).toBe(phone ? '已发送' : '已发送 ' + clock(new Date(at)))
   const read = { ...row, modelReadAt: '2026-12-28T14:01:23.000Z' }
   list.render([read], undefined, profile)
   expect(status()).toBe(phone ? '已读' : '已读 ' + clock(new Date(read.modelReadAt)))
@@ -194,9 +194,9 @@ it('excludes unknown, withdrawn, stale and denied records and uses fresh retry a
   const retry = { ...original, resentAt: '2026-12-29T03:01:00.000Z', pending: true }
   const proof = admission({ turns: [retry] })
   expect(receiptFor([retry], retry.id, true, at)).toBeUndefined()
-  expect(receiptFor([{ ...retry, modelReadAt: at }], retry.id, true, proof.deliveredAt)?.label).toBe('已送达')
+  expect(receiptFor([{ ...retry, modelReadAt: at }], retry.id, true, proof.deliveredAt)?.label).toBe('已发送')
   expect(receiptFor([retry], retry.id, true, proof.deliveredAt)?.at).toBe(retry.resentAt)
-  expect(receiptFor([{ ...retry, pending: false, reply: { text: 'done' } }], retry.id, false, proof.deliveredAt)).toBeUndefined()
+  expect(receiptFor([{ ...retry, pending: false, reply: { text: 'done' } }], retry.id, false, proof.deliveredAt)?.label).toBe('已发送')
 })
 
 it.each([true, false].flatMap(phone =>
@@ -246,17 +246,17 @@ it.each([true, false])('starts normal chat dots only with its visible read recei
   expect(status()).toBeUndefined()
   render([sending])
   expect(awaiting()).toBe(false)
-  expect(status()).toContain('已送达')
+  expect(status()).toContain('已发送')
   render([read])
   expect(awaiting()).toBe(true)
   expect(status()).toContain('已读')
   render([reply])
   expect(awaiting()).toBe(false)
   render([read, { ...turn('next'), pending: true }], 'next')
-  expect(awaiting()).toBe(false)
+  expect(awaiting()).toBe(true)
   render([{ ...read, resentAt: '2026-12-29T00:00:00.000Z' }])
   expect(awaiting()).toBe(false)
-  expect(status()).toContain('已送达')
+  expect(status()).toContain('已发送')
   render([{ ...read, reply: { text: '', delivery: 'not-sent' }, pending: false }])
   expect(awaiting()).toBe(false)
   expect(status()).toBeUndefined()
@@ -306,7 +306,7 @@ it.each([true, false])('shows real pending read dots and renders the fast delive
   }
 })
 
-it.each([true, false])('stops the latest read dots immediately at its independent first response, without consuming a newer message (phone=%s)', phone => {
+it.each([true, false])('keeps one indicator through committed progress while matching only the latest receipt (phone=%s)', phone => {
   const { list, paper } = panel(phone)
   const read = { ...turn('parent'), pending: true, modelReadAt: at }
   const first = { id: 'first', at, modelMessageOf: read.id, reply: { text: '先回答一段。' } }
@@ -317,11 +317,13 @@ it.each([true, false])('stops the latest read dots immediately at its independen
   expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
   render([read, first])
   expect(list.find(read.id)).toBe(bubble)
-  expect(paper.querySelector('.waiting')).toBeNull()
+  expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
   expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已读')
   expect(paper.textContent).toContain(first.reply.text)
   render([read, next, first])
-  expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已送达')
+  expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已发送')
+  expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
+  render([{ ...read, pending: false }, next, first])
   expect(paper.querySelector('.waiting')).toBeNull()
   render([read, { ...next, modelReadAt: at }, first])
   expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
@@ -329,6 +331,44 @@ it.each([true, false])('stops the latest read dots immediately at its independen
   const resent = { ...read, resentAt: '2026-12-29T02:00:00.000Z', modelReadAt: '2026-12-29T02:00:01.000Z' }
   render([first, resent])
   expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
+  list.dispose()
+})
+
+it('keeps the activity receipt without fabricating typing on admission or direct actions', () => {
+  const { list, paper } = panel(false, true)
+  const sent = { ...turn('request'), pending: true }
+  const render = (row: InkTurn) => list.render([row], undefined, { nickname: '', version: 2, ...admission({ turns: [row] }) })
+  render(sent)
+  expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已发送')
+  expect(paper.querySelector('.waiting')).toBeNull()
+  render({ ...sent, modelReadAt: at, acknowledgement: '开始整理目录。' })
+  expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已读')
+  expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
+  render({ ...sent, message: undefined })
+  expect(paper.querySelector('.ink-receipt,.waiting')).toBeNull()
+  list.dispose()
+})
+
+it.each([true, false])('does not animate a previous drawing while checking an uncertain receipt (phone=%s)', phone => {
+  const { list, paper } = panel(phone)
+  const box = createInkOutbox('writer', 1)
+  const row: InkTurn = { ...turn('old'), modelReadAt: at, drawing: { root: 'old', rank: 0 },
+    activity: { kind: 'cover', state: 'running', title: '', summary: '', steps: [] },
+    reply: { text: '', delivery: 'unanswered', component: { kind: 'recheck' } } }
+  box.check(row.id)
+  const history = projectOutbox([row], new Map([[row.id, row]]), box.read())
+  list.render(history.rows, history.ephemeral, { nickname: '', version: 1, ...admission({ turns: [row] }) })
+  expect(paper.querySelector('.waiting,.ink-receipt')).toBeNull()
+  const live = { ...row, message: undefined, modelReadAt: undefined, pending: true }
+  list.render([live])
+  expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
+  list.render([{ ...live, reply: { text: '', component: { kind: 'recheck', request: 'old-id' } } }])
+  expect(paper.querySelector('.waiting')).toBeNull()
+  list.render([{ ...live, reply: { text: '', component: { kind: 'recheck' } } }])
+  expect(paper.querySelectorAll('.waiting i')).toHaveLength(3)
+  expect(paper.querySelector('.bubble.user,.ink-receipt')).toBeNull()
+  list.render([{ ...live, pending: false, reply: { text: '' } }])
+  expect(paper.querySelector('.waiting,.ink-receipt')).toBeNull()
   list.dispose()
 })
 

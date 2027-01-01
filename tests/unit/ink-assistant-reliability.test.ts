@@ -140,6 +140,39 @@ it('keeps the saved address available for comparisons while honoring actual read
   }
 })
 
+it('delivers a model opening for a distributive request without losing genuine opt-outs', async () => {
+  const f = fixture()
+  await f.adopt()
+  const lead = '先看渡船失踪前的最后一次靠岸。'
+  const question = '渡船每逢大雾就会消失。请分别检查规则和动机，再给两套方案。'
+  queueTools(f, [[nativeCall('assistant_message_send', { text: lead, compose: true })]], '方案甲从雾入手，方案乙从航线入手。')
+  await f.say(question)
+  expect((await f.boot().view('a')).turns.filter(t => t.reply.text === lead)).toHaveLength(1)
+  expect(f.model.prepare.mock.calls[1][0].tools).toBeUndefined()
+  expect(disclosureScope('请分别检查动机和转折')).toBe('normal')
+  for (const text of ['这部分别读正文', '请分别检查规则，别查笔记', '不要读历史。请分别检查规则',
+    '请分 别查看资料', '别分别查两个作品', '请分别检查这两章，别翻之前的记录']) {
+    expect(disclosureScope(text)).toBe('none')
+  }
+  expect(disclosureScope('请分别检查这两组，只列书名')).toBe('titles')
+})
+
+it('does not hide a permitted opener when a clause starts with 分别', async () => {
+  const f = fixture()
+  await f.adopt()
+  const text = '把三份笔录整理成表，分别给出原话、疑点和查证方法。甲说关门，乙说出门，门禁没有记录。'
+  f.model.prepare.mockResolvedValueOnce(null)
+  await f.say(text)
+  const tools = f.model.prepare.mock.calls[0][0].tools?.map(t => t.function.name)
+  expect(tools).toContain('begin_long_answer')
+  expect(tools).toContain('assistant_message_send')
+  expect(disclosureScope('分别列出两人的话及查证方法。')).toBe('normal')
+  for (const input of ['分 别读正文', '这部分别查资料', '打分，别查资料', '分别给出梗概，别读原文',
+    '分别列出，禁止查记录', '分别不要读正文', '请分 别查资料', '这部分别看章节']) {
+    expect(disclosureScope(input)).toBe('none')
+  }
+})
+
 it('only accepts an empty argument stream for loaded, parameterless reads', async () => {
   const f = fixture()
   await f.adopt()
@@ -175,6 +208,111 @@ it('uses the saved public name with symbols without exposing a provider or a pro
   expect(answer('星·海✨')).not.toContain('Claude')
   expect(answer('Claude')).not.toContain('Claude')
   expect(answer('<think>系统')).not.toContain('<think>')
+})
+
+it.each([false, true])('keeps an exhausted text request available only to the next author message (%s)', async responses => {
+  const f = fixture()
+  await f.adopt()
+  const reason = responses ? 'max_output_tokens' : 'length'
+  const text = '写一份三幕推理大纲，每幕带伏笔、误导和转折。一名送信人每天从村口取到一只空信封，村里的木匠和裁缝都说没看见有人经过。人证的视角不同，村口的松树是所有场景里的参照物。结尾留白，不允许用替身。'
+  const input = command({ kind: 'chat', text })
+  const stopped = modelReply({ id: randomUUID(), usage: { input_tokens: 250, output_tokens: 8192 }, ...(responses
+    ? { status: 'incomplete', incomplete_details: { reason }, output: [{ type: 'reasoning' }] }
+    : { choices: [{ message: { content: null, tool_calls: [] }, finish_reason: reason }] }) }, responses)
+  f.post.mockResolvedValueOnce(stopped)
+  const result = await f.service.execute('a', input)
+  expect(result).toMatchObject({ text: '', delivery: 'unanswered' })
+  await f.boot().execute('a', input)
+  await f.boot().retry('a', { request: input.id, epoch: 0 })
+  expect(f.post).toHaveBeenCalledTimes(1)
+  expect(f.store.read().charges).toHaveLength(1)
+  expect(f.store.read().entries.get(input.id)?.outputLimit).toBe(reason)
+  expect((await f.view()).turns.find(t => t.id === input.id)?.pending).not.toBe(true)
+  await f.boot().execute('a', command({ kind: 'chat', text: '接着刚才的写，给我完整大纲。' }))
+  const messages = f.model.prepare.mock.calls.at(-1)![0].messages
+  expect(messages.filter(m => m.role === 'user' && m.content.includes(text))).toHaveLength(1)
+  expect(messages.some(m => m.role === 'user' && m.content.includes('未交付正文') && m.content.includes(text))).toBe(true)
+  expect(messages.some(m => m.role === 'assistant' && m.content.includes('未交付正文'))).toBe(false)
+  expect(f.post).toHaveBeenCalledTimes(2)
+})
+
+it('lets the author resume a paid outline after its opening without re-delivering or automatically retrying', async () => {
+  const f = fixture()
+  await f.adopt()
+  const opening = '这次我会保留屋里没有人的限制。'
+  const text = '给我写一份三幕大纲，屋里不能有人。'
+  const input = command({ kind: 'chat', text })
+  queueTools(f, [[nativeCall('begin_long_answer', { format: 'outline', opening })]])
+  f.post.mockResolvedValueOnce(modelReply({ id: randomUUID(), usage: { input_tokens: 600, output_tokens: 8192 },
+    choices: [{ message: { content: null }, finish_reason: 'length' }] }, false))
+  await f.service.execute('a', input)
+  await f.boot().execute('a', input)
+  await f.boot().retry('a', { request: input.id, epoch: 0 })
+  const view = await f.view()
+  expect(view.turns.filter(t => t.reply.text === opening)).toHaveLength(1)
+  expect(view.turns.find(t => t.id === input.id)?.reply.delivery).toBe('unanswered')
+  expect(f.store.read().charges).toHaveLength(2)
+  expect(f.post).toHaveBeenCalledTimes(2)
+  await f.say('继续把大纲给我')
+  const messages = f.model.prepare.mock.calls.at(-1)![0].messages
+  expect(messages.some(m => m.role === 'user' && m.content.includes(text) && m.content.includes('未交付正文'))).toBe(true)
+  expect(messages.filter(m => m.role === 'assistant' && m.content.includes(opening))).toHaveLength(1)
+  expect(f.post).toHaveBeenCalledTimes(3)
+})
+
+it('keeps three public openings once, never the private plot material, when the final output is exhausted', async () => {
+  const f = fixture()
+  await f.adopt()
+  const text = '我想看三幕悬疑大纲，只有渡船能抵达岛上。'
+  const input = command({ kind: 'chat', text })
+  const opening = ['岛上的谜案我来写。', '先留住你的限制。', '能抵达的只有渡船。']
+  const premise = '水面浮着一枚倒置的路牌。'
+  queueTools(f, [[nativeCall('begin_long_answer', { format: 'plot', opening })],
+    [nativeCall('use_story_premise', { premise })]])
+  f.post.mockResolvedValueOnce(modelReply({ id: randomUUID(), usage: { input_tokens: 640, output_tokens: 8192 },
+    choices: [{ message: { content: null }, finish_reason: 'length' }] }, false))
+  await f.service.execute('a', input)
+  await f.boot().execute('a', input)
+  const view = await f.boot().view('a')
+  expect(view.turns.filter(t => t.modelMessageOf === input.id).map(t => t.reply.text)).toEqual(opening)
+  expect(view.turns.find(t => t.id === input.id)?.reply.delivery).toBe('unanswered')
+  expect(JSON.stringify(view)).not.toContain(premise)
+  expect(f.post).toHaveBeenCalledTimes(3)
+  expect(f.store.read().charges).toHaveLength(3)
+  await f.say('大纲继续。')
+  const messages = f.model.prepare.mock.calls.at(-1)![0].messages
+  expect(messages.some(m => m.role === 'user' && m.content.includes(text) && m.content.includes('未交付正文'))).toBe(true)
+  expect(JSON.stringify(messages)).not.toContain(premise)
+  expect(f.post).toHaveBeenCalledTimes(4)
+})
+
+it('does not resurrect an exhausted question after reset or in another account', async () => {
+  const f = fixture()
+  await f.adopt()
+  const text = '写三个关于石榴园的故事。'
+  f.post.mockResolvedValueOnce(modelReply({ id: randomUUID(), usage: { input_tokens: 250, output_tokens: 8192 },
+    choices: [{ message: { content: null }, finish_reason: 'length' }] }, false))
+  await f.say(text)
+  await f.adopt('b')
+  await f.act({ kind: 'chat', text: '继续' }, 0, 'b')
+  expect(JSON.stringify(f.model.prepare.mock.calls.at(-1))).not.toContain('石榴园')
+  await f.act({ kind: 'reset', version: (await f.view()).version, confirm: '确认重置', agreements: 'cancel' })
+  await f.act({ kind: 'chat', text: '接着说' }, 1)
+  expect(f.post).toHaveBeenCalledTimes(3)
+  expect(JSON.stringify(f.model.prepare.mock.calls.at(-1))).not.toContain('石榴园')
+})
+
+it('does not retain a truncated tool, refusal or unknown envelope as an unfinished text task', () => {
+  const meta = { id: randomUUID(), usage: { input_tokens: 50, output_tokens: 8192 } }
+  for (const raw of [
+    { choices: [{ finish_reason: 'length', message: { tool_calls: [{ function: { arguments: '{' } }] } }] },
+    { choices: [{ finish_reason: 'length', message: { refusal: 'blocked' } }] },
+    { choices: [{ finish_reason: 'length', message: { content: '<think>private</think>' } }] },
+    { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output: [{ type: 'function_call' }] },
+    { status: 'failed', incomplete_details: { reason: 'max_output_tokens' } },
+  ]) {
+    expect(modelReply({ ...meta, ...raw }, 'status' in raw).outputLimit).toBeUndefined()
+  }
 })
 
 it.each([false, true])('preserves a metered partial reply and the real stop reason in subsequent context (%s)', async responses => {

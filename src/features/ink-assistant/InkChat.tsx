@@ -121,6 +121,7 @@ function Chat({ phone: handheld, closing, parked = false }: ChatProps) {
     return () => document.removeEventListener('pointerdown', away, true)
   }, [pop, parked])
   const name = ink.identity?.profile?.name?.trim() || '小墨'
+  const look = ink.identity?.profile?.look ?? 'ink'
   const busy = !!thread.pending || thread.considering
   const { portrait } = ink
   useLayoutEffect(() => {
@@ -163,7 +164,7 @@ function Chat({ phone: handheld, closing, parked = false }: ChatProps) {
           {full && !phone && !activity && <button type="button" className="ib" id="return-studio" aria-label="返回创作区"
             onClick={() => { setPop(false); ink.leave() }}><ArrowLeft/></button>}
           <button className="identity" aria-label="查看伙伴资料" aria-expanded={drawer} onClick={() => toggle()}>
-            <span className="landing">{parked && <InkPortrait fish={ink.identity?.profile?.look === 'fish'} still/>}</span>
+            <span className="landing">{parked && <InkPortrait look={look} still/>}</span>
             <span className="title"><span className="name-row"><strong>{name}</strong><ChevronRight/></span><Status/></span>
           </button>
           <div className="tools">
@@ -208,7 +209,7 @@ function Chat({ phone: handheld, closing, parked = false }: ChatProps) {
         }}
           resume={() => { toggle(false); surface.current?.latest() }} edit={() => setEditor(true)} settings={settings} phone={phone}>
           <div className="person">
-            <span className="profilepic">{parked && <InkPortrait fish={ink.identity?.profile?.look === 'fish'} still/>}</span>
+            <span className="profilepic">{parked && <InkPortrait look={look} still/>}</span>
             <div className="person-title"><strong>{name}</strong>
               <button className="ib" id="rename" aria-label="编辑名字和形象" onClick={() => setEditor(true)}><PencilLine/></button>
             </div>

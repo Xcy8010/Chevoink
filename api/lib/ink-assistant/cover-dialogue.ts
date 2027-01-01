@@ -2,6 +2,7 @@ import type { InkAction, InkReply } from '../../../shared/contracts/ink-assistan
 import { inheritAccess, readableSource } from './history.js'
 import { validPreview } from './private-art.js'
 import { actionFailure, actionReceipt } from './run-trace.js'
+import type { Book } from './pictures.js'
 import type { ControlJournal, Journal, RecordEntry } from './store.js'
 import { currentCoverTarget } from './cover-proposal.js'
 import type { StudioBridge } from './workspace.js'
@@ -25,18 +26,25 @@ export async function updateCoverQuestion(tx: ControlJournal, entry: RecordEntry
 export const closedSelection = { text: '选书已结束。可在原图下点击「用作封面」重新选择。' }
 
 export async function coverDialogue(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
-  action: CoverAction & { currentBook?: string; exactTitle?: boolean }, now: number): Promise<InkReply | undefined> {
+  action: CoverAction & { currentBook?: string; exactTitle?: boolean; direct?: boolean }, now: number): Promise<InkReply | undefined> {
   const offer = action.kind === 'apply-cover' ? await tx.entry(action.offerId) : null
   const choice = offer?.choice
   const imageId = action.kind === 'choose-book' ? action.imageId : choice?.source
   if (!imageId) return
-  const source = await tx.entry(imageId)
+  const visible = await tx.entry(imageId)
+  const source = visible?.turn.resultOf ? await tx.entry(visible.turn.resultOf) : visible
+  if (!visible || visible.hidden || visible.epoch !== tx.account.epoch ||
+      visible !== source && (source?.answeredBy !== imageId || visible.turn.reply.component?.kind !== 'picture' ||
+        visible.turn.reply.component.url !== source.picture?.asset?.url || !await readableSource(studio, owner, visible))) return
   const asset = source?.picture?.asset
   if (!source || !asset || source.phase !== 'done' || source.epoch !== tx.account.epoch || !validPreview(asset)) return
   if (!await readableSource(studio, owner, source)) return
   entry.scope = source.scope
   inheritAccess(entry, [source])
   const target = source.picture?.coverTarget
+  const permissions = await tx.gallery.permissions?.()
+  if (permissions?.apply === 'deny') return { status: true, text: '当前权限不允许更换封面。' }
+  if (target && source.picture?.applied === target.id) return { text: '' }
   if (target && (source.scope !== target.id || !await studio.accountAllowed(owner, ['account_novels']) ||
       !await currentCoverTarget(tx.gallery, target))) return { text: '原作品、署名或权限已变更，封面未更换。' }
   if (action.kind === 'choose-book') {
@@ -53,26 +61,71 @@ export async function coverDialogue(tx: Journal, studio: StudioBridge, owner: st
       entry.choice = { source: imageId, books: [], deadline: now + 15 * 60000 }
       return { text: '未找到该作品。请输入完整书名。' }
     }
-    entry.choice = { source: imageId, books, deadline: now + 15 * 60000 }
     const book = books[0]
+    if (action.direct && books.length === 1 && (target || action.exactTitle && action.filter) &&
+        (entry.trace?.kind === 'choose-book' || permissions?.apply !== 'ask')) {
+      return assignCover(tx, studio, owner, entry, source, book)
+    }
+    const selectable = books.length > 1 && new Set(books.map(b => b.title)).size === books.length
+    entry.choice = { source: imageId, books, deadline: now + 15 * 60000, ...(selectable && { selectable: true }) }
     const text = books.length === 1
-      ? '待确认将这张图片设为《' + book.title + '》的封面。' + (book.public ? '作品已公开，确认后读者将看到新封面。' : '')
+      ? '《' + book.title + '》' + (book.public ? '作品已公开，确认后读者将看到新封面。' : '')
       : exact.length > 1 ? '存在同名作品。请先打开目标作品，再选择当前作品。'
       : '请选择作品或输入完整书名。'
-    return { text, plain: true, component: { kind: 'books', url: asset.url, ...(books.length > 1 && { askTitle: true }),
+    return { text, status: true, plain: true, component: { kind: 'books', url: asset.url, ...(books.length > 1 && !selectable && { askTitle: true }),
       options: books.map(b => ({ id: b.id, title: b.title, public: b.public, current: b.url })) } }
   }
 
   if (!offer || tx.account.coverQuestionId !== offer.turn.id || offer.epoch !== tx.account.epoch ||
-      !choice || choice.books.length !== 1 || choice.used ||
+      !choice || (choice.books.length !== 1 && !choice.selectable) || choice.used ||
       choice.deadline <= now || !await readableSource(studio, owner, offer)) return
-  const book = choice.books[0]
-  if (book.id !== action.novelId || target && (book.id !== target.id || book.title !== target.title || book.revision !== target.revision)) return
+  const book = choice.books.find(b => b.id === action.novelId)
+  if (!book || target && (book.id !== target.id || book.title !== target.title || book.revision !== target.revision)) return
+  return assignCover(tx, studio, owner, entry, source, book)
+}
+
+async function assignCover(tx: ControlJournal, studio: StudioBridge, owner: string, entry: RecordEntry, source: RecordEntry, book: Book): Promise<InkReply> {
+  const picture = source.picture
+  const asset = picture?.asset
+  if (!asset || !await studio.hasBook(owner, book.id) || !await studio.accountAllowed(owner, ['account_novels']) ||
+      await studio.access(owner)) return { status: true, text: '作品或权限已变更，封面未更换。' }
   const result = await tx.gallery.assign(asset, book)
-  if (result === 'set') actionReceipt(entry, 'cover-applied')
-  else actionFailure(entry, result === 'changed' ? 'conflict' : 'unavailable')
+  // A combined turn still owns the charged picture receipt. Its application
+  // is recorded separately on the picture, including when replacement fails.
+  if (entry !== source) {
+    if (result === 'set') actionReceipt(entry, 'cover-applied')
+    else actionFailure(entry, result === 'changed' ? 'conflict' : 'unavailable')
+  }
   if (result !== 'set') return { text: result === 'changed'
     ? '作品已更新，封面未更换。请重新对比。' : '图片不可用，封面未更换。' }
-  return { text: '《' + book.title + '》的封面已更新。原图已保留。', plain: true,
+  if (picture.coverTarget) {
+    picture.applied = book.id
+    const card = source.turn.reply.component
+    if (card?.kind === 'picture') {
+      card.applied = { novelId: book.id, title: book.title }
+      if (source.answeredBy) {
+        const mirror = await tx.entry(source.answeredBy)
+        if (mirror?.turn.resultOf === source.turn.id && mirror.turn.reply.component?.kind === 'picture') {
+          mirror.turn.reply.component.applied = card.applied
+          await tx.save(mirror)
+        }
+      }
+    }
+    await tx.save(source)
+  }
+  tx.studioChanged?.({ novelId: book.id, library: true })
+  return { text: '', status: true,
     component: { kind: 'applied', novelId: book.id, title: book.title, url: asset.url } }
+}
+
+export async function applyGeneratedCover(tx: ControlJournal, studio: StudioBridge, owner: string, entry: RecordEntry) {
+  const target = entry.picture?.coverTarget
+  const failed = '图片已保留，目标或权限变更，封面未更换。'
+  if (!target || target.id !== entry.scope || entry.version !== tx.account.version ||
+      !await currentCoverTarget(tx.gallery, target) || !await readableSource(studio, owner, entry)) return failed
+  const matches = (await tx.gallery.books(target.title, target.id, true)).filter(b =>
+    b.id === target.id && b.title === target.title && b.revision === target.revision)
+  if (matches.length !== 1) return failed
+  const result = await assignCover(tx, studio, owner, entry, entry, matches[0])
+  return result.component?.kind === 'applied' ? undefined : result.text || failed
 }

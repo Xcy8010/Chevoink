@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fixture, receipt } from './ink-assistant.fixture.js'
-import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
-import { nativeTools } from '../../api/lib/ink-assistant/tool-loop.js'
+import { discover, expectedFirstTools, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 
 describe('author language is interpreted by the main model, not routed by a keyword', () => {
   it.each([
@@ -11,7 +10,11 @@ describe('author language is interpreted by the main model, not routed by a keyw
     const f = fixture()
     await f.adopt()
     await f.say(text)
-    expect(f.model.prepare.mock.calls[0][0].tools).toEqual(nativeTools())
+    expect(f.model.prepare.mock.calls[0][0].tools).toEqual(expectedFirstTools())
+    if (text === '不要改你的名字，看看作品') {
+      expect(f.model.prepare.mock.calls[0][0].messages[1].content).toContain('本轮不读取作品、记忆或历史资料')
+      expect(f.studio.library).not.toHaveBeenCalled()
+    }
     expect(f.model.prepare.mock.calls[0][0].messages.at(-1)?.content).toBe(text)
     expect(f.store.read().account.profile?.name).toBe('小墨')
   })
@@ -31,7 +34,7 @@ describe('author language is interpreted by the main model, not routed by a keyw
     await f.act({ kind: 'chat', text, novelId: 'book', sessionId: 'thread' })
     expect(f.store.read().account.profile?.name).toBe('小墨')
     expect(f.studio.send).not.toHaveBeenCalled()
-    expect(f.model.prepare.mock.calls[0][0].tools).toEqual(nativeTools())
+    expect(f.model.prepare.mock.calls[0][0].tools).toEqual(expectedFirstTools())
   })
   it('does not block normal work merely because the request also mentions a protected account field', async () => {
     const f = fixture()
@@ -44,7 +47,7 @@ describe('author language is interpreted by the main model, not routed by a keyw
     expect(reply.links).toEqual([{ kind: 'settings', page: 'security' }])
     expect(f.studio.account).not.toHaveBeenCalled()
     expect(f.store.read().account.agreements).toHaveLength(1)
-    expect(f.model.prepare.mock.calls[0][0].tools).toEqual(nativeTools())
+    expect(f.model.prepare.mock.calls[0][0].tools).toEqual(expectedFirstTools())
   })
   it('does not send real credential bytes to the provider or expose a fabricated protected result', async () => {
     const f = fixture()

@@ -9,6 +9,14 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
+it('uses the empty field’s line height and padding without laying out a second element', () => {
+  const input = document.body.appendChild(document.createElement('textarea'))
+  input.style.cssText = 'line-height:26px;padding:2px 6px 3px'
+  const append = vi.spyOn(document.body, 'append')
+  expect(measureTextField(input, 172)).toEqual({ height: 31, top: 2, line: 26, padding: { top: 2, bottom: 3 } })
+  expect(append).not.toHaveBeenCalled()
+})
+
 it('measures in the editor shadow tree and leaves no draft behind', () => {
   const host = document.createElement('div')
   document.body.append(host)

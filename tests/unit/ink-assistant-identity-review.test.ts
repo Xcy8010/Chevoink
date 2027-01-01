@@ -125,7 +125,7 @@ it.each([oldLookup, newLookup, { data: { 提示: lookupHint, error: 'invalid_arg
     expect(reply.delivery).toBeUndefined()
     const stored = f.store.read().entries.get(input.id)
     expect(stored?.trace?.replySource).toBe('tool_receipt')
-    expect(stored?.turn.reply).toEqual({ text: lookupHint })
+    expect(stored?.turn.reply).toEqual({ text: lookupHint, status: true })
     expect(stored?.tools?.steps).toMatchObject([
       { name: 'ink_find', state: 'failed', readOnly: true, error: 'invalid' },
     ])

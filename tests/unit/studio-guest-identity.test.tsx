@@ -9,6 +9,7 @@ const openGuestStudio = () => render(<MemoryRouter initialEntries={['/studio']}>
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.restoreAllMocks()
   localStorage.removeItem('chevoink:guest-studio:introduction')
 })
 
@@ -26,6 +27,17 @@ it('keeps the writing assistant identity on the guest landing page, in the reply
   expect(within(thread).getAllByRole('heading').map(node => node.textContent))
     .toEqual(['构思大纲', '梳理人物和线索', '起草和改稿', '核对前后文'])
   expect(document.body.textContent).not.toContain('小墨')
+})
+
+it('keeps Enter in the guest draft on a wide mobile layout', () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 15)')
+  openGuestStudio()
+  const field = screen.getByRole('textbox', { name: 'Agent 提示词' })
+  expect(field.getAttribute('enterkeyhint')).toBe('enter')
+  fireEvent.change(field, { target: { value: '写到这里' } })
+  expect(fireEvent.keyDown(field, { key: 'Enter' })).toBe(true)
+  expect(fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true })).toBe(true)
+  expect(screen.queryByText('登录后使用墨域写作助手')).toBeNull()
 })
 
 it('identifies the same writing assistant at the sign-in prompt', () => {

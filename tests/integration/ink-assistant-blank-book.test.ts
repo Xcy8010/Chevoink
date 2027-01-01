@@ -49,7 +49,7 @@ describe.runIf(available)('只建书时复用 Studio 空白作品', () => {
       directReview(f, { name: 'novel_blank_create', args: { title: '春汛' } })
       create(f)
       const duplicate = await service.execute(owner, command({ kind: 'chat', text: '新建一本叫春汛的小说' }))
-      expect(duplicate.text).toContain('已有')
+      expect(duplicate.statusText).toContain('已有')
       expect(signal).toHaveBeenCalledTimes(1)
       expect(await db.user.findUniqueOrThrow({ where: { id: owner }, select: { novelCount: true } })).toEqual({ novelCount: 2 })
       expect(f.post).toHaveBeenCalledTimes(6)

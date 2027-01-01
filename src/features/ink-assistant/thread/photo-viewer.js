@@ -1,3 +1,4 @@
+import { messageEnter } from '../../../lib/message-enter.ts'
 import { isMobileClientPlatform as onPhonePlatform } from '../../../lib/desktop-app.ts'
 const touchLayout=()=>onPhonePlatform()||matchMedia('(max-width:767px)').matches
 import {icons} from './icons.js'
@@ -70,6 +71,8 @@ export function photoViewer({sheet,images,selected,trigger,onClose,onSend}){
  const upload=el('input');upload.type='file';upload.accept='image/png,image/jpeg,image/webp';upload.hidden=true
  const plus=button('photo-add','添加参考图','Plus')
  const field=el('textarea')
+ const enter=messageEnter()
+ if(enter.mobile)field.enterKeyHint='enter'
  field.placeholder='描述修改内容';field.setAttribute('aria-label',field.placeholder)
  field.rows=1;field.maxLength=1800
  const send=button('photo-send','发送修改要求','ArrowUp')
@@ -322,7 +325,7 @@ export function photoViewer({sheet,images,selected,trigger,onClose,onSend}){
  field.oninput=()=>{if(entry)entry.draft=field.value;inputSize()}
  field.onkeydown=e=>{
    if(touchLayout())return
-   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();composer.requestSubmit()}
+   if(enter.sends(e)){e.preventDefault();composer.requestSubmit()}
  }
  composer.onsubmit=async e=>{
    e.preventDefault()

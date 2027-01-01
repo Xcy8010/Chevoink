@@ -818,7 +818,45 @@ it('keeps category search outside the draft and inserts a creation marker at the
     [expect.objectContaining({kind:'create_style',id:'create_style',offset:3})])
 })
 
-it.each(['button', 'enter'] as const)('dismisses the Android keyboard immediately and does not restore focus after %s sends', async (method) => {
+it.each(['Mozilla/5.0 (Linux; Android 15; Tablet) ChevoinkApp/1.0.20', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)'])(
+  'keeps mobile Enter in the draft and sends the exact multiline prompt only on click (%s)', async ua => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua)
+    const onSend = vi.fn().mockResolvedValue(undefined)
+    render(<AgentComposer {...props()} onSend={onSend} />)
+    typeDraft('第一行第二行', 3)
+    const field = editor()
+    expect(field.getAttribute('enterkeyhint')).toBe('enter')
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 })
+    expect(useAgentStore.getState().composerDraft).toBe('第一行第二行')
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(useAgentStore.getState().composerDraft).toBe('第一行\n第二行')
+    fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true })
+    expect(useAgentStore.getState().composerDraft).toBe('第一行\n\n第二行')
+    expect(document.activeElement).toBe(field)
+    expect(onSend).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送' })) })
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend.mock.calls[0][0]).toBe('第一行\n\n第二行')
+  },
+)
+
+it.each(['insertLineBreak', 'insertParagraph'])('handles a mobile IME %s without keydown once', inputType => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android')
+  const input = props()
+  render(<AgentComposer {...input} />)
+  typeDraft('第一行第二行', 3)
+  const insert = () => fireEvent(editor(), new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }))
+  fireEvent.compositionStart(editor())
+  expect(insert()).toBe(true)
+  fireEvent.compositionEnd(editor())
+  expect(useAgentStore.getState().composerDraft).toBe('第一行第二行')
+  expect(insert()).toBe(false)
+  expect(useAgentStore.getState().composerDraft).toBe('第一行\n第二行')
+  expect(input.onSend).not.toHaveBeenCalled()
+})
+
+it('dismisses the Android keyboard immediately and does not restore focus after the send button', async () => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 15; Tablet) ChevoinkApp/1.0.20')
   let finish!: () => void
   const onSend = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
@@ -826,8 +864,7 @@ it.each(['button', 'enter'] as const)('dismisses the Android keyboard immediatel
   typeDraft('继续写作')
   const field = editor()
   expect(document.activeElement).toBe(field)
-  if (method === 'button') fireEvent.click(screen.getByRole('button', { name: '发送' }))
-  else fireEvent.keyDown(field, { key: 'Enter' })
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
   expect(onSend).toHaveBeenCalledTimes(1)
   expect(document.activeElement).not.toBe(field)
   await act(async () => { finish() })
@@ -840,7 +877,7 @@ it('preserves a failed Android send draft and lets the author refocus manually',
   const onSend = vi.fn().mockRejectedValue(new Error('fixture failed'))
   render(<AgentComposer {...props()} onSend={onSend} />)
   typeDraft('保留草稿')
-  await act(async () => { fireEvent.keyDown(editor(), { key: 'Enter' }) })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送' })) })
   expect(onSend).toHaveBeenCalledTimes(1)
   expect(useAgentStore.getState().composerDraft).toBe('保留草稿')
   expect(document.activeElement).not.toBe(editor())

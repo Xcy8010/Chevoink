@@ -1,11 +1,19 @@
+import { useSyncExternalStore } from 'react'
 import { ApiClientError } from '@/app/api-client'
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
 import { ReaderSkeleton } from '@/components/ui/Skeleton'
 import { useDevice } from '@/components/layout/device-context'
+import { isFoldLayout, isPhoneViewport, subscribeStudioViewport } from '@/lib/handheld'
 import ReaderDesktop from '@/features/reader/layouts/ReaderDesktop'
 import ReaderMobile from '@/features/reader/layouts/ReaderMobile'
 import ReaderTablet from '@/features/reader/layouts/ReaderTablet'
 import { useReaderState } from '@/features/reader/useReaderState'
+
+// The device context updates on the next animation frame. Read both predicates
+// together so folding back cannot briefly mount the tablet reader in between.
+const useImmersiveReader = () => useSyncExternalStore(
+  subscribeStudioViewport, () => isPhoneViewport() || isFoldLayout(), () => false,
+)
 
 /**
  * 阅读器入口：共享数据层 + 三端布局分发。
@@ -15,6 +23,7 @@ import { useReaderState } from '@/features/reader/useReaderState'
  */
 export default function ReaderPage() {
   const { device } = useDevice()
+  const immersive = useImmersiveReader()
   const state = useReaderState()
 
   const error = state.readerQuery.error
@@ -52,7 +61,9 @@ export default function ReaderPage() {
     )
   }
 
-  if (device === 'mobile') {
+  // Keep the same pager, paragraph anchor and immersive session while the
+  // cover opens into a foldable screen and crosses the tablet breakpoint.
+  if (device === 'mobile' || immersive) {
     return <ReaderMobile state={state} />
   }
 

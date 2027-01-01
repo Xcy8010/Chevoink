@@ -2,6 +2,7 @@ import { ChevronDown, ChevronLeft, MessageSquareMore } from 'lucide-react'
 import { useState, type CSSProperties } from 'react'
 
 import { cn } from '@/lib/utils'
+import { useFoldLayout } from '@/lib/handheld'
 import { useDesktopStudioLayout } from '@/features/studio/components/use-workspace-layout'
 import { useNativeSystemSurface } from '@/lib/useNativeSystemSurface'
 import { readInitialEditorColumns } from '@/features/studio/panel-widths'
@@ -335,6 +336,7 @@ const studioSkeletonInspectorTabs = ['work', 'context', 'changes', 'memory', 'sk
 
 export function StudioSkeleton() {
   const desktop = useDesktopStudioLayout()
+  const sideRail = useFoldLayout()
   const mobileSystemSurfaceRef = useNativeSystemSurface<HTMLDivElement>()
   const perspective = resolveStudioPerspective()
   const welcome = typeof window !== 'undefined' && !new URLSearchParams(window.location.search).has('session') && (
@@ -348,26 +350,16 @@ export function StudioSkeleton() {
       aria-busy="true"
       aria-label="创作区加载中"
     >
-      {/* 手机端：顶部双视图导航、实际任务控件与底部输入区。 */}
-      <div className={cn("min-h-0 flex-1 flex-col", desktop ? "hidden" : "flex")} data-studio-skeleton="mobile">
-        <div ref={mobileSystemSurfaceRef} className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--app-bg)] pl-[max(8px,var(--safe-left,0px))] pr-[max(8px,var(--safe-right,0px))] pt-[var(--safe-top,0px)]" data-studio-region="mobile-header">
-          <div className="grid h-14 grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2">
-            <div data-studio-nav-key="menu" className="grid size-11 place-items-center"><Skeleton className="size-5" /></div>
-            <div className="flex items-center justify-center gap-5" data-studio-region="mobile-view-navigation">
-              <div data-studio-nav-key="assistant" className="flex h-14 flex-col items-center justify-center gap-3"><Skeleton className="h-3.5 w-12 rounded-sm" /><Skeleton className="h-0.5 w-5 rounded-sm" /></div>
-              <div data-studio-nav-key="editor"><Skeleton className="h-3.5 w-10 rounded-sm" /></div>
-            </div>
-            <div data-studio-nav-key="exit" className="grid size-11 place-items-center"><Skeleton className="size-5" /></div>
+      <div className={cn("relative min-h-0 flex-1 flex-col", desktop ? "hidden" : "flex")} data-studio-skeleton="mobile" data-studio-rail={sideRail || undefined}>
+        <div ref={mobileSystemSurfaceRef} className="flex shrink-0 items-center justify-between gap-2 px-5 pb-3 pt-[max(15px,var(--safe-top,0px))]" data-studio-region="mobile-header">
+          <div data-studio-nav-key="menu"><Skeleton className="size-12 rounded-full" /></div>
+          <div className="flex items-center gap-6 rounded-full bg-[var(--surface-muted)] p-4" data-studio-region="mobile-task-header">
+            {[0, 1, 2].map(item => <Skeleton key={item} className="size-4 rounded" />)}
           </div>
         </div>
-        <div className="mx-auto flex h-11 w-full max-w-3xl shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] px-3" data-studio-region="mobile-task-header">
-          <Skeleton className="h-5 w-5 shrink-0 rounded-full" />
-          <Skeleton className="h-3 w-20" />
-          <span className="grid size-11 place-items-center"><Skeleton className="size-4" /></span>
-          <span className="ml-auto grid size-11 place-items-center"><Skeleton className="size-4" /></span>
-          <span className="grid size-11 place-items-center"><Skeleton className="size-4" /></span>
+        <div className="order-last flex shrink-0 items-center justify-evenly pb-[max(12px,var(--bottom-bar-inset,0px))] pt-3" data-studio-region="mobile-view-navigation">
+          {['assistant', 'editor', 'ink', 'tools'].map(key => <div key={key} data-studio-nav-key={key} className="grid size-12 place-items-center"><Skeleton className="size-5 rounded-full" /></div>)}
         </div>
-
         <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-hidden pb-[calc(16px_+_var(--bottom-bar-inset,0px))] pl-[calc(16px_+_var(--safe-left,0px))] pr-[calc(16px_+_var(--safe-right,0px))] pt-4" data-studio-region="mobile-conversation">
           {welcome ? <div className="flex-1 overflow-hidden"><StudioWelcomeSkeleton mobile /></div> : <>
           <div className="min-h-0 flex-1 space-y-5 overflow-hidden py-2">
@@ -383,7 +375,11 @@ export function StudioSkeleton() {
           </div>
 
           <StudioActivitySkeleton region="mobile-activity" /></>}
-          <StudioComposerSkeleton region="mobile-composer" />
+          <div data-studio-region="mobile-composer" aria-hidden="true" className="flex h-14 shrink-0 items-center justify-between rounded-full bg-[var(--surface-muted)] px-5">
+            <Skeleton className="size-5 rounded-full" />
+            <Skeleton className="h-3.5 w-1/3 max-w-44" />
+            <Skeleton className="size-5 rounded-full" />
+          </div>
         </div>
 
       </div>

@@ -3,7 +3,7 @@ import { command, fixture, origin, receipt, tariff } from './ink-assistant.fixtu
 import { nativeCall } from './ink-assistant-native.fixture.js'
 import { directReview } from './ink-assistant-direct.fixture.js'
 import { nominate } from './ink-assistant-device.fixture.js'
-import { conversationContext, fit, ProviderRefusal, type Draft } from '../../api/lib/ink-assistant/model.js'
+import { conversationContext, fit, ProviderRefusal, requestMessages, type Draft } from '../../api/lib/ink-assistant/model.js'
 import { cloudExecutionClockBytes, executionClockBytes, executionDraft } from '../../api/lib/ink-assistant/execution-clock.js'
 
 const iso = (at: number) => new Date(at).toISOString()
@@ -13,6 +13,40 @@ function facts(draft: Draft) {
 function systemClock(draft: Draft) {
   return JSON.parse(draft.messages[0].content.split('\n服务端运行事实：').at(-1)!)
 }
+
+it('budgets the live acknowledgement against server elapsed time without imposing a stop on writing', async () => {
+  const f = fixture()
+  await f.adopt()
+  const text = '想写一个同一天发生的三幕故事。'
+  f.post.mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('begin_long_answer', { format: 'outline', opening: ['我来搭三幕。'] })] })
+    .mockResolvedValueOnce(receipt('第一幕，门开。第二幕，风起。第三幕，门闭。'))
+  await f.say(text)
+  const [first, body] = f.model.prepare.mock.calls.map(([draft]) => draft)
+  const requestedAt = f.state.now
+  const packet = (elapsed: number, attemptAt?: number) => {
+    const timed = executionDraft(first, requestedAt + elapsed, { requestedAt, attemptAt })
+    const wire = requestMessages(timed)
+    expect(timed.maxOutput).toBe(8192)
+    expect(timed.tools).toHaveLength(15)
+    expect(timed.messages.at(-1)?.content).toBe(text)
+    expect(wire.slice(1, -1)).toEqual(timed.messages.slice(1, -1))
+    const event = JSON.parse(wire.at(-1)!.content)
+    expect(event.本条原文).toBe(text)
+    return event.首条回应目标剩余毫秒
+  }
+  expect(packet(0)).toBe(10_000)
+  expect(packet(750)).toBe(9250)
+  expect(packet(-1)).toBe(10_000)
+  expect(packet(30_000)).toBe(0)
+  expect(packet(30_000, requestedAt + 29_000)).toBe(9000)
+  const late = executionDraft(body, requestedAt + 32_000, { requestedAt })
+  expect(late.firstReplyMs).toBeUndefined()
+  expect(requestMessages(late)).toBe(late.messages)
+  expect(late.messages.at(-1)).toEqual({ role: 'user', content: text })
+  expect(late.maxOutput).toBe(8192)
+  expect(JSON.stringify(late.messages)).not.toContain('首条回应目标')
+  expect(f.post).toHaveBeenCalledTimes(2)
+})
 
 it('uses real server time and the real client zone for each ordinary and continuation provider request', async () => {
   const f = fixture()
@@ -29,7 +63,15 @@ it('uses real server time and the real client zone for each ordinary and continu
   expect(facts(first)).toMatchObject({ 当前时间: iso(start), 时区: 'Asia/Shanghai', 用户当地时间: '2026-12-18 23:59:59', 客户端: 'android' })
   expect(facts(next)).toMatchObject({ 当前时间: iso(start + 2000), 时区: 'Asia/Shanghai',
     用户当地时间: '2026-12-19 00:00:01', 原请求时间: iso(start), 客户端: 'android' })
-  expect(first.messages[0].content).toBe(next.messages[0].content)
+  // Isolate the clock from the legitimate change of tool phase. Changing
+  // time alone must leave each entire provider instruction byte-identical.
+  expect(executionDraft(first, start + 2000).messages[0]).toEqual(first.messages[0])
+  expect(executionDraft(next, start).messages[0]).toEqual(next.messages[0])
+  expect(first.messages[0].content).toContain('begin_long_answer')
+  expect(next.messages[0].content).not.toContain('begin_long_answer')
+  expect(next.messages[0].content).toContain('不再开场')
+  const stable = (draft: Draft) => fit(draft.messages, tariff, 5_000_000)!.messages[0]
+  expect(stable(first)).toEqual(stable(next))
   expect(f.store.read().account.profile).toEqual({ name: '小墨', look: 'ink' })
 })
 

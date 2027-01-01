@@ -21,6 +21,7 @@ export type InkSessionState = {
   leave: (keepMini?: boolean) => void
   viewed: (inbox: InkInbox) => void
   refresh: (broadcast?: boolean) => void
+  resetComplete?: () => void
   updated: (view: InkView) => void
   novelId?: string
   situation?: () => InkSituation

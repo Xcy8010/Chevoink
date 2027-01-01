@@ -1,0 +1,197 @@
+/* The system indicator and site navigation share one gutter. Fixed controls
+   inside the site frame use its bounds, including search and message inputs. */
+:is([data-app-shell], .standalone-frame)[data-fold-layout] {
+  --fold-edge: max(16px, var(--safe-right, 0px));
+  --fold-floor: max(16px, var(--bottom-bar-inset, 0px));
+  --fold-width: 60px;
+  --fold-gutter: calc(var(--fold-edge) + var(--fold-width) + 8px);
+  --fold-top: max(15px, var(--safe-top, 0px));
+  --fold-step: clamp(50px, 6.8dvh, 60px);
+  --fold-card: #f1f1f3;
+  --fold-secondary: #54565c;
+  --fold-shadow: inset 0 1px 0 #fff9, inset 0 -1px 0 #0001, inset 0 0 0 1px #00000010,
+    0 4px 16px #1b233011, 0 1px 3px #1b23300a;
+  --glass-lens: #13151b13;
+}
+.dark :is([data-app-shell], .standalone-frame)[data-fold-layout] {
+  --fold-card: #303030;
+  --fold-secondary: #c4c4c8;
+  --fold-shadow: inset 0 1px 0 #ffffff38, inset 0 -1px 0 #ffffff14, inset 0 0 0 1px #ffffff18,
+    0 4px 18px #0003, 0 1px 3px #0002;
+  --glass-lens: #ffffff24;
+}
+:is([data-app-shell], .standalone-frame)[data-fold-layout=compact] {
+  --fold-edge: max(9px, var(--safe-right, 0px));
+  --fold-top: max(12px, var(--safe-top, 0px));
+  --fold-width: 54px;
+  --fold-floor: max(12px, var(--bottom-bar-inset, 0px));
+  --fold-step: 44px;
+  --fold-gutter: calc(var(--fold-edge) + var(--fold-width) + 4px);
+}
+.standalone-frame { display: contents; }
+.standalone-frame > .fold-status { position: fixed; }
+html[data-native-edge-to-edge] .standalone-frame[data-fold-layout] > .app-standalone-route {
+  contain: layout;
+  left: var(--safe-left, 0px);
+  right: var(--safe-right, 0px);
+}
+html[data-native-edge-to-edge] .standalone-frame:has(> .fold-status) > .app-standalone-route {
+  right: var(--fold-gutter);
+}
+[data-fold-layout=compact] .fold-status { gap: 3px; font-size: 14px; line-height: 17px; }
+[data-fold-layout=compact] .fold-status > svg { width: 31px; }
+[data-fold-layout=compact] .site-header-row { gap: 5px; }
+[data-fold-layout=compact] .site-reveal-header { padding-inline: 10px; }
+[data-fold-layout=compact] [data-fold-site-frame] .app-main-content:not(.app-messages-main) {
+  padding-bottom: max(18px, var(--bottom-bar-inset));
+}
+[data-fold-site-frame] {
+  contain: layout;
+  margin-inline-end: var(--fold-gutter);
+  padding-inline-start: var(--safe-left, 0px);
+  min-width: 0;
+}
+[data-fold-site-frame] .site-reveal-header {
+  left: var(--safe-left, 0px);
+  right: 0;
+}
+[data-fold-layout=regular] [data-fold-site-frame] .site-header-row { gap: 14px; }
+[data-fold-site-frame] .site-reveal-header .site-header-actions :is(button, a) {
+  min-width: 44px;
+  min-height: 44px;
+}
+[data-fold-site-frame] .site-mobile-tabs { display: flex; flex: none; }
+[data-fold-site-frame] .site-mobile-tabs + .site-page-name { display: none; }
+[data-fold-site-frame] .site-mobile-tabs a {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  font-size: 15px;
+  color: var(--text-secondary);
+}
+[data-fold-site-frame] .site-mobile-tabs a[aria-current=page] { color: var(--text-primary); font-weight: 650; }
+[data-fold-site-frame] .site-mobile-tabs a[aria-current=page]::after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  width: 18px;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+}
+[data-fold-site-frame] .app-main-content.app-messages-main { padding-bottom: max(8px, var(--bottom-bar-inset)); }
+
+/* The phone reader is portaled over the whole viewport. Keep its original
+   overlay order for selection and comments, including on an open fold. */
+@media (min-width: 768px) {
+  body:has([data-reader-immersive]) #ink-companion { visibility: hidden; }
+}
+
+.fold-status {
+  position: absolute;
+  z-index: 39;
+  top: var(--fold-top);
+  right: var(--fold-edge);
+  width: var(--fold-width);
+  display: grid;
+  place-items: center;
+  gap: 5px;
+  color: var(--text-primary);
+  user-select: none;
+  pointer-events: none;
+  font: 650 15px/18px system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.fold-status > svg { width: 36px; height: auto; overflow: visible; }
+.fold-status .fold-charging { stroke: #09854c; }
+.dark .fold-status .fold-charging { stroke: #45db81; }
+.fold-status .fold-low { stroke: #cb3434; }
+.dark .fold-status .fold-low { stroke: #ff6868; }
+[data-app-shell]:has([data-pocket-drawer-open=true], [data-swipe-moving=drawer]) > .fold-status { visibility: hidden; }
+
+.app-bottom-nav[data-fold-site-nav] {
+  display: block;
+  inset: auto var(--fold-edge) var(--fold-floor) auto;
+  border: 0;
+  padding: 5px;
+  width: var(--fold-width);
+  border-radius: 999px;
+  color: var(--text-primary);
+  background: var(--fold-card);
+  box-shadow: var(--fold-shadow);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+html.keyboard-open .app-bottom-nav[data-fold-site-nav],
+body:has(dialog[open], [aria-modal=true]:not([inert] *)) .app-bottom-nav[data-fold-site-nav] { display: none; }
+[data-fold-site-nav] > div {
+  position: relative;
+  grid-template-columns: 1fr;
+  grid-template-rows: repeat(5, var(--fold-step));
+  gap: 0;
+  touch-action: none;
+}
+[data-fold-site-nav] > div > :is(a, button) {
+  position: relative;
+  width: 100%;
+  height: var(--fold-step);
+  color: var(--fold-secondary);
+  padding: 0;
+  border-radius: 50%;
+  -webkit-user-drag: none;
+}
+[data-fold-site-nav] > div > :is(a, button):focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: -3px;
+}
+[data-fold-site-nav] > div > a.is-selected { color: var(--text-primary); }
+[data-fold-site-nav] > div > a svg { width: 24px; height: 24px; }
+[data-fold-site-nav] .fold-lens { inset: 0 0 auto; height: var(--fold-step); }
+.fold-lens {
+  position: absolute;
+  pointer-events: none;
+  inset: 5px 5px auto;
+  height: var(--rail-step);
+  border-radius: 100px;
+  background: radial-gradient(ellipse at 32% 0, #ffffff25, transparent 65%), var(--glass-lens);
+  box-shadow: inset 0 1px 1px #ffffff61, inset 0 -1px 1px #0000000a, inset 0 0 0 1px #ffffff15;
+  transform: translateY(calc(var(--rail-drag, var(--rail-index)) * 100%));
+  transition: transform .32s cubic-bezier(.2,.82,.28,1), scale .18s ease, box-shadow .18s ease;
+}
+:not([data-sliding]) > .fold-lens[data-unselected] { visibility: hidden; }
+[data-sliding] > .fold-lens {
+  scale: 1.12 1;
+  box-shadow: inset 0 1px 1px #ffffff67, inset 0 0 0 1px #ffffff25, 0 3px 10px #0002;
+  transition-property: scale, box-shadow;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .app-bottom-nav[data-fold-site-nav] {
+    background: linear-gradient(125deg, #ffffff10, transparent 43%, #ffffff05 80%, #ffffff12),
+      color-mix(in srgb, var(--fold-card) 76%, transparent);
+    -webkit-backdrop-filter: saturate(155%) blur(20px);
+    backdrop-filter: saturate(155%) blur(20px);
+  }
+}
+:where(html[data-android-lite]) .app-bottom-nav[data-fold-site-nav] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: linear-gradient(125deg, #ffffff10, transparent 43%, #ffffff05 80%, #ffffff12), var(--fold-card);
+}
+:where(html[data-android-lite]) .fold-lens { transition-property: transform; }
+html[data-android-lite] [data-sliding] > .fold-lens { transition: none; }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .app-bottom-nav[data-fold-site-nav] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--fold-card);
+    box-shadow: inset 0 0 0 1px var(--fold-secondary);
+  }
+  [data-fold-site-nav] > div > a.is-selected { outline: 2px solid currentColor; outline-offset: -3px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold-lens { transition: none; }
+}
+[data-studio-reduced-motion=true] .fold-lens { transition: none; }

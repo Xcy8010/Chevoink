@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { player } from '../../src/features/ink-assistant/motion/player.js'
 import { dismissSheet, portraitJourney, type PortraitScope } from '../../src/features/ink-assistant/motion/portrait-journey'
 
 vi.mock('../../src/features/ink-assistant/motion/player.js', () => ({
-  player: () => ({ pause: vi.fn(), resume: vi.fn(), dispose: vi.fn() }),
+  player: vi.fn(() => ({ pause: vi.fn(), resume: vi.fn(), dispose: vi.fn() })),
 }))
 
 function anchor(left: number, top: number, size: number) {
@@ -25,7 +26,7 @@ beforeEach(() => {
   animations = []
   preference = Object.assign(new EventTarget(), { matches: false })
   vi.stubGlobal('matchMedia', () => preference)
-  scope = { owner: 'demo', epoch: 3, present: true, fish: false }
+  scope = { owner: 'demo', epoch: 3, present: true, look: 'ink' }
   HTMLElement.prototype.animate = function (frames, options) {
     const animation = { node: this, frames: frames as Keyframe[], options: options as KeyframeAnimationOptions, cancel: vi.fn() }
     animations.push(animation)
@@ -40,6 +41,12 @@ afterEach(() => {
 })
 
 describe('travelling companion', () => {
+  it.each([['ink', 0], ['qivi', 9], ['fish', 3], ['whale', 4], ['dragonGirl', 5], ['dragonBoy', 6], ['catGirl', 7], ['catBoy', 8]] as const)('keeps the %s appearance on its own player', (look, skin) => {
+    scope.look = look
+    const journey = portraitJourney(scope)
+    expect(player).toHaveBeenLastCalledWith(journey.paint, undefined, expect.any(Function), skin)
+  })
+
   it('keeps the player across roots, including Strict Mode replay and a reversed flight', () => {
     const journey = portraitJourney(scope)
     const pet = anchor(310, 270, 150)

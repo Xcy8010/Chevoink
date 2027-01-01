@@ -42,7 +42,7 @@ export function useInkNotifications(owner: string | null, identity: InkIdentity 
       const id = 'ink:' + identity.epoch + ':' + identity.inbox.received
       const delivery = identity.lastDelivery!
       notify(owner, { kind: 'ink', id, foreground: {
-        id, kind: delivery.kind === 'reminder' ? 'reminder' : 'message', avatar: identity.profile?.look === 'fish' ? 'fish' : 'ink',
+        id, kind: delivery.kind === 'reminder' ? 'reminder' : 'message', avatar: identity.profile!.look,
         source: identity.profile!.name, title: delivery.kind === 'reminder' ? '提醒' : delivery.kind === 'result' ? '任务进展' : '新消息',
         body: delivery.body ?? '你收到了一条新的消息，点击查看。',
         at: Date.parse(delivery.at), route: '/studio?assistant=ink',

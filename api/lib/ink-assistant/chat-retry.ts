@@ -13,7 +13,7 @@ import { legacyGuideFacts } from './guide.js'
 import { contextFor, readableSource } from './history.js'
 import { replayableSearch, bindLibrary, continueLookup, lookupTools } from './lookup-tools.js'
 import { relevantNotes, personalLabels } from './memory-notebook.js'
-import { conversationContext, fit, fitCompactChat, messageQuoteTargets, type Draft, type ToolCall } from './model.js'
+import { conversationContext, fit, fitCompactChat, fitForeground, messageQuoteTargets, type Draft, type ToolCall } from './model.js'
 import { disclosureScope, localText, type Reading } from './reading.js'
 import type { Journal, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
@@ -24,6 +24,7 @@ type ChatAction = Extract<InkAction, { kind: 'chat' }>
 // prompts, model responses, account figures, manuscript excerpts or credentials.
 // The author's own file is retained only for this pending/unsent question.
 export type ChatRetry = Pick<ChatAction, 'document' | 'surface' | 'situation' | 'locale' | 'zone' | 'sessionId' | 'localOriginals'> & {
+  isolatedText?: true
   acknowledgeProfile?: true
   factsAt?: number
   originalBook?: string
@@ -118,6 +119,9 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
     if (draft) return { draft: { ...draft, clock: { requestedAt: input.factsAt ?? Date.parse(turn.at), zone: input.zone, surface: input.surface } } }
     return
   }
+  // A first-call failure may have no steps at all. Recheck access before
+  // resolving its sources. A private-only retry can never gain tools.
+  if ((input.steps?.length || input.native && !input.privateOnly) && await studio.access(owner)) return
   const quoted = input.quote && await sourceFor(tx, studio, owner, input.quote)
   if (input.quote && !quoted) return
   if (input.situation && input.quote && scope !== (input.originalBook ?? quoted?.row.scope)) return
@@ -191,19 +195,27 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
   }
   const quoteTargets = input.quoteTargets && messageQuoteTargets(turn.id, history.filter(row => input.quoteTargets!.includes(row.turn.id)))
   if (quoteTargets && (quoteTargets.length !== input.quoteTargets!.length || quoteTargets.some(target => !input.quoteTargets!.includes(target.id)))) return
-  const messages = conversationContext(account.profile, text, notes, history, chapterText, quoted?.quote,
+  const messages = (verbatim = false) => conversationContext(account.profile!, text, notes, history, chapterText, quoted?.quote,
     input.document, input.event, facts, input.surface,
     disclosureScope(text) === 'normal' && !entry.accountContext ? account.customInstructions ?? '' : undefined,
-    disclosureScope(text) === 'normal' && !entry.accountContext ? customInstructionsStamp(account) : undefined, quoteTargets)
+    disclosureScope(text) === 'normal' && !entry.accountContext ? customInstructionsStamp(account) : undefined, quoteTargets, verbatim)
   const tools = !text ? undefined : input.native ? nativeTools(entry.contextRefs?.filter(r => r.kind === 'tool').map(r => r.id), input.privateOnly) : input.lookup ? lookupTools(addressedText(text, account.profile.name)) : undefined
-  let draft = fit(messages, tariff, available, image, tools) ?? (text && input.native && !input.privateOnly ? fitCompactChat(messages, tariff, available, image) : null)
+  // Only the original plain, no-read turn may regain its first-response
+  // option. No historical or partly executed lookup can opt itself in.
+  const isolatedText = input.isolatedText && input.native && entry.noArchive && entry.chatBubbles &&
+    disclosureScope(text) === 'none' && !input.privateOnly && !input.steps?.length && !entry.tools &&
+    !input.localOriginals && !input.document && !image && !scope && !entry.scope && !entry.accountContext &&
+    !entry.dependencies?.length && !entry.contextRefs?.length && !entry.referenceSources?.length
+  let draft = fitForeground(messages, tariff, available, image, tools, isolatedText,
+    !input.privateOnly && disclosureScope(text) === 'normal' && !input.document && !entry.accountContext && !entry.noArchive) ??
+    (text && input.native && !input.privateOnly ? fitCompactChat(messages(), tariff, available, image) : null)
   if (!draft) return
   if (input.native) {
     if (entry.tools && !input.steps?.length) return
     if (!input.privateOnly && text && !input.document && !entry.accountContext) {
       entry.studioFocus = source.studioFocus = { novelId: scope, ...(scope && scope === input.originalBook && { sessionId: input.sessionId }) }
     }
-    draft.runtime = { active: input.active, discussion: binding, discussionUnresolved: input.discussionUnresolved,
+    draft.runtime = { ...(isolatedText && { isolatedText: true }), active: input.active, discussion: binding, discussionUnresolved: input.discussionUnresolved,
       quoteTargets: quoteTargets?.map(target => target.id), ...(input.privateOnly && { privateOnly: true }), action: { kind: 'chat', contextRefs: entry.contextRefs, text,
       novelId: input.situation ? input.originalBook : scope, sessionId: input.sessionId, situation: input.situation,
       surface: input.surface, zone: input.zone, document: input.document, localOriginals: input.localOriginals, replyTo: input.quote }, version: account.version }
@@ -211,7 +223,6 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
       draft.runtime.personalLabels = personalLabels(notes, account.version)
   }
   if (input.steps?.length) {
-    if (await studio.access(owner)) return
     for (const step of input.steps) {
       if (input.native && !step.calls.every(call => replayableSearch(call) || knownDiscovery(call))) return
       const next: Draft | null = input.native
@@ -225,6 +236,6 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
         source.readTools?.some(tool => !entry.readTools?.includes(tool))) return
   }
   if ((entry.inquiry || entry.privateBalance) && facts) draft.studioFigures = { ...facts }
-  draft.clock = { requestedAt: input.factsAt ?? Date.parse(turn.at), zone: input.zone, surface: input.surface }
+  draft.clock = { requestedAt: input.factsAt ?? Date.parse(turn.at), attemptAt: now, zone: input.zone, surface: input.surface }
   return { draft, previous: history.at(-1)?.turn.message?.slice(-200) }
 }

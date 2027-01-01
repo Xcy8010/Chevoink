@@ -25,7 +25,7 @@ describe('one private assistant per owner', () => {
     expect((await f.say('你好')).text).toContain('领养')
     await f.adopt()
     expect((await f.view()).turns).toMatchObject([{
-      reply: { text: '私人助理「小墨」已启用。可设置私人称呼。', component: { kind: 'greeting' } },
+      reply: { text: '', component: { kind: 'greeting', name: '小墨' } },
     }])
     expect((await f.view()).turns[0].acknowledgement).toBeUndefined()
     expect((await f.view('b')).turns).toEqual([])
@@ -62,7 +62,7 @@ describe('one private assistant per owner', () => {
     const context = f.model.prepare.mock.calls.at(-1)![0].messages
     expect(context[0].content).not.toMatch(/阿蓝|夏夏/u)
     const facts = JSON.parse(context[1].content.slice('参考资料\n'.length))
-    expect(facts).toMatchObject({ 助理昵称: '阿蓝', 助理形象: '大肥鱼', 作者称呼: '夏夏' })
+    expect(facts).toMatchObject({ 助理昵称: '阿蓝', 助理形象: '大肥鱼·鱼酱', 作者称呼: '夏夏' })
     // Skin is a truthful visual fact, not a second partner or model persona.
     expect(facts).not.toHaveProperty('形象')
     expect(facts).not.toHaveProperty('look')
@@ -213,8 +213,9 @@ describe('managed model, evidence and duplicate delivery', () => {
     const late = receipt('这句话不应当再出现')
     await Promise.all([f.service.reconcileModel('a', msg.id, late), f.service.reconcileModel('a', msg.id, late)])
     const { turns } = await f.view()
-    expect(turns).toHaveLength(1)
-    expect(turns[0].reply.text).toBe('潮水能带走整封信，带不走落在岸边的邮戳。')
+    expect(turns).toHaveLength(2)
+    expect(turns[0].reply.component?.kind).toBe('greeting')
+    expect(turns[1].reply.text).toBe('潮水能带走整封信，带不走落在岸边的邮戳。')
     expect(f.store.read().charges).toHaveLength(2)
     expect(f.store.read().account.budget.unresolved).toBeUndefined()
     await f.service.execute('a', { ...msg, epoch: 1 })
@@ -428,7 +429,7 @@ describe('durable agreements and private allowance', () => {
     await f.act(reminder)
     await f.act(reset(3, choice))
     expect(f.store.read().account.notes).toEqual([])
-    expect((await f.view()).turns).toEqual([])
+    expect((await f.view()).turns).toMatchObject([{ reply: { component: { kind: 'greeting' } } }])
     f.state.now += 6000
     const once = (await Promise.all([f.boot().due(), f.service.due()])).flat()
     expect(once).toHaveLength(choice === 'keep' ? 1 : 0)
@@ -452,12 +453,12 @@ describe('durable agreements and private allowance', () => {
     await pick([watch.id])
     expect((await f.view()).epoch).toBe(0)
     await pick([keep.id])
-    expect(await f.view()).toMatchObject({ epoch: 1, agreements: [keep], turns: [] })
+    expect(await f.view()).toMatchObject({ epoch: 1, agreements: [keep], turns: [{ reply: { component: { kind: 'greeting' } } }] })
     expect(f.store.read().account.agreements[0].anchor).toBeUndefined()
     f.state.now += 70000
     const delivered = await f.boot().due()
     expect(delivered).toHaveLength(1)
-    expect((await f.view()).turns[0].reply.text).toContain(reminder.text)
+    expect((await f.view()).turns[1].reply.text).toContain(reminder.text)
     expect(f.post).not.toHaveBeenCalled()
   })
 

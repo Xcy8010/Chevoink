@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { InkComposer } from '@/features/ink-assistant/InkComposer'
 import { InkContext, type InkSessionState } from '@/features/ink-assistant/ink-context'
@@ -7,17 +8,19 @@ import { useInkDraftScope } from '@/features/ink-assistant/thread/use-ink-draft'
 import type { InkThread } from '@/features/ink-assistant/use-ink-thread'
 
 function mount() {
+  let draftScope!: ReturnType<typeof useInkDraftScope>
   const send = vi.fn((_action: unknown) => true)
   const thread = { view: { epoch: 1 }, send, setNotice: vi.fn() } as unknown as InkThread
   function Host({ layout }: { layout: string }) {
     const draft = useInkDraftScope('me', 1)
+    draftScope = draft
     const state = { owner: 'me', draft, binding: { current: null } } as unknown as InkSessionState
     return <InkContext.Provider value={state}>
       <InkComposer key={layout} thread={thread} latest={vi.fn()} processed={vi.fn()} target={() => undefined}/>
     </InkContext.Provider>
   }
   const ui = render(<Host layout="mini"/>, { reactStrictMode: true })
-  return { send, expand: () => ui.rerender(<Host layout="full"/>) }
+  return { send, draft: draftScope, expand: () => ui.rerender(<Host layout="full"/>) }
 }
 
 const field = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: '发送消息' })
@@ -109,16 +112,41 @@ it('releases mixed previews across windows and sends the remaining text file inl
   expect(field().form?.className).toBe('composer')
 })
 
-it.each(['button', 'enter'] as const)('dismisses the Android keyboard after an accepted %s send', method => {
+it('keeps multiline text and reference offsets on mobile until the author taps send', () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)')
+  const ui = mount()
+  act(() => ui.draft.change('前后', undefined, [
+    { id: 'plan', kind: 'plan', name: '大纲', text: '章节', startLine: 1, endLine: 1, offset: 2 },
+  ]))
+  const rich = screen.getByRole('textbox', { name: '发送消息' })
+  expect(rich.getAttribute('enterkeyhint')).toBe('enter')
+  rich.focus()
+  window.getSelection()!.collapse(rich.firstChild, 1)
+  fireEvent.keyDown(rich, { key: 'Enter' })
+  expect(ui.draft.read().writing.value).toBe('前\n后')
+  fireEvent(rich, new InputEvent('beforeinput', { inputType: 'insertParagraph', bubbles: true, cancelable: true }))
+  expect(ui.draft.read().writing).toMatchObject({ value: '前\n\n后', references: [{ id: 'plan', offset: 4 }] })
+  expect(ui.send).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  expect(ui.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '前\n\n后' }))
+})
+
+it('keeps Android Enter in the draft and dismisses the keyboard after the accepted button send', async () => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 15; Tablet) ChevoinkApp/1.0.20')
   const ui = mount()
   const input = field()
   fireEvent.change(input, { target: { value: '继续写作' } })
   input.focus()
   expect(document.activeElement).toBe(input)
-  if (method === 'button') fireEvent.click(screen.getByRole('button', { name: '发送' }))
-  else fireEvent.keyDown(input, { key: 'Enter' })
-  expect(ui.send).toHaveBeenCalledTimes(1)
+  expect(input.getAttribute('enterkeyhint')).toBe('enter')
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+  fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+  await userEvent.setup().keyboard('{Enter}a')
+  expect(input.value).toBe('继续写作\na')
+  expect(document.activeElement).toBe(input)
+  expect(ui.send).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
+  expect(ui.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '继续写作\na' }))
   expect(input.value).toBe('')
   expect(document.activeElement).not.toBe(input)
 })
@@ -130,7 +158,7 @@ it('preserves an unaccepted draft and its focus on Android', () => {
   const input = field()
   fireEvent.change(input, { target: { value: '保留草稿' } })
   input.focus()
-  fireEvent.keyDown(input, { key: 'Enter' })
+  fireEvent.click(screen.getByRole('button', { name: '发送' }))
   expect(ui.send).toHaveBeenCalledTimes(1)
   expect(input.value).toBe('保留草稿')
   expect(document.activeElement).toBe(input)

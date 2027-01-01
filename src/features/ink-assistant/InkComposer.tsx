@@ -3,7 +3,8 @@ import {ContextPalette} from '../studio/ContextPalette'
 import {useContextComposer} from '../studio/use-context-composer'
 import {atomText,selectedSpan,replaceSpan} from '../studio/composer-atoms'
 import {prepareContext} from '../studio/composer-context'
-import {readComposerContent,writeComposerContent,insertPlainText} from '../studio/composer-dom'
+import { messageEnter } from '@/lib/message-enter'
+import {bindMobileLineBreaks,readComposerContent,writeComposerContent,insertPlainText} from '../studio/composer-dom'
 import { ArrowUp, Plus } from 'lucide-react'
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ToastContext } from '@/components/ui/toast-context'
@@ -62,7 +63,10 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
   const priorHeight = useRef(0)
   const collapse = useRef<Animation>()
   const warn = toast?.error ?? setNotice
-  const { modEnter } = useShortcuts()
+  const enter = messageEnter(useShortcuts().modEnter)
+  useLayoutEffect(() => {
+    if (rich && enter.mobile) return bindMobileLineBreaks(richField.current, composing)
+  }, [enter.mobile, rich])
   const [wrapped,setWrapped] = useState(false)
   const [enlarged,enlarge] = useState(false)
   const multiline = value.includes('\n') || (rich||!!value) && wrapped
@@ -364,7 +368,7 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
       <div className="composeLine" data-multiline={multiline && !dictating || undefined} data-empty={!attached && !value.trim() && !dictating || undefined}>
         <button id="attach" type="button" className="ib" aria-label="添加图片或文件" title={addMenu.menu?'关闭添加菜单':'添加内容'} disabled={reading || !!edit || dictating} data-context-trigger="" aria-expanded={!!addMenu.menu} onMouseDown={e=>e.preventDefault()} onClick={()=>addMenu.menu?addMenu.close():addMenu.open()}><Plus/></button>
         {rich&&<div className="ink-rich" ref={richField} role="textbox" aria-label="发送消息" aria-multiline="true"
-          contentEditable={!dictating&&!restoring} suppressContentEditableWarning enterKeyHint={modEnter?'enter':'send'}
+          contentEditable={!dictating&&!restoring} suppressContentEditableWarning enterKeyHint={enter.hint}
           onCompositionStart={()=>{composing.current=true;setIme(true)}}
           onCompositionEnd={e=>{composing.current=false;setIme(false);syncRich(e.currentTarget)}}
           onInput={e=>syncRich(e.currentTarget)}
@@ -388,10 +392,10 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
             if(e.key!=='Enter')return
             e.preventDefault()
             if(e.repeat)return
-            if(e.shiftKey||modEnter&&!e.ctrlKey&&!e.metaKey){insertPlainText(e.currentTarget,'\n');syncRich(e.currentTarget)}
+            if(!enter.sends(e.nativeEvent)){insertPlainText(e.currentTarget,'\n');syncRich(e.currentTarget)}
             else submit()
           }}/>}
-        <textarea hidden={rich} ref={input} enterKeyHint={modEnter?'enter':'send'} rows={1} maxLength={4000} aria-label="发送消息" value={value} readOnly={restoring || dictating}
+        <textarea hidden={rich} ref={input} enterKeyHint={enter.hint} rows={1} maxLength={4000} aria-label="发送消息" value={value} readOnly={restoring || dictating}
           onCompositionStart={() => { composing.current = true;setIme(true) }}
           onCompositionEnd={() => { composing.current = false;setIme(false) }}
           onChange={event => draft.change(event.target.value, thread.coverQuestionId)}
@@ -431,7 +435,7 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
               voiceRedo.current = {current:state.edit ?? state.writing, change:undo}
               return
             }
-            if (e.key !== 'Enter' || e.shiftKey || modEnter && !e.ctrlKey && !e.metaKey) return
+            if (!enter.sends(e.nativeEvent)) return
             e.preventDefault()
             if (!e.repeat) submit()
           }}/>

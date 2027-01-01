@@ -1,92 +1,10 @@
-import { useEffect, useState } from 'react'
 import { Cable, WifiOff } from 'lucide-react'
-import { isNativeApp } from '@/lib/native-app'
+import { useDeviceStatus, useStatusClock } from '@/components/layout/use-device-status'
 import './tablet-studio-status.css'
 
-type TabletStatus = {
-  active: boolean
-  statusBarHidden: boolean
-  batteryLevel: number | null
-  charging: boolean | null
-  transport: 'wifi' | 'cellular' | 'ethernet' | 'offline' | 'other' | 'unknown'
-}
-type Listener = { remove: () => Promise<void> }
-type StatusPlugin = {
-  setTabletStudioStatus?: (options: {enabled: boolean}) => Promise<TabletStatus>
-  addListener?: (event: 'tabletStudioStatusChanged', listener: (status: TabletStatus) => void) => Listener | Promise<Listener>
-}
-
-function getPlugin(): StatusPlugin | undefined {
-  if (!isNativeApp()) return
-  return (window as unknown as { Capacitor?: { Plugins?: { ImmersiveMode?: StatusPlugin } } }).Capacitor?.Plugins?.ImmersiveMode
-}
-
-function clock() {
-  const now = new Date()
-  return [now.getHours(), now.getMinutes()].map(value => String(value).padStart(2, '0')).join(':')
-}
-
-// The native layer is the authority: it checks real tablet/window dimensions and
-// publishes confirmation after status insets change. Old APKs and transiently
-// revealed system bars must not display a second, simulated status bar.
 export function TabletStudioStatus({ onActiveChange }: { onActiveChange?: (active: boolean) => void } = {}) {
-  const [status, setStatus] = useState<TabletStatus | null>(null)
-  const [time, setTime] = useState(clock)
-  useEffect(() => {
-    const plugin = getPlugin()
-    if (!plugin?.setTabletStudioStatus || !plugin.addListener) {
-      onActiveChange?.(false)
-      return
-    }
-    let disposed = false
-    let listener: Listener | undefined
-    let eventReceived = false
-    const publish = (value: TabletStatus) => {
-      if (disposed) return
-      // Layout follows native tablet/window eligibility, not temporary status
-      // bar visibility (e.g. a swipe that briefly reveals Android's own bar).
-      onActiveChange?.(value?.active === true)
-      setStatus(value?.active && value.statusBarHidden ? value : null)
-    }
-    void Promise.resolve(plugin.addListener('tabletStudioStatusChanged', value => {
-      eventReceived = true
-      publish(value)
-    })).then(handle => {
-      if (disposed) void handle.remove()
-      else listener = handle
-    }).catch(() => {})
-    void plugin.setTabletStudioStatus({enabled: true}).then(value => {
-      if (!eventReceived) publish(value)
-    }).catch(() => {})
-    return () => {
-      disposed = true
-      void listener?.remove().catch(() => {})
-      void plugin.setTabletStudioStatus?.({enabled: false}).catch(() => {})
-    }
-  }, [onActiveChange])
-
-  const visible = Boolean(status)
-  useEffect(() => {
-    if (!visible) return
-    setTime(clock())
-    let timer: number
-    const tick = () => {
-      setTime(clock())
-      timer = window.setTimeout(tick, 60_000 - Date.now() % 60_000)
-    }
-    tick()
-    document.addEventListener('visibilitychange', tickOnVisible)
-    function tickOnVisible() {
-      if (!document.hidden) {
-        clearTimeout(timer)
-        tick()
-      }
-    }
-    return () => {
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', tickOnVisible)
-    }
-  }, [visible])
+  const status = useDeviceStatus('tablet', onActiveChange)
+  const time = useStatusClock(Boolean(status))
   if (!status) return null
   const battery = typeof status.batteryLevel === 'number' && Number.isFinite(status.batteryLevel) && status.batteryLevel >= 0 && status.batteryLevel <= 100
     ? Math.round(status.batteryLevel) : null

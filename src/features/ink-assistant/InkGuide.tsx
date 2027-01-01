@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { useInk } from './ink-context'
 import { command, inkApi } from './ink-client'
+import { lookForSkin } from './motion/skins'
 import { welcome, type TourState } from './motion/welcome.js'
 import type { InkCommand } from '../../../shared/contracts/ink-assistant'
 
@@ -35,7 +36,7 @@ export default function InkGuide() {
         try {
           const item = JSON.parse(sessionStorage.getItem(key) || 'null')
           if (item && [0,1,2,3,4,5,6,8,9].includes(item.step) && typeof item.name === 'string' &&
-              item.name.length <= 24 && [0, 3].includes(item.skin)) progress = item
+              item.name.length <= 24 && lookForSkin(item.skin)) progress = item
         } catch { /* resume at welcome */ }
         if (progress?.step === 6 && access === 'included') progress.step = 8
         const result = await welcome({ name: progress?.name || '小墨', skin: progress?.skin ?? 0,
@@ -46,7 +47,7 @@ export default function InkGuide() {
           go.current('/plan?from=companion' + (innerWidth < 850 ? '&select=plus' : ''))
           return
         }
-        draft.current = command(epoch, { kind: 'adopt', look: result.skin === 3 ? 'fish' : 'ink', name: result.name })
+        draft.current = command(epoch, { kind: 'adopt', look: lookForSkin(result.skin) ?? 'ink', name: result.name })
       }
       await inkApi.execute(draft.current)
       const view = await inkApi.view(signal)

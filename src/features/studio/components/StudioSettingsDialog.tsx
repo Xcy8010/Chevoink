@@ -10,6 +10,7 @@ import type { AgentSession, Novel } from '../../../../shared/contracts/index.js'
 import AccountDestinationLink from '@/features/account/AccountDestinationLink'
 import { loadStudioSurface } from './load-studio-surface'
 import { StudioPresence } from './StudioPresence'
+import { inkLookIds, inkLookNames } from '../../../../shared/ink-profile-look'
 import { InkIcon } from '@/features/ink-assistant/InkIcon'
 import { StudioSettingsFocus, type SettingsFocus } from '@/features/ink-assistant/ink-link-focus'
 import StudioPersonalizationIcon from './StudioPersonalizationIcon'
@@ -79,7 +80,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
       { id: 'general', label: '通用', keywords: '工作区 基础行为 模式 自动追踪 全屏 账号安全 登录设备 设备管理', icon: Settings },
       { id: 'notifications', label: '通知', keywords: '提醒 提示音 声音 音量 授权 任务完成 小墨 回答 异常', icon: Bell },
       { id: 'personalization', label: '个性化', keywords: '自定义指令 回答偏好 风格 语气 全局记忆 权限 自定义规则 Agent', icon: StudioPersonalizationIcon },
-      { id: 'companion', label: '智能伙伴', keywords: '小墨 大肥鱼 宠物 形象 伙伴 改名 陪伴 动作 消息通知 提醒 免打扰 安静时段', icon: InkIcon },
+      { id: 'companion', label: '智能伙伴', keywords: inkLookIds.flatMap(inkLookNames).join(' ') + ' 宠物 形象 伙伴 改名 陪伴 动作 消息通知 提醒 免打扰 安静时段', icon: InkIcon },
       { id: 'appearance', label: '外观', keywords: '主题 浅色 深色 正文 排版 字体 字号 行距 宽度 动画', icon: Eye },
       { id: 'models', label: '模型', keywords: '自定义模型 密钥 API Key DeepSeek GLM 推理', icon: Cpu },
       { id: 'model-assignments', label: '模型分工', keywords: '模型 分工 推理 全局 作品 检查 写作 子Agent', icon: Workflow },

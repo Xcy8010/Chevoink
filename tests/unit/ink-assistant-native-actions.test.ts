@@ -183,7 +183,7 @@ describe('scope of a confirmed hand-off', () => {
     const reply = await f.service.execute('a', input)
     expect((await f.view()).profile?.name).toBe('小梨')
     expect(f.studio.send).not.toHaveBeenCalled()
-    const approval = reply.component?.kind === 'action' ? reply.component.detail : reply.text
+    const approval = reply.component?.kind === 'action' ? reply.component.detail : reply.statusText
     expect(approval).toContain(instruction)
     expect(approval).not.toContain('以后你叫小梨')
     await f.act({ kind: name === 'ink_studio' ? 'studioConfirm' : 'actionConfirm', offerId: input.id })

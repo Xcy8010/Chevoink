@@ -1,5 +1,6 @@
 import { isStudioPocketViewport } from '@/lib/handheld'
-import {readComposerContent,writeComposerContent,insertPlainText} from '../../composer-dom'
+import { messageEnter } from '@/lib/message-enter'
+import {bindMobileLineBreaks,readComposerContent,writeComposerContent,insertPlainText} from '../../composer-dom'
 import { ContextPalette } from '../../ContextPalette'
 import { useContextComposer } from '../../use-context-composer'
 import { prepareContext } from '../../composer-context'
@@ -917,20 +918,21 @@ export function AgentComposer({
       setComposerContent('', references.filter(item => item !== lastInline))
       return
     }
-    if (event.key === 'Enter' && (event.shiftKey || (modEnter && !event.ctrlKey && !event.metaKey))) {
-      event.preventDefault()
-      insertPlainText(event.currentTarget, '\n')
-      syncComposerFromDom()
-      refreshSlashToken()
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    if (enter.sends(event.nativeEvent)) {
+      void handleSend()
       return
     }
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault()
-      void handleSend()
-    }
+    insertPlainText(event.currentTarget, '\n')
+    syncComposerFromDom()
+    refreshSlashToken()
   }
 
-  const { modEnter } = useShortcuts()
+  const enter = messageEnter(useShortcuts().modEnter)
+  useLayoutEffect(() => {
+    if (enter.mobile) return bindMobileLineBreaks(editorRef.current, composingRef)
+  }, [enter.mobile])
   const handleEditorClick = (event: MouseEvent<HTMLDivElement>) => {
     if (voiceActive) return
     const removeButton = (event.target as HTMLElement).closest<HTMLElement>('[data-remove-composer-reference]')
@@ -1312,7 +1314,7 @@ export function AgentComposer({
         ) : null}
         <div
           ref={editorRef}
-          data-agent-composer-editor enterKeyHint={modEnter?'enter':'send'} onFocus={phone.onFocus}
+          data-agent-composer-editor enterKeyHint={enter.hint} onFocus={phone.onFocus}
           role="textbox"
           aria-label="Agent 提示词"
           aria-describedby={offeredNextPrompt ? nextPromptId : undefined}

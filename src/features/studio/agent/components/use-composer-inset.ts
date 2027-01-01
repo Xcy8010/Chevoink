@@ -32,10 +32,18 @@ export function useComposerInset(
       }
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      // On an open fold both axes animate. Updating the scroll padding
+      // inside that resize delivery can trigger a second editor layout.
+      if (mobileScrollbar && footer.closest('[data-studio-rail]')) {
+        if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure() })
+      } else measure()
+    })
     observer.observe(footer)
     return () => {
       observer.disconnect()
+      if (frame) cancelAnimationFrame(frame)
       if (mobileScrollbar) {
         scroll.style.removeProperty('padding-bottom')
         scroll.style.removeProperty('scroll-padding-bottom')

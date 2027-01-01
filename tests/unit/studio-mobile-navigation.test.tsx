@@ -25,8 +25,7 @@ describe('mobile workspace header', () => {
   it('reserves the shared drawer slot without adding a second focus target or replacing detail actions', () => {
     const back = vi.fn()
     const open = vi.fn()
-    const props = { sharedNavigation: true, navigationOpen: false, onOpenNavigation: vi.fn(),
-      onSelectView: vi.fn(), onBack: back, onExit: vi.fn() }
+    const props = { onBack: back, onExit: vi.fn() }
     const view = render(<StudioMobileHeader {...props} view="assistant" />)
     expect(view.container.querySelector('[data-studio-mobile-primary-control]')).toBeNull()
     view.rerender(<StudioMobileHeader {...props} view="editor" work={{ title: '新作品', busy: false, open }} />)
@@ -37,37 +36,19 @@ describe('mobile workspace header', () => {
     view.rerender(<StudioMobileHeader {...props} view="chapters" backLabel="返回更多" />)
     fireEvent.click(screen.getByRole('button', { name: '返回更多' }))
     expect(back).toHaveBeenCalledOnce()
-    expect(props.onOpenNavigation).not.toHaveBeenCalled()
+    expect(props.onExit).not.toHaveBeenCalled()
   })
 
-  it('shows only workbench and writing as top-level views and exits independently', () => {
-    const select = vi.fn()
-    const open = vi.fn()
-    const exit = vi.fn()
-    const view = render(<StudioMobileHeader view="assistant" navigationOpen={false} onOpenNavigation={open} onSelectView={select} onBack={vi.fn()} onExit={exit} />)
-    const menu = screen.getByRole('button', { name: '打开创作区导航' })
-    expect(menu.className).not.toMatch(/(?:hover|active):bg-/)
-    expect(menu.className).toContain('focus-visible:outline')
-    expect(menu.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.getByRole('button', { name: '工作台' }).getAttribute('aria-pressed')).toBe('true')
-    const tabs = within(screen.getByRole('navigation', { name: '创作视图' })).getAllByRole('button')
-    expect(tabs.map(tab => tab.textContent)).toEqual(['工作台', '写作'])
-    fireEvent.click(menu)
-    fireEvent.click(screen.getByRole('button', { name: '写作' }))
-    fireEvent.click(screen.getByRole('button', { name: '退出创作区' }))
-    expect(open).toHaveBeenCalledOnce()
-    expect(select.mock.calls).toEqual([['editor']])
-    expect(exit).toHaveBeenCalledOnce()
-    expect(screen.queryByRole('button', { name: '卷章' })).toBeNull()
-    view.rerender(<StudioMobileHeader view="editor" navigationOpen onOpenNavigation={open} onSelectView={select} onBack={vi.fn()} onExit={exit} />)
-    expect(screen.getByRole('button', { name: '写作' }).getAttribute('aria-pressed')).toBe('true')
-    expect(menu.getAttribute('aria-expanded')).toBe('true')
-    expect(menu.className).toContain('h-11 w-11')
+  it('leaves primary navigation to the shared four-page control at every mobile width', () => {
+    const { container } = render(<StudioMobileHeader view="assistant" onBack={vi.fn()} onExit={vi.fn()} />)
+    expect(screen.queryByRole('navigation', { name: '创作视图' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '打开创作区导航' })).toBeNull()
+    expect(container.querySelector('[data-pocket-actions]')).toBeTruthy()
   })
 
   it.each<[MobileView, string]>([['chapters', '卷章'], ['cover', '封面工坊'], ['meta', '作品设置'], ['memory', '小说关系网'], ['context', '记忆'], ['skills', '作品技能']])('retains the %s auxiliary view and its return action', (view, title) => {
     const back = vi.fn()
-    render(<StudioMobileHeader view={view} navigationOpen={false} onOpenNavigation={vi.fn()} onSelectView={vi.fn()} onBack={back} onExit={vi.fn()} />)
+    render(<StudioMobileHeader view={view} onBack={back} onExit={vi.fn()} />)
     expect(screen.getByRole('heading', { name: title })).toBeTruthy()
     expect(screen.queryByRole('navigation', { name: '创作视图' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '返回工作台' }))
@@ -76,7 +57,7 @@ describe('mobile workspace header', () => {
 
   it('announces the writing return destination when chapters were opened from writing', () => {
     const back = vi.fn()
-    render(<StudioMobileHeader view="chapters" navigationOpen={false} onOpenNavigation={vi.fn()} onSelectView={vi.fn()} onBack={back} backLabel="返回写作" onExit={vi.fn()} />)
+    render(<StudioMobileHeader view="chapters" onBack={back} backLabel="返回写作" onExit={vi.fn()} />)
     expect(screen.queryByRole('button', { name: '返回工作台' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '返回写作' }))
     expect(back).toHaveBeenCalledOnce()

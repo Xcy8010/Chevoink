@@ -63,8 +63,8 @@ it('keeps a usage lookup separate from the failure to preview redemption', async
   '创作区额度还剩12%。已为您准备好重置卡。')
   const reply = await f.say('看看额度。')
   expect(reply.text).toContain('12%')
-  expect(reply.text).toContain('重置卡使用预览 · 未完成')
-  expect(reply.text).not.toMatch(/账号用量 · 未完成|准备好/)
+  expect(reply.statusText).toContain('重置卡使用预览 · 未完成')
+  expect(JSON.stringify(reply)).not.toMatch(/账号用量 · 未完成|准备好/)
   expect(f.studio.redeem).not.toHaveBeenCalled()
 })
 

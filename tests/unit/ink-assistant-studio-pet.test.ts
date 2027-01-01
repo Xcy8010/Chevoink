@@ -13,6 +13,25 @@ function pocket() {
   return Object.assign(new EventTarget(), { id: 'pocket', playState: 'running', pending: false })
 }
 
+it.each(['finish', 'cancel'])('waits for the outer Android rotation to %s before aligning the pet', event => {
+  const shell = document.createElement('div')
+  shell.dataset.appShell = ''
+  const actions = shell.appendChild(document.createElement('div'))
+  const rotation = Object.assign(pocket(), { id: 'android-layout', playState: 'paused' })
+  Object.assign(shell, { getAnimations: () => [rotation] })
+  const changed = vi.fn()
+  const header = studioHeaderMotion(changed)
+  expect(header.moving(actions)).toBe(true)
+  rotation.playState = 'running'
+  expect(header.moving(actions)).toBe(true)
+  rotation.playState = event === 'finish' ? 'finished' : 'idle'
+  rotation.dispatchEvent(new Event(event))
+  expect(changed).toHaveBeenCalledOnce()
+  expect(header.moving(actions)).toBe(false)
+  const slot = studioPetSlot(new DOMRect(16, 37, 56, 56), new DOMRect(636, 127, 60, 174), 800, true)
+  expect(slot?.top).toBe(37)
+})
+
 it('remeasures the 320px workspace when the tab animation finishes without a resize', () => {
   const pane = document.createElement('div')
   pane.className = 'studio-mobile-motion-main'

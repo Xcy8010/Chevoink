@@ -15,8 +15,7 @@
 
 .studio-mobile-motion > .studio-mobile-motion-main,
 .studio-mobile-push-navigation > .studio-mobile-drawer,
-.studio-mobile-tab-page,
-.studio-mobile-motion .studio-mobile-tab-indicator {
+.studio-mobile-tab-page {
   transition: transform var(--studio-mobile-duration) var(--studio-mobile-ease);
 }
 
@@ -92,43 +91,14 @@
   transform: translate3d(0, 0, 0);
 }
 
-.studio-mobile-motion .studio-mobile-tabs {
-  position: relative;
-  width: max-content;
-  margin-inline: auto;
-}
-
-.studio-mobile-motion .studio-mobile-tabs .studio-mobile-view-tab {
-  width: 64px;
-  font-weight: 600;
-}
-
-.studio-mobile-motion .studio-mobile-tabs .studio-mobile-view-tab::after { display: none; }
-
-.studio-mobile-tab-indicator {
-  position: absolute;
-  inset: auto auto 0 21px;
-  width: 22px;
-  height: 2px;
-  pointer-events: none;
-  border-radius: 2px;
-  background: var(--studio-mobile-accent);
-  transform: translate3d(0, 0, 0);
-}
-
-.studio-mobile-motion:is([data-primary-view='editor'], [data-swipe-destination='editor']):not([data-swipe-destination='assistant']) .studio-mobile-tab-indicator {
-  transform: translate3d(84px, 0, 0);
-}
-
 .studio-mobile-motion[data-swipe-dragging='drawer'] :is(.studio-mobile-motion-main, .studio-mobile-push-navigation > .studio-mobile-drawer),
-.studio-mobile-motion[data-swipe-dragging='tabs'] .studio-mobile-tab-page,
-.studio-mobile-motion[data-swipe-dragging='tabs'] .studio-mobile-tab-indicator {
+.studio-mobile-motion[data-swipe-dragging='tabs'] .studio-mobile-tab-page {
   transition: none;
 }
 
 .studio-mobile-motion[data-swipe-moving='drawer'] > .studio-mobile-motion-main,
 .studio-mobile-motion .studio-mobile-push-navigation > .studio-mobile-drawer,
-.studio-mobile-motion[data-primary-view] :is(.studio-mobile-tab-page, .studio-mobile-tab-indicator) {
+.studio-mobile-motion[data-primary-view] .studio-mobile-tab-page {
   will-change: transform;
 }
 
@@ -155,7 +125,7 @@
   }
 }
 
-/* Native portrait only: the four pages share the original compositor. The
+/* Phone and foldable swipe layouts: the four pages share the original compositor. The
    assistant/editor deck remains inside its original primary backing plane;
    the two real sibling surfaces stay mounted outside the viewport. */
 .studio-workspace[data-pocket-adjacent] {

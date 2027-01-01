@@ -10,6 +10,16 @@ export function privateMemory(text: string) {
   return isSensitiveMemory(text) || privateAccountValue(text)
 }
 
+// A clock attached to a call describes when it happened, not a contact
+// number. Exclude only that noun from the chat-scope test. Keep the raw
+// message for account checks and every explicit or automatic memory write.
+export function privateChatInput(text: string) {
+  if (privateAccountValue(text)) return true
+  if (!text.includes('电话')) return isSensitiveMemory(text)
+  const scoped = text.replace(/(打给[\p{Script=Han}]{1,12}的|打的|这通|那通)电话(?=(?:是|在|改为|改成|改到|时间是)(?:上午|中午|下午|晚上|凌晨|早上)(?:十[一二]?|[一二三四五六七八九两]|1[0-2]|0?[1-9])点(?:半|整|一刻|三刻|[一二三四五]?十[一二三四五六七八九]?分?|(?:[零〇]?[一二三四五六七八九]|[0-5]?\d)分)?(?:[，,。；;！!？?]|$))/gu, '$1')
+  return isSensitiveMemory(scoped)
+}
+
 export function preferenceLabel(fact: string) {
   const like = /^我(?:最|更|很|一直|特别)?不?喜欢(?:的是|的)?(.+)$/u.exec(fact)
   if (like) return '喜好·' + like[1].trim().slice(0, 40)

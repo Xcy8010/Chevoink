@@ -7,7 +7,7 @@ import { isStudioPocketViewport, subscribeStudioViewport } from '@/lib/handheld'
 
 // Keep React's desktop branch mutually exclusive with the pocket presentation.
 export function useDesktopStudioLayout() {
-  return useSyncExternalStore(subscribeStudioViewport, () => window.innerWidth >= 1024 && !isStudioPocketViewport(), () => true)
+  return useSyncExternalStore(subscribeStudioViewport, () => !isStudioPocketViewport(), () => true)
 }
 /** Layout ownership only: preserves storage keys, size limits and collapse semantics. */
 export function useWorkspaceLayout(activeNovelId: string) {

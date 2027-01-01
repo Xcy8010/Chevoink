@@ -11,6 +11,8 @@ import { useDevice } from '@/components/layout/device-context'
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
 import { useToast } from '@/components/ui/toast-context'
 import { useKeyboardPushScroll } from '@/hooks/useKeyboardPushScroll'
+import { useFoldScrollAnchor } from '@/hooks/useFoldScrollAnchor'
+import { isFoldLayout } from '@/lib/handheld'
 import {
   CONVERSATION_PAGE_SIZE,
   createDirectConversation,
@@ -406,8 +408,10 @@ export default function MessagesPage() {
     if (event.currentTarget.scrollTop <= 80) loadEarlierMessages()
   }
 
-  // 键盘弹起时微信/QQ 式把聊天对话顶上去（消息区加载完成后才挂载，ready 翻真重绑）
-  useKeyboardPushScroll(messageScrollRef, !messagesQuery.isLoading && !messagesQuery.isError)
+  // 折叠换宽时按消息定位，同宽键盘弹起仍由原有逻辑顶起消息。
+  const scrollReady = !messagesQuery.isLoading && !messagesQuery.isError
+  const reflowing = useFoldScrollAnchor(messageScrollRef, scrollReady ? selectedConversationId : undefined, '[data-message-id]')
+  useKeyboardPushScroll(messageScrollRef, scrollReady, reflowing)
 
   const dispatchMessage = (
     conversationId: string,
@@ -581,7 +585,8 @@ export default function MessagesPage() {
         close: () => window.history.state?.idx > 0 ? navigate(-1) : navigate('/', { replace: true }),
       }}>{() => null}</AnnouncementInboxControl>}
       {shouldShowListPane ? (
-        <aside className={conversationListPaneClass}>
+        // CSS 先于设备上下文切回单栏，避免列表短暂占满宽度把历史消息挤成零宽。
+        <aside className={showMobileChat ? `${conversationListPaneClass} mobile:hidden` : conversationListPaneClass}>
           <ConversationList
             conversations={allConversations}
             selectedId={selectedConversationId || null}
@@ -608,7 +613,19 @@ export default function MessagesPage() {
       ) : null}
 
       {shouldShowConversationPane ? (
-        <section className={conversationPaneClass} data-message-pending-chat={pendingFriend ? '' : undefined}>
+        <section
+          className={conversationPaneClass}
+          data-message-pending-chat={pendingFriend ? '' : undefined}
+          onFocusCapture={(event) => {
+            // 双栏默认预览的会话还没有 URL。开始输入后固定会话，收回单栏也保留同一个输入框。
+            if (!routeConversationId && selectedConversationId && isSplitLayout && isFoldLayout()
+              && event.target instanceof HTMLTextAreaElement) {
+              const params = new URLSearchParams(searchParams)
+              params.set('conversationId', selectedConversationId)
+              setSearchParams(params, { replace: true, preventScrollReset: true })
+            }
+          }}
+        >
           {selectedConversation ? (
             <>
               {/* 聊天头部：手机端收紧左边距与间距，让返回键+头像+昵称整体靠左 */}

@@ -56,10 +56,11 @@ describe('steering a live image request', () => {
     expect(b.prompt).not.toMatch(/月亮|太阳/u)
     expect(b.operation).not.toBe(a.operation)
     const saved = await f.boot().view('a')
-    expect(saved.turns.filter(t => t.message && t.message !== '确认执行').map(t => t.message)).toEqual([first, moon, sun, stars, '这时我还能问件别的事吗？'])
+    expect(saved.turns.filter(t => t.message).map(t => t.message)).toEqual([first, moon, sun, stars, '这时我还能问件别的事吗？'])
     expect(saved.turns.filter(t => t.pending)).toHaveLength(0)
-    expect(saved.turns.at(-2)).toMatchObject({ resultOf: original.id, replyTo: { turnId: original.id, side: 'user' },
+    expect(saved.turns.at(-2)).toMatchObject({ resultOf: original.id,
       reply: { component: { kind: 'picture', url: ready.asset.url } } })
+    expect(saved.turns.at(-2)?.replyTo).toBeUndefined()
     expect(saved.turns.find(t => t.id === original.id)?.answeredBy).toBe(saved.turns.at(-2)?.id)
     expect(saved.turns.filter(t => t.reply.component?.kind === 'picture')).toHaveLength(2)
     expect(saved.turns.at(-1)).toMatchObject({ resultOf: f.store.read().entries.get(last.id)?.actionConsumedBy, reply: { component: { kind: 'picture' } } })
@@ -106,7 +107,7 @@ describe('steering a live image request', () => {
     expect(f.pictures.draw).toHaveBeenCalledOnce()
     const saved = await f.view()
     expect(saved.turns.some(t => t.pending)).toBe(false)
-    if (mode === 'reset') expect(saved.turns).toHaveLength(0)
+    if (mode === 'reset') expect(saved.turns).toMatchObject([{ reply: { component: { kind: 'greeting' } } }])
   })
   it('uses sender order, including when the latest change reaches the API first', async () => {
     const f = fixture()

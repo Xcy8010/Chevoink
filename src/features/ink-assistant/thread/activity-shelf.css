@@ -1,6 +1,7 @@
 /* Pocket presentation follows the Studio layout marker, independent of IME-resized viewport height. Physical narrow/short viewport tweaks retain their media queries. */
 /* Keep the resize rail outside the clipped slide. The list stays mounted at its scroll position. */
-.event-stage{position:relative;flex:1;min-height:0;overflow:hidden;--muted:color-mix(in srgb,var(--text) 65%,var(--bg));--slide:360ms cubic-bezier(.18,.78,.22,1)}
+/* Focus in the translated detail pane must not scroll the portrait out of view. */
+.event-stage{position:relative;flex:1;min-height:0;overflow:hidden;overflow:clip;--muted:color-mix(in srgb,var(--text) 65%,var(--bg));--slide:360ms cubic-bezier(.18,.78,.22,1)}
 .event-home,.event-detail{position:absolute;inset:0;display:flex;flex-direction:column;transition:transform var(--slide),opacity .24s ease}
 .event-stage[data-detail] .event-home{transform:translateX(-14%);opacity:0}
 .sheet{--event-detail-surface:var(--float)}

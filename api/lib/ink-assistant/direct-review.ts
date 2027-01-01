@@ -22,12 +22,14 @@ import type { ToolCall } from './model.js'
 // Only actions still requiring independent semantic review belong here.
 // Ordinary owner-bound subscriptions and cancellation of unsubmitted work
 // already check real object identity, scope, state, and version in their tools.
-const direct = new Set(['device_settings_apply', 'writing_preferences_update', 'account_settings_undo',
+const direct = new Set(['assistant_contact_policy', 'image_prepare', 'cover_preview', 'device_settings_apply', 'writing_preferences_update', 'account_settings_undo',
   'reminder_question', 'reminder_time_question', 'reminder_create', 'assistant_silence', 'novel_blank_create',
   'community_mark_read', 'writing_memory_save', 'writing_memory_toggle', 'book_watch'])
 
 export function changesData(name: string, input: unknown) {
   if (!direct.has(name) || !input || typeof input !== 'object') return false
+  if (name === 'image_prepare') return 'intent' in input && !!input.intent
+  if (name === 'cover_preview' || name === 'assistant_contact_policy') return 'apply' in input && input.apply === true
   if (name === 'book_watch') return 'milestone' in input && input.milestone !== undefined
   // The model may directly create a bounded private one-off reminder or draft.
   // Existing compound, history-bound and recurring actions retain legacy grants.
@@ -88,6 +90,9 @@ const selectorHelp = '目标用 kind=remind或watch，另选一项：only=true�
 const schedule = new Set(['agreement_cancel', 'reminder_reschedule'])
 const timed = new Set([...schedule, 'reminder_create', 'reminder_question', 'reminder_time_question', 'assistant_silence'])
 const hints: Record<string, string> = {
+  assistant_contact_policy: '仅本人明确要求全账号暂停主动作品建议时，填 mode=paused 和 apply=true。暂时想安静、仅针对某本书或某次讨论、勿打扰和关闭提醒都不适用。',
+  image_prepare: '仅本人明确现在付诸生图时，args 仅填 intent=generate（只买一张私有封面）或 generate_apply（明确同时替换原封面），和本轮明说的 book 书名（指代已确定作品时省略）。明确在上一张图基础上改画时还须填 source=previous，新画不填。仅讨论设计、改口否定及引文均不可批准。',
+  cover_preview: '仅本人明确现在把上一张或所引图片用作封面时，args 填 apply=true，明确说出书名时另填 book。',
   book_watch: '仅核实本人现在要求订立的进度提醒。milestone.metric 取 chapters（累计非空章）或 words（累计字数），threshold 必须是本人明确的正整数。提到某一章、举例、否定或未来可能想订立都不构成请求。',
   agreement_cancel: '取消。' + selectorHelp,
   reminder_reschedule: '改期。' + selectorHelp + ' 同时给 due（ISO带偏移）、zone（IANA）、repeat（仅重复时）。',
@@ -289,7 +294,7 @@ export async function directContext(ctx: ToolContext, tools: InkTool[], document
     facts.pendingDevice = !!scope.deviceTarget && scope.deviceTarget === account.activeDevice?.request
   }
   const descriptions = tools.map(({ definition: { function: fn } }) =>
-    fn.name + ' ' + (hints[fn.name] ?? fn.description) + (schedule.has(fn.name) || fn.name === 'account_settings_undo'
+    fn.name + ' ' + (hints[fn.name] ?? fn.description) + (schedule.has(fn.name) || ['account_settings_undo', 'image_prepare', 'cover_preview'].includes(fn.name)
       ? '' : ' ' + JSON.stringify(fn.parameters)))
   if (document) descriptions.push(documentReviewHint)
   const prompt = '另独立提取 operations。每项 source 完整复制当前消息，args 严格按对应结构。' +
@@ -334,7 +339,7 @@ export function decisions(prior: Decisions | undefined, scope: DirectReview, tex
   for (const decision of reports) {
     const { name, args, basis } = decision
     if (decision.speech !== 'decision' || decision.effective !== 'now' || decision.authority !== 'speaker') continue
-    if (name === 'ink_find' && reports.some(d => d !== decision && d.name === name)) continue
+    if (['ink_find', 'image_prepare', 'cover_preview'].includes(name) && reports.some(d => d !== decision && d.name === name)) continue
     if (name === 'assistant_silence' && reports.some(d => d !== decision && d.name === name && overlapsSilence(d, decision))) continue
     if (basis && (name !== 'reminder_create' && name !== 'reminder_time_question' ||
         Object.values(basis).some(value => !masked.includes(value)))) continue
@@ -449,6 +454,20 @@ export async function authorizedOperation(ctx: ToolContext, tool: InkTool, norma
       const resolved: Record<string, unknown> = { ...input, book: normalized.book }
       delete resolved.current
       input = resolved
+    }
+    if (name === 'image_prepare' && normalized && typeof normalized === 'object' &&
+        'cover' in normalized && normalized.cover && typeof normalized.cover === 'object' && 'book' in normalized.cover &&
+        'intent' in normalized && normalized.intent === input.intent) {
+      const revision = 'source' in normalized && normalized.source === 'previous'
+      if (revision !== (input.source === 'previous') || !revision && 'source' in input) continue
+      const title = normalized.cover.book
+      const referenced = revision || ctx.runtime?.discussion?.book?.title === title || ctx.action.replyTo?.side === 'ink' ||
+        !!ctx.action.novelId && !ctx.runtime?.discussion && !ctx.action.text.includes(String(title))
+      if (typeof title !== 'string' || (input.book !== title && !(input.book === undefined && referenced)) ||
+          Object.keys(input).some(key => key !== 'book' && key !== 'intent' && key !== 'source')) continue
+      // The reviewer verifies effect and target, never authors a second design.
+      // planCover independently verifies the original request, identity and revision.
+      input = normalized
     }
     const verified = tool.normalize(input)
     if (!verified) continue

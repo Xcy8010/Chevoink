@@ -1,5 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {measureTextField} from './agent/components/composer-caret'
+import {messageEnter} from '@/lib/message-enter'
 import {useShortcuts} from './studio-shortcuts'
 import {useDictationShortcut} from './use-dictation-shortcut'
 import { ComposerExpansion } from './ComposerExpansion'
@@ -12,7 +13,7 @@ import {ArrowUp, ChevronDown, Feather, Mic, Plus} from 'lucide-react'
 export function GuestPhoneComposer({draft,setDraft,promptLogin}:{
   draft:string;setDraft:(value:string)=>void;promptLogin:()=>void
 }){
-  const {modEnter}=useShortcuts()
+  const enter=messageEnter(useShortcuts().modEnter)
   const shortcut=useDictationShortcut()
   const field=useRef<HTMLTextAreaElement>(null)
   const [editing,edit]=useState(false)
@@ -62,12 +63,12 @@ export function GuestPhoneComposer({draft,setDraft,promptLogin}:{
       <div data-composer-field className="relative">
         {multiline && <ComposerExpansion className="guest-expand" expanded={expanded} toggle={toggleExpansion}/>}
         {!draft&&<span data-composer-placeholder aria-hidden className="absolute pointer-events-none truncate">想让墨域写作助手做什么？</span>}
-        <textarea ref={field} data-agent-composer-editor rows={1} enterKeyHint={modEnter?'enter':'send'}
+        <textarea ref={field} data-agent-composer-editor rows={1} enterKeyHint={enter.hint}
           onCompositionStart={()=>{composing.current=true}} onCompositionEnd={()=>{composing.current=false}}
           onKeyDown={event=>{
             if(composing.current||event.nativeEvent.isComposing||event.keyCode===229)return
             if(event.key==='Escape'&&expanded){event.preventDefault();toggleExpansion()}
-            if(event.key==='Enter'&&!event.shiftKey&&(!modEnter||event.ctrlKey||event.metaKey)){
+            if(enter.sends(event.nativeEvent)){
               event.preventDefault()
               if(!event.repeat&&draft.trim())request()
             }

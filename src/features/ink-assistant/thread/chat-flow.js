@@ -10,7 +10,7 @@ export function chatFlow({sheet,log,paper,onLatest}){
  anchor.innerHTML='<button type="button" class="agent-return-orb" aria-label="回到最新消息" aria-hidden="true" data-visible="false" disabled tabindex="-1"><svg class="agent-return-arrow" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14m7-7-7 7-7-7"/></svg></button>'
  const orb=anchor.firstElementChild
  thread.querySelector('footer').prepend(anchor)
- let job='',offline=false,returnFrame=0,measureFrame=0,previous=0,following=true
+ let job='',activityTitle='',offline=false,returnFrame=0,measureFrame=0,previous=0,following=true
  let height=0,viewport=0
  const distance=()=>Math.max(0,log.scrollHeight-log.clientHeight-log.scrollTop)
  function measure(){
@@ -55,19 +55,22 @@ export function chatFlow({sheet,log,paper,onLatest}){
    queue()
  }
  function sync(){
-   const label=offline?'正在重连…':workLabels[job]||''
+   const label=offline?'正在重连…':activityTitle||workLabels[job]||''
    sheet.classList.toggle('has-work',!!label)
    sheet.classList.toggle('is-reconnecting',offline)
    labels.forEach(el=>{
-     if(label&&el.textContent!==label)el.textContent=label
-     el.classList.toggle('agent-processing-shimmer',!offline)
+     if(el.textContent!==label)el.textContent=label
+     el.classList.toggle('agent-processing-shimmer',!!label&&!offline&&job!=='taskQueued')
      el.setAttribute('aria-hidden',String(!label))
    })
    queue()
  }
- function work(next=''){
-   if(job===next)return
+ function work(next='',title=''){
+   const current=workLabels[next]&&next!=='thinking'&&next!=='taskQueued'&&next!=='confirming'&&
+     /^正在\p{Script=Han}{3,8}$/u.test(title)?title:''
+   if(job===next&&activityTitle===current)return
    job=next
+   activityTitle=current
    sync()
  }
  orb.onclick=latest
@@ -123,5 +126,5 @@ export function chatFlow({sheet,log,paper,onLatest}){
  observer.observe(log);observer.observe(paper);observer.observe(thread)
  return {work,end,interrupt,dispose(){log.onscroll=null;for(const type of events)log.removeEventListener(type,interrupt);interrupt();cancelAnimationFrame(measureFrame);observer.disconnect();for(const motion of motions.values())motion.cancel();anchor.remove()},following:()=>following&&!returnFrame&&distance()<54,
    reconnect(value){if(value!==offline){offline=value;sync()}},
-   reset(){interrupt();job='';offline=false;following=true;previous=0;sync()}}
+   reset(){interrupt();job='';activityTitle='';offline=false;following=true;previous=0;sync()}}
 }

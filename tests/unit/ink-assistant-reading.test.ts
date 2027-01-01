@@ -155,7 +155,49 @@ describe('scoped reading and task progress', () => {
       expect(JSON.stringify(f.model.prepare.mock.calls.at(-1)![0])).toContain('邮戳上是明天')
       expect(f.studio.send).not.toHaveBeenCalled()
     })
-  it.each(['看看第一章，不过不要读原文，别改正文', '别改正文，不要查作品，看看第一章',
+  it.each(['别直接改稿', '请不要直接修改手稿', '别帮我直接改动稿子', '不要改稿',
+    '不用替我写正文', '不要帮我续写正文', '别代写我的稿子'])(
+    'keeps the no-edit instruction verbatim without suppressing the model’s choice of a short opening: %s', async restriction => {
+      const f = fixture()
+      await f.adopt()
+      const text = '帮我分析父女俩的关系，' + restriction + '。她给父亲留了一把钥匙。'
+      queueTools(f, [[nativeCall('begin_long_answer', { format: 'text', opening: ['我来看看父女之间的事。', '原稿先不动。'] })]],
+        '钥匙可以是邀请，也可以代表她想交还家的责任。')
+      await f.say(text)
+      const draft = f.model.prepare.mock.calls[0][0]
+      expect(draft.messages.at(-1)).toMatchObject({ role: 'user', content: text })
+      expect(draft.tools?.map(t => t.function.name)).toEqual(expect.arrayContaining([
+        'begin_long_answer', 'compare_materials', 'assistant_message_send', 'studio_delegate', 'ink_tools',
+      ]))
+      expect(draft.tools).toHaveLength(15)
+      expect(withoutWorkspace(text)).toBe(false)
+      expect((await f.view()).turns.filter(t => t.modelMessageOf).map(t => t.reply.text)).toEqual(['我来看看父女之间的事。', '原稿先不动。'])
+      expect(f.studio.send).not.toHaveBeenCalled()
+      expect(f.studio.library).not.toHaveBeenCalled()
+    })
+  it.each(['别直接改稿，别读作品', '别看我的笔记，别直接改稿', '只看这一段，别直接改稿', '别直接读稿', '别直接改稿和查原文',
+    '别直接把原稿传给模型', '不要直接看手稿', '别直接改稿，不查历史',
+    '不用替我写正文，别看作品', '别读取手稿。不要帮我续写正文', '不要代写正文和查原稿',
+    '不要替我写正文，别把原文发给模型', '只看本次材料，不要替我写正文', '不用替我写正文也不要看稿子',
+    '回复里不要写原文', '不要写正文内容', '不要替我写原文', '不要把手稿发出去。别代写正文'])('retains a distinct privacy restriction: %s', text => {
+      expect(withoutWorkspace(text)).toBe(true)
+    })
+
+  it('keeps a no-edit modifier distinct from a no-read instruction during delegation', async () => {
+    const f = fixture()
+    await f.adopt()
+    const text = '让当前会话帮忙复查这一章道具出现的顺序，不要替我动正文。'
+    expect(withoutWorkspace(text)).toBe(false)
+    queueTools(f, [[nativeCall('studio_delegate', { current: true, mode: 'review' })]], '先核对道具出场顺序。')
+    const reply = await f.act({ kind: 'chat', text, ...address })
+    expect(reply.component?.kind).toBe('action')
+    expect(f.studio.send).not.toHaveBeenCalled()
+    const card = (await f.view()).turns.find(t => t.reply.component?.kind === 'action')!
+    await f.act({ kind: 'actionConfirm', offerId: card.id })
+    expect(f.studio.send).toHaveBeenCalledOnce()
+    expect(JSON.stringify(f.studio.send.mock.calls)).toContain(text)
+  })
+  it.each(['不要替我读正文，别改正文', '不要替我动正文，也不要读取章节', '不能看？不要帮我动正文，别查作品', '看看第一章，不过不要读原文，别改正文', '别改正文，不要查作品，看看第一章',
     '别改正文也别看章节，我只想聊聊第一章', '不要看原文也不要改正文，看看第一章'])(
     'preserves the explicit opt-out alongside a no-edit request: %s', text => {
       expect(withoutWorkspace(text)).toBe(true)

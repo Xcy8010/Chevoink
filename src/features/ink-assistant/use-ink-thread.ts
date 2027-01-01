@@ -1,4 +1,4 @@
-import { admission } from './thread/timeline'
+import { admission, threadWork, userTurn } from './thread/timeline'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ToastContext } from '@/components/ui/toast-context'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -248,6 +248,7 @@ export function useInkThread(parked = false) {
     coverQuestionId: view.coverQuestionId, pendingReplacement: view.pendingReplacement,
   }
   const pending = [...turns].reverse().find(t => t.pending)
+  const { work, workTitle } = pending && ephemeral.has(pending.id) ? { work: '', workTitle: undefined } : threadWork(view?.turns ?? [], pending, considering || !!typing)
   const cancellingDevice = useRef<string>()
   const [deviceBusy, setDeviceBusy] = useState<string>()
   const cancelDevice = view?.cancellableDevice ? async () => {
@@ -437,7 +438,7 @@ export function useInkThread(parked = false) {
       return
     }
     const row = persisted.get(id) ?? local.slots.get(id)?.turn
-    if (!row?.message || row.pending || !row.reply.delivery && row.reply.component?.kind !== 'recheck') return
+    if (!row || !userTurn(row) || row.pending || !row.reply.delivery && row.reply.component?.kind !== 'recheck') return
     if (!outbox.check(id)) return
     const attempt = retryAttempt(row.reply)
     let receipt: InkReply | undefined
@@ -501,7 +502,7 @@ export function useInkThread(parked = false) {
   })
   return {
     snapshotAt: query.dataUpdatedAt, refreshing: isFetching,
-    view, ...(unread?.length && { unread }), turns, displayed, composing, opening, profileChoice, coverQuestionId, notice, setNotice, react, considering: considering || !!typing, pending, send, ephemeral,
+    view, ...(unread?.length && { unread }), turns, displayed, composing, opening, profileChoice, coverQuestionId, notice, setNotice, react, considering: considering || !!typing, pending, work, workTitle, send, ephemeral,
     older, loadingOlder, olderFailed, sending: local.sending, watchHistory,
     retryOne, cancelDevice, deviceBusy: !!deviceBusy && deviceBusy === view?.cancellableDevice,
     retry: view && retries.length ? () => { submit(unlisted[0] ?? retries[0], true) } : undefined,

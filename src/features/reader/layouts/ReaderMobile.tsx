@@ -16,6 +16,7 @@ import BottomSheet from '@/components/layout/BottomSheet'
 import AppState, { AppStateRefreshNotice } from '@/components/ui/AppState'
 import AuthPromptDialog from '@/components/ui/AuthPromptDialog'
 import { useToast } from '@/components/ui/toast-context'
+import { useFoldScrollAnchor } from '@/hooks/useFoldScrollAnchor'
 import { splitReaderParagraphs } from '@/features/discover/api'
 import { addToShelf } from '@/features/home/local-shelf'
 import { pushShelfAdd } from '@/features/home/reading-sync'
@@ -81,6 +82,7 @@ export default function ReaderMobile({ state }: ReaderMobileProps) {
   const chromeStatus = useReaderChromeStatus()
 
   const paged = state.pageTurnMode !== 'scroll'
+  useFoldScrollAnchor(state.contentScrollRef, paged ? undefined : state.chapterId, '[data-tts-p]')
   const underlines = useParagraphUnderlines(state.novelId ?? '', state.chapterId ?? '')
 
   // ── 分页 ────────────────────────────────────────────────────────────
@@ -244,7 +246,8 @@ export default function ReaderMobile({ state }: ReaderMobileProps) {
   }, [landingChapterId])
 
   const pager = useReaderPager({
-    totalPages: pages.length,
+    pages,
+    chapterKey,
     hasCover: coverEligible,
     landingRef: pagerLandingRef,
     landingKey: landingChapterId,
@@ -628,6 +631,7 @@ export default function ReaderMobile({ state }: ReaderMobileProps) {
   // --app-bg 主题色，形成一条不跟随阅读底色的色带）。挂到 body 后 fixed 必然贴视口顶部。
   return createPortal(
     <div
+      data-reader-immersive
       className="fixed inset-0 z-[70] flex flex-col"
       style={{ background: tone.background, color: tone.text }}
     >

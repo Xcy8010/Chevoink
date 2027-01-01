@@ -129,7 +129,7 @@ it('does not turn partial history searches into global absence', async () => {
     '我已经全部查完了。没有记录。你还记得大概的时间吗？')
   const reply = await f.say('之前讨论到过吗？')
   expect(reply.text).not.toMatch(/全部查完|没有记录/)
-  expect(reply.text).toContain('历史对话 · 仅部分记录已核实')
+  expect(reply.statusText).toContain('历史对话 · 仅部分记录已核实')
   expect(reply.text).toContain('你还记得大概的时间吗')
 })
 
@@ -196,7 +196,7 @@ it('reports a live checkpoint confirmation without implying dispatch or printing
   expect(reply.component).toMatchObject({ kind: 'action', label: '从原检查点继续' })
   expect(reply.text).toContain(statement)
   expect(reply.text).not.toMatch(/已执行|作品与历史查询|正文都没有改动/)
-  expect(reply.text).toContain('创作任务历史 · 仅部分记录已核实')
+  expect(reply.statusText).toContain('创作任务历史 · 仅部分记录已核实')
   const row = f.store.read().entries.get(input.id)!
   expect(verifiedResponse(row, statement, undefined, undefined, row.actionOffer!.deadline)).not.toContain(statement)
   expect(f.studio.send).not.toHaveBeenCalled()

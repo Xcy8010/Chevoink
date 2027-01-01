@@ -69,7 +69,7 @@ async function movePreview(tx: ControlJournal, origin: RecordEntry, next: Record
     next.confirmBookGenre = genre
     next.offerCreatedAt = Date.parse(origin.turn.at)
   } else {
-    origin.turn.reply = next.turn.reply = { plain: true, text: '确认预览 · 已过期' }
+    origin.turn.reply = next.turn.reply = { plain: true, text: '确认预览 · 已过期', status: true }
   }
 }
 
@@ -77,7 +77,7 @@ async function movePreview(tx: ControlJournal, origin: RecordEntry, next: Record
 // its request is outside this page. Effects and reconciliation stay solely
 // on the originating record. A private preview is moved, never duplicated.
 export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: InkReply, at: number,
-  side: InkSource['side'] | null, sequence: number, notification?: 'attention', id: string = randomUUID(), modelMessage = false, quoted?: RecordEntry) {
+  side: InkSource['side'] | 'result' | null, sequence: number, notification?: 'attention', id: string = randomUUID(), modelMessage = false, quoted?: RecordEntry) {
   const next: RecordEntry = {
     phase: 'done', followUp: true, scope: origin.scope, epoch: origin.epoch, version: origin.version,
     ...(modelMessage && { chatBubbles: true, modelMessageOf: origin.turn.id }),
@@ -85,7 +85,7 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
     replySequence: sequence, ...(notification && { notification }), fingerprint: 'reply:' + id,
     turn: {
       id, at: new Date(at).toISOString(), replyAt: new Date(at).toISOString(), reply,
-      ...(side ? { replyTo: { turnId: origin.turn.id, side } } : quoted && { replyTo: { turnId: quoted.turn.id, side: 'user' as const } }),
+      ...(side && side !== 'result' ? { replyTo: { turnId: origin.turn.id, side } } : quoted && { replyTo: { turnId: quoted.turn.id, side: 'user' as const } }),
       ...(side && side !== 'ink' && { resultOf: origin.turn.id }),
     },
   }
@@ -104,7 +104,7 @@ export async function followUp(tx: ControlJournal, origin: RecordEntry, reply: I
 // Only ordinary chat bubbles are comparable. Cards, links, attachments,
 // reactions and side-effect notices always keep their own delivery.
 function messageKey(origin: RecordEntry, reply: InkReply, quoted?: RecordEntry) {
-  if (!reply.text || Object.keys(reply).some(key => key !== 'text' && key !== 'quickReplies')) return
+  if (!reply.text || Object.keys(reply).some(key => key !== 'text' && key !== 'quickReplies' && key !== 'sticker')) return
   return createHash('sha256').update(JSON.stringify([origin.turn.id, quoted?.turn.id, reply.text, reply.quickReplies])).digest('hex')
 }
 
@@ -135,8 +135,9 @@ export async function publish(tx: ControlJournal, record: RecordEntry, finishedA
   if (record.phase === 'done' && record.sentMessageIds) {
     // Suppress an exact final echo only after the service has attached real
     // effects. An already delivered message is not an unanswered request.
-    const key = messageKey(record, record.turn.reply)
-    if (key && record.sentMessageIds[key]) record.turn.reply = { text: '' }
+    const { statusText, ...spoken } = record.turn.reply
+    const key = messageKey(record, spoken)
+    if (key && record.sentMessageIds[key]) record.turn.reply = statusText ? { text: statusText, status: true } : { text: '' }
     delete record.sentMessageIds
   }
   if (finishedAt !== undefined) finishTrace(record, finishedAt)
@@ -156,16 +157,23 @@ export async function publish(tx: ControlJournal, record: RecordEntry, finishedA
       record.turn.replyAt ??= instant
     }
     if (record.phase === 'done' && !record.replySequence && !record.turn.reply.delivery &&
-        (record.turn.reply.text.trim() || record.turn.reply.component)) {
+        (record.turn.reply.text.trim() || record.turn.reply.component && record.turn.reply.component.kind !== 'applied')) {
       record.replySequence = delivered(account)
       notify = Boolean(record.notification)
       record.turn.replyAt ??= instant
       latestDelivery(account, record.replySequence, record.turn.id, 'ink', instant)
-      if (finishedAt !== undefined && !record.observation && (userBubble(record.turn) || record.turn.acknowledgement)) {
+      // A button has an execution ID but no authored message to quote.
+      // Mirror only the actual picture or task result, never intermediate
+      // status, an offer, or a receipt for an unrelated inline change.
+      const card = record.turn.reply.component
+      const result = (record.picture && card?.kind === 'picture') || (record.delivery && card?.kind === 'task' && card.status === 'done')
+      const side = userBubble(record.turn) ? 'user' : record.turn.acknowledgement ? 'ack' : result ? 'result' : null
+      if (finishedAt !== undefined && !record.observation && side) {
         const latest = await tx.latestVisibleId()
         if (latest && latest !== record.turn.id) {
-          record.answeredBy = await followUp(tx, record, record.turn.reply, finishedAt,
-            userBubble(record.turn) ? 'user' : 'ack', record.replySequence)
+          const adjacentPicture = card?.kind === 'picture' && side === 'user' &&
+            account.latestAuthorTurn === record.turn.id && (await tx.entry(latest))?.modelMessageOf === record.turn.id
+          record.answeredBy = await followUp(tx, record, record.turn.reply, finishedAt, adjacentPicture ? 'result' : side, record.replySequence)
         }
       }
       if (finishedAt !== undefined) tracePublishedResult(record, finishedAt)

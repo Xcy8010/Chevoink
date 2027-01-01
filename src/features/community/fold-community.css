@@ -1,0 +1,60 @@
+/* The folded site frame already reserves the system gutter. Keep post actions
+   beside search rather than over the final post or its overflow menu. */
+@media (max-width: 767px) {
+  [data-fold-site-frame] .community-composer-trigger {
+    inset: calc(var(--safe-top) + 6px) 58px auto auto;
+    width: 44px;
+    height: 44px;
+    z-index: 31;
+    box-shadow: none;
+  }
+  [data-fold-site-frame] .community-feed-header[data-hidden=true] + .community-composer-trigger {
+    visibility: hidden;
+  }
+}
+
+/* Native dialogs are in the top layer, outside the layout containment of
+   the site frame. Account for both horizontal cutouts, including rotation. */
+[data-fold-site-frame] .post-composer-dialog {
+  inset-inline: var(--safe-left, 0px) var(--safe-right, 0px);
+  width: min(520px, calc(100vw - var(--safe-left, 0px) - var(--safe-right, 0px) - 24px));
+  max-height: min(720px, calc(100dvh - var(--safe-top) - var(--post-composer-bottom) - 16px));
+}
+[data-fold-site-frame] .post-composer-frame {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+[data-fold-site-frame] .post-composer-frame > div {
+  min-height: 84px;
+}
+
+/* Keep author visibility, editing and the three tools in reach at short
+   heights. When even the minimum editor will not fit, the frame can scroll. */
+@media (max-height: 600px) {
+  [data-fold-site-frame] .post-composer-frame > header { height: 44px; }
+  [data-fold-site-frame] .post-composer-frame > div > div:first-child {
+    padding-top: 4px;
+  }
+  [data-fold-site-frame] .post-composer-frame > div > div:first-child > :first-child { display: none; }
+  [data-fold-site-frame] .post-composer-frame > div > div:first-child > div:last-child {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  [data-fold-site-frame] .post-composer-frame > div > div:first-child span { margin-top: 0; }
+  [data-fold-site-frame] .post-composer-frame > footer {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+  }
+  [data-fold-site-frame] .post-composer-frame > footer > :not([hidden]) { margin-block: 0; }
+  [data-fold-site-frame] .post-composer-frame > footer > div {
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+  }
+  [data-fold-site-frame] .post-composer-frame > footer > div > span { display: none; }
+  [data-fold-site-frame] .post-composer-frame > footer > p { grid-area: 2 / 1 / auto / -1; }
+}

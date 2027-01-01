@@ -81,13 +81,15 @@ describe('StudioSkeleton responsive layout', () => {
   })
 
   it('aligns composer controls without the old fixed-height spacer', () => {
-    for (const region of ['mobile-composer', 'desktop-composer']) {
-      const composer = document.querySelector(`[data-studio-region="${region}"]`)!
-      expect(composer.className).toContain('rounded-[20px]')
-      expect(composer.querySelector('[data-studio-composer-toolbar]')?.className).toContain('mt-1.5')
-      expect(composer.querySelector('[data-studio-skeleton-model-effort]')?.className).toContain('ml-auto')
-      expect(composer.innerHTML).not.toMatch(/mt-(12|14)/)
-    }
+    const mobile = document.querySelector('[data-studio-region="mobile-composer"]')!
+    expect(mobile.className).toContain('rounded-full')
+    expect(mobile.children).toHaveLength(3)
+    expect(mobile.querySelector('[data-studio-composer-toolbar]')).toBeNull()
+    const composer = document.querySelector('[data-studio-region="desktop-composer"]')!
+    expect(composer.className).toContain('rounded-[20px]')
+    expect(composer.querySelector('[data-studio-composer-toolbar]')?.className).toContain('mt-1.5')
+    expect(composer.querySelector('[data-studio-skeleton-model-effort]')?.className).toContain('ml-auto')
+    expect(composer.innerHTML).not.toMatch(/mt-(12|14)/)
     const commands = document.querySelector('[data-studio-region="desktop-command-bar"]')!
     expect(commands.children[0].hasAttribute('data-studio-history')).toBe(true)
     expect(commands.children[0].children).toHaveLength(2)
@@ -102,12 +104,13 @@ describe('StudioSkeleton responsive layout', () => {
     expect(markup).toContain('data-studio-region="mobile-activity"')
     expect(markup).toContain('data-studio-region="mobile-composer"')
     expect(markup).toContain('data-studio-region="mobile-task-header"')
-    expect(document.querySelector('[data-studio-region="mobile-view-navigation"]')?.children).toHaveLength(2)
+    const tabs = document.querySelectorAll('[data-studio-region="mobile-view-navigation"] [data-studio-nav-key]')
+    expect(Array.from(tabs, tab => tab.getAttribute('data-studio-nav-key'))).toEqual(['assistant', 'editor', 'ink', 'tools'])
     expect(markup).not.toContain('mobile-bottom-nav')
     expect(markup).not.toContain('studio-bottom-nav')
     expect(markup).toContain('data-studio-nav-key="menu"')
-    expect(markup).toContain('data-studio-nav-key="exit"')
-    expect(markup).toContain('pt-[var(--safe-top,0px)]')
+    expect(markup).not.toContain('data-studio-nav-key="exit"')
+    expect(markup).toContain('pt-[max(15px,var(--safe-top,0px))]')
     expect(markup).toContain('pb-[calc(16px_+_var(--bottom-bar-inset,0px))]')
     expect(markup).toContain('pl-[calc(16px_+_var(--safe-left,0px))]')
     expect(markup).toContain('pr-[calc(16px_+_var(--safe-right,0px))]')

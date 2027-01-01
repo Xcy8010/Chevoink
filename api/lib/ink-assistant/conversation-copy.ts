@@ -20,7 +20,10 @@ export function copyRejection(raw: string, studioFigures?: Record<string, unknow
 }
 
 export function dialogueCopy(raw: string, studioFigures?: Record<string, unknown>) {
-  return copyRejection(raw, studioFigures) ? '' : raw
+  if (copyRejection(raw, studioFigures)) return ''
+  // Markdown table cells cannot contain a literal newline. Flatten only
+  // attribute-free breaks inside pipe rows before legacy control parsing.
+  return raw.replace(/^[ \t]*\|[^\r\n]*\|[ \t]*$/gmu, row => row.replace(/<br[ \t]*\/?>/giu, '　'))
 }
 
 // Match a complete request addressed to this assistant. A model name or a

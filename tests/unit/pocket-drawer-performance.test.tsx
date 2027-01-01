@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import { usePocketNavigation } from '@/features/studio/use-pocket-navigation'
 
-vi.mock('@/lib/handheld', () => ({ usePocketViewport: () => true }))
+vi.mock('@/lib/handheld', () => ({ usePocketViewport: () => true, useFoldLayout: () => false, isFoldLayout: () => false, isStudioMediumWindow: () => false, subscribeStudioViewport: () => () => {} }))
 vi.mock('@/features/studio/mobile/use-android-studio-surface', () => ({ useAndroidStudioSurface: vi.fn() }))
 const wrap = ({ children }: PropsWithChildren) => <MemoryRouter>{children}</MemoryRouter>
 

@@ -68,6 +68,11 @@ export function measureTextField(field: HTMLTextAreaElement, width: number, focu
   const style = getComputedStyle(field)
   const line = parseFloat(style.lineHeight) || 22
   const padding = { top:parseFloat(style.paddingTop)||0, bottom:parseFloat(style.paddingBottom)||0 }
+  // An empty field occupies one line. Keyboard frames need neither an
+  // inserted mirror nor a synchronous layout to measure the sentinel.
+  if (!field.value && focus === undefined && style.lineHeight.endsWith('px')) {
+    return { height: Math.round(line + padding.top + padding.bottom), top: padding.top, line, padding }
+  }
   const ruler = document.createElement('div')
   ruler.setAttribute('aria-hidden','true')
   ruler.style.cssText = 'position:fixed;inset:0 auto auto 0;visibility:hidden;pointer-events:none;box-sizing:border-box;white-space:pre-wrap;overflow-wrap:break-word;overflow:hidden'

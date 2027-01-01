@@ -44,12 +44,16 @@ export function behavior(model,{quiet=()=>false,blocked=()=>false,canWalk=()=>fa
     }
     if(kind==='pat'&&!busy&&rest==='idle'&&model.action!=='sleep'&&model.action!=='pat')model.act('pat')
   }
+  let resumeAt=0
   function tick(){
     if(pause())return
     apply()
     if(quiet()||chat()||rest!=='idle')return
     const now=performance.now()
-    if(model.attentive)return
+    // Don't steal the landing frame of a gesture or an explicit playlist
+    // when an automatic walk or nap became due during its playback.
+    if(model.attentive){resumeAt=now+1200;return}
+    if(now<resumeAt)return
     if(!sleeping&&model.action==='idle'&&now-last>=120000){
       sleeping=true;model.act('sleep')
     }else if(!sleeping&&now>nextStep&&model.action==='idle'&&now-last>12000&&canWalk()){

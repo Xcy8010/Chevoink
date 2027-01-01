@@ -271,7 +271,9 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const body=b.querySelector('.content')
    const quoteText=body?.childElementCount?Array.from(body.childNodes,n=>n.textContent).join(' ').replace(/\s+/gu,' ').trim():text
    const topic=responding&&prefix+responding
-   const r={id:prefix+source.turnId+':'+source.side,b,by,text:quoteText,topic,source,at}
+   // A legacy caption shares the server source, but must never replace the
+   // media record in this surface's lookup table or own a second delivery.
+   const r={id:prefix+source.turnId+':'+source.side+(b.hasAttribute('data-caption')?':caption':''),b,by,text:quoteText,topic,source,at}
    if(body&&text?.includes('👋')){
      const tree=document.createTreeWalker(body,NodeFilter.SHOW_TEXT)
      for(let part=tree.nextNode();part;part=tree.nextNode()){
@@ -370,7 +372,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const copy=e.target.closest('.rx-stack [data-do],.rx-stack .story-picture,.rx-stack .picture,.rx-stack .jump,.rx-stack .retry-one')
    if(copy){
      if(copy.matches('a')&&(copy.target||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey))return
-     const clone=copy.closest('.bubble')||copy.closest('.message-options')
+     const clone=copy.closest('.bubble,.ink-notice')||copy.closest('.message-options')
      const original=clone.original
      if(copy.matches('.retry-one')){
        original?.querySelector('.retry-one')?.click()

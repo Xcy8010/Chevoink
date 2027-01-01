@@ -85,6 +85,103 @@ describe('activity navigation', () => {
     expect(activityConversation(rows, sibling.id)).toBeUndefined()
   })
 
+  it('links a confirmed drawing to its real request, keeps progress read-only and never echoes a button label', () => {
+    const request = { id: 'original', at: first.at, message: '请给这本书画一张冬日的封面。', reply: { text: '' } }
+    const current: InkTurn = { id: 'draw', at: queued.at, message: '确认执行', pending: true, reply: { text: '' },
+      activity: { kind: 'cover', state: 'running', title: '绘制作品封面', requestId: request.id, summary: '正在绘制冬日封面', steps: [
+        { side: 'user', title: '已确认绘图请求', state: 'done' },
+        { side: 'ack', title: '已核对目标作品', state: 'done', nonNavigable: true },
+        { side: 'ink', title: '正在绘制冬日封面', state: 'running' },
+      ] } }
+    const { container, jump, send } = activity([request, current])
+    fireEvent.click(container.querySelector('.event-row')!)
+    expect(screen.queryByText('确认执行')).toBeNull()
+    const steps = container.querySelectorAll<HTMLButtonElement>('.event-step')
+    expect(steps[0].textContent).toContain(request.message)
+    expect(steps[1].disabled).toBe(true)
+    expect(steps[2].getAttribute('aria-current')).toBe('step')
+    expect(steps[2].disabled).toBe(true)
+    fireEvent.click(steps[0])
+    fireEvent.click(screen.getByLabelText('更多活动操作'))
+    fireEvent.click(screen.getByText('回到委托'))
+    expect(jump.mock.calls).toEqual([[request.id, 'user'], [request.id, 'user']])
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('uses the linked model bubble and its read time in the focused task view, never an adjacent reply', () => {
+    const request = { id: 'question', at: first.at, modelReadAt: first.at, message: '只核对人名，不改原文。', reply: { text: '' } }
+    const link = { kind: 'session' as const, novelId: target.novelId, sessionId: target.sessionId, title: target.title, label: '查看「第一稿」', below: true as const }
+    const speech = { id: 'heading', at: first.at, modelMessageOf: request.id, reply: { text: '我只对人名。', links: [link] } }
+    const other = { ...speech, id: 'sibling', reply: { ...speech.reply, text: '这是另一次回答。' } }
+    const task: InkTurn = { ...queued, message: undefined, acknowledgement: undefined, reply: { ...queued.reply, status: true },
+      activity: { ...queued.activity!, requestId: request.id, responseId: speech.id, steps: [
+        { side: 'user', state: 'done', title: '已确认委托' }, { side: 'ink', state: 'running', title: '正在核对人名' },
+      ] } }
+    const rows = [request, speech, other, task]
+    const focused = activityConversation(rows, task.id)!.turns
+    expect(focused).toHaveLength(2)
+    expect(focused[0]).toMatchObject({ id: request.id, modelReadAt: first.at, message: request.message })
+    expect(focused[1]).toMatchObject({ id: speech.id, reply: speech.reply })
+    expect(activityConversation([request, other, task], task.id)?.turns.some(t => t.id === other.id)).toBe(false)
+    const { jump, container } = activity(rows)
+    fireEvent.click(container.querySelector('.event-row')!)
+    fireEvent.click(screen.getByText('正在核对人名'))
+    expect(jump).toHaveBeenCalledWith(speech.id, 'ink')
+  })
+
+  it.each(['approval', 'question'] as const)('keeps %s on the progress step, its link in the introduction and its own navigation target', input => {
+    const request: InkTurn = { id: 'author', at: first.at, message: '对一下名字。', reply: { text: '' } }
+    const speech: InkTurn = { id: 'intro', at: first.at, modelMessageOf: request.id, reply: { text: '我对一下船员名单。', links: [
+      { kind: 'session', novelId: target.novelId, sessionId: target.sessionId, title: target.title, label: '查看「第一稿」', below: true },
+    ] } }
+    const title = input === 'approval' ? '等待你确认' : '等待你回答'
+    const task: InkTurn = { ...first, message: undefined, acknowledgement: undefined,
+      activity: { ...first.activity!, state: 'attention', summary: title, needsInput: input, responseId: speech.id, requestId: request.id, steps: [
+        { side: 'user', title: '已确认委托', state: 'done' }, { side: 'ink', title, state: 'attention' },
+      ] } }
+    const notice: InkTurn = { ...reply, reply: { status: true, text: '创作会话有待处理的请求。',
+      component: { kind: 'task', status: 'attention', target, by: '小墨' } } }
+    const turns = [request, speech, task, notice]
+    const focused = activityConversation(turns, task.id)?.turns
+    expect(focused?.map(t => t.id)).toEqual([request.id, speech.id])
+    expect(focused?.at(-1)?.reply).toEqual(speech.reply)
+    const { container, jump, send } = activity(turns)
+    openOptions()
+    fireEvent.click(screen.getByText('查看结果'))
+    fireEvent.click(container.querySelectorAll('.event-step')[1])
+    expect(jump.mock.calls).toEqual([[answer, 'ink'], [answer, 'ink']])
+    expect(send).not.toHaveBeenCalled()
+    // A real result must never be replaced by the introduction.
+    const material = { ...notice, reply: { ...notice.reply, statusText: '需要选择原名或笔名。' } }
+    expect(activityConversation([request, speech, task, material], task.id)?.turns.at(-1)?.id).toBe(answer)
+  })
+
+  it.each(['question', 'failed', 'withdrawn'] as const)('keeps the current %s receipt and its actual target after a linked introduction', issue => {
+    const request = { id: 'request', at: first.at, message: '检查这封信。', reply: { text: '' } }
+    const speech: InkTurn = { id: 'speech', at: first.at, modelMessageOf: request.id, reply: { text: '我先对收信人。', links: [
+      { kind: 'session', novelId: target.novelId, sessionId: target.sessionId, title: target.title, label: '查看「第一稿」', below: true },
+    ] } }
+    const state = issue === 'withdrawn' ? 'cancelled' : 'attention'
+    const late = issue === 'question'
+    const text = late ? '有问题待回答。' : issue === 'failed' ? '请查看任务状态。' : '已撤回。'
+    const notice: InkTurn['reply'] = { status: true, text,
+      component: { kind: 'task', status: issue === 'withdrawn' ? 'withdrawn' : 'attention', target, by: '小墨' } }
+    const task: InkTurn = { ...first, message: undefined, acknowledgement: undefined, answeredBy: late ? answer : undefined,
+      reply: late ? { text: '' } : notice,
+      activity: { ...first.activity!, state, responseId: speech.id, requestId: request.id, steps: [
+        { side: 'user', title: '已确认委托', state: 'done' }, { side: 'ink', title: '查看最新回执', state },
+      ] } }
+    const turns = [request, speech, task, ...(late ? [{ ...reply, reply: notice }] : [])]
+    const latest = late ? answer : task.id
+    expect(activityConversation(turns, task.id)?.turns.at(-1)).toMatchObject({ id: latest, reply: notice })
+    const { container, jump, send } = activity(turns)
+    openOptions()
+    fireEvent.click(screen.getByText(state === 'attention' ? '查看结果' : '查看回复'))
+    fireEvent.click(container.querySelectorAll('.event-step')[1])
+    expect(jump.mock.calls).toEqual([[latest, 'ink'], [latest, 'ink']])
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('only offers navigation on a real attention message and never completes the task', () => {
     const { container, send, jump } = activity([{ ...first, activity: { ...first.activity!, state: 'attention', steps: [
       { side: 'user', title: '收到委托', state: 'done' },
@@ -161,6 +258,19 @@ describe('activity navigation', () => {
     expect(container.querySelector('.event-menu,.event-scroll')).toBeNull()
     update({ reconnect: false })
     expect(container.querySelector('.event-scroll')).toBeNull()
+  })
+
+  it('counts consecutive identical receipts without merging a different action or a pending step', () => {
+    const read = { title: '已查询章节原文', side: 'ack', state: 'done', nonNavigable: true } as const
+    const steps = [first.activity!.steps[0], read, read, read, { ...read, title: '已查询章节标题' }, read,
+      { side: 'ink', title: '正在对照章节', state: 'running' } as const]
+    const { container } = activity([{ ...first, activity: { ...first.activity!, steps, state: 'running' } }])
+    fireEvent.click(container.querySelector('.event-row')!)
+    expect(Array.from(container.querySelectorAll('.event-step b'), el => el.textContent)).toEqual([
+      '已收到你的消息', '已查询章节原文（3次）', '已查询章节标题', '已查询章节原文', '正在对照章节',
+    ])
+    expect(steps[1].title).toBe('已查询章节原文')
+    expect(steps).toHaveLength(7)
   })
 
   it('shows only the first step and last five updates until expanded, with no jump for public updates', () => {
@@ -350,17 +460,40 @@ describe('activity navigation', () => {
 })
 
 function reset(snapshot = view, identity = snapshot) {
-  const close = vi.fn(), refresh = vi.fn()
-  vi.spyOn(context, 'useInk').mockReturnValue({ identity, refresh, updated: vi.fn() } as unknown as context.InkSessionState)
+  const close = vi.fn(), refresh = vi.fn(), resetComplete = vi.fn()
+  vi.spyOn(context, 'useInk').mockReturnValue({ identity, refresh, resetComplete, updated: vi.fn() } as unknown as context.InkSessionState)
   const send = vi.spyOn(inkApi, 'execute').mockResolvedValue({ text: '已重置' })
   vi.spyOn(inkApi, 'view').mockResolvedValue({ ...snapshot, epoch: snapshot.epoch + 1, agreements: [] })
   render(createElement(InkResetDialog, { snapshot, close, changed: false }))
   const submit = screen.getByRole('button', { name: '重置对话' }) as HTMLButtonElement
   const enter = (value = '确认重置') => fireEvent.change(screen.getByRole('textbox'), { target: { value } })
-  return { send, close, refresh, enter, submit }
+  return { send, close, refresh, enter, submit, resetComplete }
 }
 
 describe('reset across all appearances', () => {
+  it('signals success only for a committed reset by this device, even if sync remounted the dialog', async () => {
+    const { send, enter, submit, resetComplete } = reset()
+    const pending = Promise.withResolvers<{ text: string; resetEpoch: number }>()
+    send.mockReturnValueOnce(pending.promise)
+    enter()
+    fireEvent.click(submit)
+    fireEvent.click(submit)
+    expect(send).toHaveBeenCalledOnce()
+    expect(resetComplete).not.toHaveBeenCalled()
+    cleanup()
+    pending.resolve({ text: '', resetEpoch: view.epoch + 1 })
+    await waitFor(() => expect(resetComplete).toHaveBeenCalledOnce())
+  })
+
+  it('never celebrates a stale command just because another device advanced the epoch', async () => {
+    const { send, enter, submit, close, resetComplete } = reset()
+    send.mockResolvedValueOnce({ text: '设置已有变化' })
+    enter()
+    fireEvent.click(submit)
+    await waitFor(() => expect(close).toHaveBeenCalledOnce())
+    expect(resetComplete).not.toHaveBeenCalled()
+  })
+
   it.each(['none', 'one', 'all'])('requires typed confirmation and keeps the exact selected set (%s)', async selection => {
     const { enter, submit, send, close } = reset()
     expect(screen.getByText(/所有形象共享/)).toBeTruthy()

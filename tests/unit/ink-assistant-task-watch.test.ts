@@ -35,6 +35,7 @@ it('follows one live Studio run across restarts and reports once, without starti
   const fired = await service.due()
   expect(fired).toHaveLength(1)
   const id = fired[0].turnId
+  expect(f.store.read().entries.get(id)?.turn.reply.status).toBe(true)
   expect(f.store.read().entries.get(id)?.turn.reply.component).toEqual({ kind: 'session', ...address })
   expect(await service.notification('a', id, false, false)).toEqual({ kind: 'result', turnId: id })
   expect(await service.notification('a', id, false, true)).toBeNull()
@@ -74,6 +75,7 @@ it('announces each input checkpoint once and revalidates before delivery, even a
   expect(await notify(question.turnId)).toEqual({ kind: 'attention', turnId: question.turnId })
   const first = f.store.read().entries.get(question.turnId)!
   expect(first.turn.reply.component).toEqual({ kind: 'session', ...address })
+  expect(first.turn.reply.status).toBe(true)
   expect(first.turn.reply.text).toContain('回答')
   expect(first.turn.reply.text).not.toContain('完成')
   f.state.now += 60001
@@ -82,6 +84,7 @@ it('announces each input checkpoint once and revalidates before delivery, even a
   expect(await notify(question.turnId)).toBeNull()
   f.state.now += 120001
   const [approval] = await service.due()
+  expect(f.store.read().entries.get(approval.turnId)?.turn.reply.status).toBe(true)
   expect(f.store.read().entries.get(approval.turnId)?.turn.reply.text).toContain('确认')
   expect(await notify(approval.turnId)).toMatchObject({ kind: 'attention' })
   f.studio.taskState.mockResolvedValue({ ...state, state: 'done' })

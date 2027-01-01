@@ -238,7 +238,7 @@
 
 :host([data-studio-pocket]) .sheet.wide .thread footer:has(.composeLine :is(textarea,.ink-rich):focus){padding-inline:max(10px,calc(var(--gap-x,22px) - 7px))}
 /* The expanded Agent composer has the Studio's px-4 gutter and -2px halo. */
-:host([data-studio-pocket][data-ink-tablet-portrait]) .sheet.wide .thread footer:has(.composeLine :is(textarea,.ink-rich):focus){padding-inline:calc(1rem - 2px)}
+:host([data-studio-pocket][data-ink-tablet-portrait]:not([data-ink-fold])) .sheet.wide .thread footer:has(.composeLine :is(textarea,.ink-rich):focus){padding-inline:calc(1rem - 2px)}
 
 :host([data-studio-pocket]) .sheet.wide .thread form.composer{transition:border-color .2s,border-radius var(--bar-duration) var(--ease),background-color .2s}
 
@@ -278,3 +278,105 @@
 
 @media(prefers-reduced-motion:reduce){:host([data-studio-pocket]) .sheet.wide .thread footer,
  :host([data-studio-pocket]) .sheet.wide .thread footer *{transition:none!important;animation:none!important}}
+
+/* The docked shadow tree keeps its own real actions and menu. Use the same
+   column as Studio without changing a mini window, an inspector or a reply. */
+:host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide {
+  overflow: visible;
+}
+:host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread .tools {
+  flex-direction: column;
+  width: var(--rail-size);
+  height: auto;
+  top: var(--rail-tools-top);
+  right: calc(var(--rail-edge) - var(--rail-space));
+  padding: 5px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(125deg, #ffffff10, transparent 43%, #ffffff05 80%, #ffffff12), var(--glass-base);
+  box-shadow: var(--glass-edge);
+  -webkit-backdrop-filter: var(--glass-filter, none);
+  backdrop-filter: var(--glass-filter, none);
+}
+:host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread .tools .ib {
+  width: 100%;
+  height: var(--rail-step);
+}
+:host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread .tools .ib svg {
+  width: 23px;
+  height: 23px;
+}
+:host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread .pop {
+  --menu-start: calc(var(--rail-top) + 110px);
+  top: var(--menu-start);
+  right: 10px;
+  max-height: calc(100dvh - var(--menu-start) - var(--rail-floor) - 12px);
+  overflow-y: auto;
+}
+
+/* Keep the tools inside their page even on the shortest cover. In the
+   one-button space, More also reveals the secondary actions beside it. */
+:host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread header {
+  container: ink-rail / size;
+  height: max(0px, var(--rail-tool-room));
+}
+@container ink-rail (height < 142px) {
+  .sheet.wide .thread .tools:has(.ib:nth-child(3)) .ib:not(#more) {
+    position: absolute;
+    top: 5px;
+    right: calc(100% + 12px);
+    width: var(--rail-step);
+    border-radius: 50%;
+    background: var(--ink-card);
+    box-shadow: var(--glass-edge);
+  }
+  .sheet.wide .thread .tools:has(.ib:nth-child(3)) .ib:first-child {
+    right: calc(100% + 20px + var(--rail-step));
+  }
+  .sheet.wide .thread .tools:has(.ib:nth-child(3)):has(#more[aria-expanded=false]) .ib:not(#more) { display: none; }
+}
+@container ink-rail (height < 98px) {
+  .sheet.wide .thread .tools #compact {
+    position: absolute;
+    top: 5px;
+    right: calc(100% + 12px);
+    width: var(--rail-step);
+    border-radius: 50%;
+    background: var(--ink-card);
+    box-shadow: var(--glass-edge);
+  }
+  .sheet.wide .thread .tools #more[aria-expanded=false] ~ #compact { display: none; }
+}
+/* Preserve the resting column. A negative end margin gives only the focused
+   form the rail's space. The history keeps its wrapping and scroll anchor. */
+:host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread > footer {
+  --ink-form-margin: max(0px, (100% - var(--col)) / 2);
+  max-width: none;
+  width: auto;
+  align-self: stretch;
+  margin-inline: var(--ink-form-margin);
+  padding-inline: var(--gap-x, 22px);
+  transition: margin-right var(--ink-compose-time, 285ms) var(--ink-compose-ease, ease);
+}
+:host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread[data-ink-typing] > footer:has(.composeLine) {
+  padding-inline: var(--gap-x, 22px);
+  margin-right: calc(var(--safe-right, 0px) - var(--rail-space));
+}
+:host([data-studio-pocket][data-docked]) .sheet.wide .thread[data-ink-typing] .history {
+  scrollbar-color: transparent transparent;
+}
+:host([data-studio-pocket][data-docked]) .sheet.wide .thread[data-ink-typing] .history::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  :host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread > footer { transition: none; }
+}
+@media (max-height: 430px) {
+  :host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread[data-ink-typing] .tools { visibility: hidden; }
+}
+@media (max-height: 330px) {
+  :host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread[data-ink-typing] .identity { visibility: hidden; }
+  :host([data-ink-fold][data-studio-pocket][data-docked]) .sheet.wide .thread[data-ink-typing] .history {
+    --ink-head-edge: calc(var(--rail-tools-top) - 6px);
+  }
+}

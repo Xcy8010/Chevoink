@@ -10,6 +10,8 @@ import AuthPage from '@/app/routes/AuthPage'
 import { AccountDialogVisibility } from '@/features/account/account-dialog-visibility'
 import '@/features/account/welcome-transition.css'
 import AppShell from '@/components/layout/AppShell'
+import { FoldStatus } from '@/components/layout/FoldStatus'
+import { useFoldWindow } from '@/lib/handheld'
 import DesktopWindowFrame from '@/components/layout/DesktopWindowFrame'
 import { isMobileClientPlatform, isWindowsDesktopApp } from '@/lib/desktop-app'
 import { isNativeApp } from '@/lib/native-app'
@@ -22,6 +24,16 @@ import { studioPhoneRequired as requiresStudioPhone } from '@/features/account/s
 import { useShellStore } from '@/store/useShellStore'
 import { listenForSessionActivity, REAUTHENTICATION_REQUIRED } from './session-activity'
 import { readDeviceSelection } from '@/lib/auth-token'
+
+// Account, author and commerce pages have their own scrolling and back
+// controls. Keep them mounted when the display changes, without site tabs.
+function StandaloneRoute({ children }: PropsWithChildren) {
+  const layout = useFoldWindow()
+  return <div className="standalone-frame" data-fold-layout={layout === 'none' ? undefined : layout}>
+    <div className="app-standalone-route">{children}</div>
+    {layout !== 'none' && <FoldStatus />}
+  </div>
+}
 
 /** 未指定专属骨架的懒加载路由通用占位 */
 const defaultRouteFallback = (
@@ -152,9 +164,7 @@ export function AppRoutes() {
               path={route.path}
               element={
                 route.useShell === false ? (
-                  <div className="app-standalone-route">
-                    {content}
-                  </div>
+                  <StandaloneRoute>{content}</StandaloneRoute>
                 ) : (
                   // Suspense 放在壳内：顶栏/底栏立即可交互，只内容区显示骨架
                   <AppShell title={route.title} description={route.description}>

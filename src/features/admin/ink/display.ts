@@ -9,7 +9,7 @@ export const kinds: Record<AdminInkRun['kind'], string> = {
   adopt: '领养', profile: '伙伴设置', chat: '对话', remember: '记忆写入', assistantMemory: '记忆设置',
   forget: '记忆删除', delegate: '任务交办', search: '搜索', draw: '绘图', 'choose-book': '选择作品',
   'apply-cover': '应用封面', cover: '封面', profileAvatarConfirm: '确认头像', profileAvatarCancel: '取消头像',
-  draftBook: '新建作品', actionConfirm: '确认操作', actionCancel: '取消操作', studioConfirm: '确认创作',
+  draftBook: '新建作品', revokePictureGrant: '撤回本书生图授权', actionConfirm: '确认操作', actionCancel: '取消操作', studioConfirm: '确认创作',
   studioCancel: '取消创作', craftConfirm: '确认文笔操作', communitySendConfirm: '确认发送', communitySendCancel: '取消发送',
   authorModelConfirm: '确认模型设置', authorModelCancel: '取消模型设置', 'global-memory': '全局记忆',
   redeem: '兑换', withdraw: '撤回', remind: '提醒', watch: '关注', reschedule: '调整时间', cancel: '取消',

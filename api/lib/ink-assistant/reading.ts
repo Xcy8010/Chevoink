@@ -18,9 +18,16 @@ function localDay(t: number, zone: string) {
 }
 
 // “请看第一章，别改正文” permits reading for feedback. Remove only a
-// complete no-edit clause, never a restriction on reading or disclosure.
+// complete no-edit or no-drafting clause, never a restriction on reading
+// or disclosure. The author’s actual message still governs any write.
 function readingScope(text: string) {
-  return text.replace(/(?:请)?(?:别|不要|不用|无需|不许|禁止|不需要)(?:修改|改动|重写|改写|改|动)(?:我的)?(?:原文|正文|稿子|手稿)(?:内容)?(?:了|哈|哦)?(?=$|[，,。；;！!？?\s])/gu, '')
+  return text
+    // A no-edit clause followed by a separate output-format clause does not
+    // forbid reading. Keep the entire restriction (including any other
+    // verbs) in scope. Ignore only the standalone positive format suffix.
+    .replace(/(^|[，,。；;！!？?\n])([ \t]*(?:请)?(?:别|不要|不用|无需)(?:换掉|替换|修改|改动|改变|更换|改写)[^别不勿禁无没，,。；;！!？?\n]{1,28})[，,。；;][ \t]*(?:(?:只要|只给|只发|只输出)正文(?:就好|即可|就行)?|正文(?:就好|即可|就行))(?=[。！! \t]*$)/u, '$1$2')
+    .replace(/(^|[，,。；;！!？?\n])([ \t]*)(?:请)?(?:别|不要|不用|无需|不许|禁止|不需要)(?:(?:帮我|替我)(?:直接)?写|(?:帮我|替我)?(?:直接)?(?:代写|续写))(?:我的)?(?:正文|稿子?|手稿)(?=$|[，,。；;！!？?\s])/gu, '$1$2')
+    .replace(/(?:请)?(?:别|不要|不用|无需|不许|禁止|不需要)(?:替我|帮我)?(?:直接)?(?:修改|改动|重写|改写|改|动)(?:我的)?(?:原文|正文|稿子?|手稿)(?:内容)?(?:了|哈|哦)?(?=$|[，,。；;！!？?\s])/gu, '')
 }
 
 // A disclosure limit narrows the data projected into chat. It never
@@ -52,10 +59,22 @@ export function withoutWorkspace(text: string) {
   // older reply or its quotation. Resolve it before selecting any material.
   const { masked, quoted } = maskAuthorQuotations(text)
   const direct = masked.trim() && quoted.every(q => q.closed) ? masked : text
-  // The 别 in the copula 分别是 is not a prohibition. Preserve a separate
-  // 别 after 分 (这部分别读) and any actual opt-out in the same request.
-  const request = readingScope(direct).normalize('NFKC').replace(/分别是/gu, '各自是').replace(/\s+/gu, '')
+  // At a clause boundary, 分别 and 请分别 can distribute one request.
+  // Resolve it before removing whitespace. Keep 这部分别读, 分 别查 and
+  // every separate restriction in the request intact.
+  const request = readingScope(direct).normalize('NFKC')
+    .replace(/(^|[。！？，；：,.!?;:\n])([ \t]*请?)分别(?=\p{Script=Han})/gu, '$1$2各自')
+    .replace(/分别是/gu, '各自是').replace(/\s+/gu, '')
     .replace(/^(?:请)?(?:只|仅)看(?=(?:这本书|这部作品|当前(?:创作|任务)?会话|这个(?:任务|会话)|当前作品))/u, '查看')
+  // Do not let a self-contained “don't portray X as Y” instruction
+  // negate an independent preservation request. A restriction inside that
+  // same clause, or anywhere else in the message, continues to win.
+  const scoped = request.replace(/(^|[，,。；;！？!?])((?:别|不要)把[^，,。；;！？!?]{1,18}写成[^，,。；;！？!?]{1,8}[。,;])(?=保留|沿用)/gu,
+    (whole, boundary: string, clause: string) => restrictedRead(clause) ? whole : boundary)
+  return restrictedRead(scoped)
+}
+
+function restrictedRead(request: string) {
   return /(?:别|勿|禁止|不许|无需|不想|不希望|不允许|不必|不用|不要|不得|没让|不准|不需要|用不上).{0,32}(?:原文|正文|稿|作品|设定|记忆|章节|书|内容|资料|笔记|历史|记录|之前|以前|过去|读|查|看第|上传|发给|发去|传给|转发|提交|发送|外传|泄露)/u.test(request)
     || /不(?:查|读|看|翻|参考|提取|调用|使用|依赖|访问|检索|回顾|结合|上传|发送|传给|外传)/u.test(request)
     || /(?:只|仅|单)(?:根据|凭|看|用|读|参考|基于)(?:我|当前|本次|这|眼前|以下|下[面边])/u.test(request)

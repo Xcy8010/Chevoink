@@ -1,10 +1,10 @@
-import { clock, groupLabel, lastTime, lastUser, receiptFor, startsGroup, userTurn, timeOf, hasVisibleAnswer } from './timeline'
+import { clock, groupLabel, lastTime, lastUser, receiptFor, replying, startsGroup, timeOf, userTurn } from './timeline'
 import {labeledMessage} from '../../studio/context-display'
 import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
 import { readApiBlobResponse, readOwnerGuard } from '@/app/read-recovery'
 import { inkMessage } from '@/features/studio/agent/ink-message'
-import { renderInlineEmoji } from './emoji-panel.js'
+import { emoji, renderInlineEmoji } from './emoji-panel.js'
 import type { InkAction, InkReply, InkSource, InkTurn } from '../../../../shared/contracts/ink-assistant'
 import { cancelChoice, messageOptions, optionRow, quickReplyOptions, type ProfileChoice } from './message-options'
 import { historyWindow, type Ephemeral } from './history-window'
@@ -26,8 +26,9 @@ type Events = {
 type Record = { node: HTMLElement; signature: string; dispose?(): void; picture?: { source: string; dispose(): void } }
 type Painted = { turn: InkTurn; reactions: InkTurn['reactions']; reaction: InkReply['reaction'] }
 
-function deliveryState({ id, reply, pending, message }: InkTurn) {
-  if (pending || !message) return
+function deliveryState(turn: InkTurn) {
+  const { id, reply, pending } = turn
+  if (pending || !userTurn(turn)) return
   const card = reply.component
   return reply.delivery ?? (card?.kind === 'recheck' && (!card.request || card.request === id) ? 'unanswered' : undefined)
 }
@@ -162,7 +163,7 @@ function userPicture(row: Record, id: string, path: string | undefined, provisio
   row.picture = { source, dispose() { element.remove(); for (const dispose of cleanup) dispose() } }
 }
 
-function result(node: HTMLElement, { component: item, links }: InkReply, events: Events, disposers: Array<() => void>) {
+function result(node: HTMLElement, { component: item, links, status }: InkReply, events: Events, disposers: Array<() => void>) {
   if (!item && !links?.length) return
   const link = inkNavigation(node, links, events.navigate)
   if (!item) return
@@ -209,7 +210,7 @@ function result(node: HTMLElement, { component: item, links }: InkReply, events:
         out.rel = 'noopener noreferrer'
         node.append(out)
       }
-      link({ kind: 'session', ...target, label: '查看「' + target.title + '」' })
+      if (!status || events.activity) link({ kind: 'session', ...target, label: '查看「' + target.title + '」' })
       break
     }
     case 'session':
@@ -219,7 +220,6 @@ function result(node: HTMLElement, { component: item, links }: InkReply, events:
       link({ ...item, kind: 'chapter', label: '打开《' + item.title + '》' })
       break
     case 'book':
-    case 'applied':
       link({ ...item, kind: 'book', label: '查看《' + item.title + '》' })
       break
   }
@@ -242,13 +242,10 @@ export function transcript(paper: HTMLElement, actions: Actions, events: Events)
     render(turns: InkTurn[], ephemeral?: Ephemeral, profile?: ProfileChoice, composing?: string, paged = false, considering = false) {
       timeline.phone = !!paper.closest('[data-ink-phone]')
       const latest = profile?.latestUserTurnId === undefined ? lastUser(turns) : profile.latestUserTurnId
-      timeline.receipt = events.activity ? undefined : receiptFor(turns, latest, timeline.phone, profile?.deliveredAt)
+      timeline.receipt = receiptFor(turns, latest, timeline.phone, profile?.deliveredAt)
       pages.render(turns, ephemeral, profile, paged)
-      const provisional = typeof ephemeral === 'string' ? ephemeral === latest : !!latest && ephemeral?.has(latest)
-      const read = !provisional && receiptFor(turns, latest, false, profile?.deliveredAt)?.label === '已读'
-      const waiting = considering || turns.some(turn => turn.pending && turn.id !== composing &&
-        (events.activity || turn.drawing || !userTurn(turn) || !hasVisibleAnswer(turns, turn) &&
-          (turn.activity && turn.activity.kind !== 'thinking' || turn.id === latest && read)))
+      const waiting = considering || turns.some(turn => replying(turn) && turn.id !== composing &&
+        !(typeof ephemeral === 'string' ? ephemeral === turn.id : ephemeral?.has(turn.id)))
       if (waiting) {
         if (paper.lastElementChild !== dots) paper.append(dots)
       } else dots.remove()
@@ -356,10 +353,16 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
       const status = deliveryState(turn)
       let quoted = false
 
-      const message = (side: InkSource['side'], body?: string) => {
+      const message = (side: InkSource['side'], body?: string, part: InkReply = reply, suffix = '') => {
         const final = side === 'ink'
+        const reply = part
+        const coverState = reply.component?.kind === 'books'
+        const welcome = final && reply.component?.kind === 'greeting' && reply.component.name
+        const notice = final && (reply.status || coverState || !!welcome)
+        const picture = final && reply.component?.kind === 'picture'
         const media = side === 'user' && (turn.image || turn.attachmentNames?.length || provisional(id) && events.preview?.(id))
-        if (!body && !media && !(final && (reply.component?.kind === 'action' || reply.component?.kind === 'picture' || reply.component?.kind === 'profileAvatar' || reply.links?.length))) return
+        if (!body && final && reply.component?.kind === 'books') body = '请选择作品或输入完整书名。'
+        if (!body && !media && !welcome && !(final && (reply.component?.kind === 'action' || reply.component?.kind === 'task' && reply.component.result || picture || coverState || reply.component?.kind === 'profileAvatar' || reply.links?.length))) return
         const instant = timeOf(turn, side)
         const at = new Date(instant)
         if (!provisional(id) && startsGroup(previous, at)) {
@@ -377,7 +380,7 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
         }
         if (!provisional(id) && Number.isFinite(at.getTime())) previous = at
         const who = side === 'user' ? 'user' : 'ink'
-        const key = id + ':' + side
+        const key = id + ':' + side + suffix
         const topic = replyTo && replyTo.turnId + ':' + replyTo.side
         // A quoted user request is one message, even if its turn later has
         // an acknowledgement and final reply. Assistant-only deliveries
@@ -390,12 +393,19 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
         const labels = side === 'user' ? turn.contextLabels : undefined
         // A server echo can normalize omitted lists to []. Keep the same
         // DOM node and animation while the visible message is unchanged.
-        const signature = JSON.stringify([body || '', labels?.length ? labels : null, final && reply.component,
-          final && reply.links, final && reply.plain, final && reply.quickReplies, turn.resultOf, files?.length ? files : null, replyTo])
+        const signature = JSON.stringify([body || '', labels?.length ? labels : null, final && (reply.component?.kind === 'picture' ? reply.component.url : reply.component),
+          final && reply.links, final && reply.plain, final && reply.quickReplies, notice, final && reply.sticker,
+          turn.resultOf, files?.length ? files : null, replyTo])
         const node = place(key, signature, () => {
           const node = document.createElement('div')
           const cleanups: Array<() => void> = []
-          node.className = 'bubble ' + who
+          node.className = welcome ? 'ink-welcome' : notice ? 'ink-notice' : 'bubble ' + who
+          if (notice) {
+            node.setAttribute('role', welcome ? 'group' : 'status')
+            if (!suffix) node.dataset.receiptKey = key
+          }
+          if (picture) node.classList.add('ink-media')
+          if (suffix === ':caption') node.dataset.caption = ''
           node.dataset.turn = id
           if (events.watch) cleanups.push(events.watch(node))
           for (const name of files ?? []) {
@@ -405,7 +415,20 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
             label.textContent = name
             node.append(label)
           }
-          if (body && final && (reply.plain || reply.component?.kind === 'profileAvatar')) {
+          if (welcome) {
+            // An interactive introduction, not a generated message or receipt.
+            const heading = document.createElement('strong')
+            heading.append(emoji('👋'), document.createTextNode(welcome))
+            const prompt = document.createElement('div')
+            prompt.textContent = '怎么称呼你？'
+            node.setAttribute('aria-label', welcome + ' · ' + prompt.textContent)
+            node.append(heading, prompt)
+          } else if (body && final && reply.sticker) {
+            node.classList.add('ink-sticker')
+            const face = emoji(body)
+            face.removeAttribute('aria-hidden')
+            node.append(face)
+          } else if (body && final && (notice || reply.plain || reply.component?.kind === 'profileAvatar')) {
             const text = document.createElement('div')
             text.className = 'content ink-verbatim'
             text.textContent = body
@@ -416,7 +439,7 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
             node.append(content)
           }
           if (final) result(node, reply, events, cleanups)
-          return { node, signature, dispose() { actions.forget(key); for (const dispose of cleanups) dispose() } }
+          return { node, signature, dispose() { if (!notice) actions.forget(key); for (const dispose of cleanups) dispose() } }
         })
         if (!provisional(id) && clock(at)) node.dataset.group = groupLabel(at, phone, now)
         else delete node.dataset.group
@@ -439,7 +462,7 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
           node.classList.remove('send-failed')
           node.querySelector('.retry-one')?.remove()
         }
-        if (failed || provisional(id)) {
+        if (notice || failed || provisional(id)) {
           // A reply in progress belongs in the focused transcript straight
           // away, but cannot itself be reacted to until the server accepts it.
           if (topic) node.dataset.topic = topic
@@ -447,15 +470,18 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
         // Pending action cards are independent. The server removes each
         // component on consumption, and verifies its visible offer id.
         const actionCard = reply.component?.kind === 'action'
-        const cover = reply.component?.kind === 'books' && profile?.coverQuestionId === id
-        if (!events.activity && final && reply.component && (actionCard || cover || latest && turn === turns.at(-1))) {
+        const cover = reply.component?.kind === 'books' && !!profile?.coverQuestionId &&
+          (profile.coverQuestionId === id || profile.coverQuestionId === turn.resultOf)
+        if (!events.activity && final && reply.component && (picture || actionCard || cover || latest && turn === turns.at(-1))) {
           // Study, credit redemption, image bytes and an original cover
           // selection stay on their request. Other approvals use the visible card.
           const item = reply.component
           const original = item.kind === 'craft' || item.kind === 'studio-limit' || item.kind === 'picture' ||
             item.kind === 'books' && !cover
-          const choices = messageOptions(original ? turn.resultOf ?? id : id, item, events, profile)
-          const optionKey = reply.component.kind === 'greeting' ? JSON.stringify(profile) ?? '' : cover ? signature + id : signature
+          const owner = cover ? profile.coverQuestionId! : original ? turn.resultOf ?? id : id
+          const choices = messageOptions(owner, item, events, profile)
+          const optionKey = item.kind === 'picture' ? JSON.stringify([owner, item.applied, item.revokeGrant])
+            : item.kind === 'greeting' ? JSON.stringify(profile) ?? '' : cover ? signature + owner : signature
           if (choices.length) placeOptions(key + ':options', node, optionKey, () => {
             const buttons = optionRow(key, choices)
             const dispose = item.kind === 'profileAvatar'
@@ -474,9 +500,9 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
           }))
         }
         node.classList.toggle('same', who === last)
-        last = who
+        last = notice ? '' : who
         const tag = turn.reactions?.[side]
-        actions.paint(key, tag?.emoji, side === 'user' ? reply.reaction : undefined)
+        if (!notice && !suffix) actions.paint(key, tag?.emoji, side === 'user' ? reply.reaction : undefined)
       }
       message('user', turn.message)
       if (receipt?.id === id && !provisional(id) && !status) {
@@ -512,6 +538,40 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
           return { node, signature: status }
         })
         last = ''
+      } else if (reply.component?.kind === 'task' && reply.status && !events.activity) {
+        // Activity owns task state. Only actual delivered material belongs here.
+        const detail = reply.component.result
+        if (detail?.summary || detail?.covers?.length || detail?.sources?.length) {
+          message('ink', '', { text: '', status: true, component: reply.component })
+        }
+      } else if (reply.component?.kind === 'applied') {
+        // The application receipt is for sync, never a second message.
+        if (!reply.status && reply.text.trim()) {
+          const { novelId, title } = reply.component
+          message('ink', reply.text, { text: reply.text, component: { kind: 'book', novelId, title } })
+        }
+      } else if (reply.component?.kind === 'action') {
+        // Keep the author-visible terms outside any model-authored bubble.
+        // Only the latter is a target for reactions, quotes and copying.
+        const speech = !reply.status && reply.text.trim()
+        if (speech) message('ink', reply.text, { ...reply, component: undefined })
+        const terms = [reply.status && reply.text, reply.statusText].filter(Boolean).join('\n')
+        message('ink', terms, { text: terms, status: true, component: reply.component,
+          links: speech ? undefined : reply.links }, speech ? ':status' : '')
+      } else if (reply.component?.kind === 'picture') {
+        // Older rows bundled a caption and media under a single source.
+        // Keep that source on the image and never split authored paragraphs.
+        if (!reply.status && reply.text.trim() && reply.text !== '图片已生成。') {
+          message('ink', reply.text, { text: reply.text, plain: reply.plain }, ':caption')
+        }
+        message('ink', '', { ...reply, status: undefined })
+        const notice = !reply.component.applied && (reply.statusText || (reply.status && reply.text))
+        if (notice) message('ink', notice, { text: notice, status: true }, ':status')
+      } else if (reply.statusText && !reply.status && reply.text.trim()) {
+        message('ink', reply.text, { ...reply, component: undefined })
+        message('ink', reply.statusText, { text: reply.statusText, status: true, component: reply.component }, ':status')
+      } else if (reply.statusText) {
+        message('ink', reply.statusText, { ...reply, status: true })
       } else message('ink', reply.text)
     }
     flush()

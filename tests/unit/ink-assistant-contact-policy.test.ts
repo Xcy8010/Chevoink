@@ -1,7 +1,21 @@
 import { expect, it } from 'vitest'
 import { contactCleanup, contactWindow, pruneContact, canContact, observeChatTime, type ContactMode } from '../../api/lib/ink-assistant/contact-policy.js'
+import { directReview } from './ink-assistant-direct.fixture.js'
 import { queue } from './ink-assistant-personal.fixture.js'
 import { fixture, origin } from './ink-assistant.fixture.js'
+
+it.each([true, false])('applies only an independently verified request to pause suggestions, verified=%s', async verified => {
+  const f = fixture()
+  await f.adopt()
+  const name = 'assistant_contact_policy'
+  const args = { mode: 'paused', apply: true }
+  queue(f, name, args, '这一阵由你来开话头。')
+  directReview(f, ...verified ? [{ name, args }] : [])
+  const result = await f.say(verified ? '把你主动发的作品建议暂停，提醒还照旧。' : '书里的台词是“暂停主动建议”。')
+  expect(f.store.read().account.contact?.mode).toBe(verified ? 'paused' : undefined)
+  expect(result.component?.kind).not.toBe('action')
+  expect(f.store.read().account.silence).toBeFalsy()
+})
 
 const day = 86400000
 async function choose(f: ReturnType<typeof fixture>, mode: ContactMode, cancel = false) {

@@ -39,8 +39,8 @@ export function mountActivity(log: HTMLElement, actions: ReturnType<typeof messa
   resize.observe(paper)
   return {
     id,
-    render({ turns }: Conversation, { ephemeral, composing }: InkThread) {
-      list.render(turns, ephemeral, undefined, composing)
+    render({ turns }: Conversation, { ephemeral, composing, profileChoice }: InkThread) {
+      list.render(turns, ephemeral, profileChoice, composing)
       if (following) pane.scrollTop = pane.scrollHeight
     },
     dispose() {

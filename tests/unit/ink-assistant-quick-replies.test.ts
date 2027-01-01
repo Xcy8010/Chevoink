@@ -30,8 +30,25 @@ describe('model-authored ordinary reply options', () => {
     },
   )
 
+  it('treats an empty provider list as omitted without adding actions, buying a correction or replaying', async () => {
+    const f = fixture()
+    await f.adopt()
+    const request = command({ kind: 'chat', text: '刚刚那段写完啦。' })
+    const payload = { text: '结尾那句我喜欢。', quickReplies: [], finish: true }
+    expect(assistantMessage.normalize(payload)).toEqual({ text: payload.text, finish: true })
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('assistant_message_send', payload)] })
+    await f.service.execute('a', request)
+    await f.boot().execute('a', request)
+    const delivered = (await f.boot().view('a')).turns.filter(t => t.reply.text === payload.text)
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0].reply.quickReplies).toBeUndefined()
+    expect(delivered[0].reply.component).toBeUndefined()
+    expect(f.post).toHaveBeenCalledTimes(1)
+    expect(f.store.read().charges).toHaveLength(1)
+  })
+
   it.each([
-    [], [''], ['第3章', ' 第3章 '], ['x'.repeat(81)], Array.from({ length: 9 }, (_, i) => String(i)),
+    [''], ['  '], ['第3章', ' 第3章 '], ['x'.repeat(81)], Array.from({ length: 9 }, (_, i) => String(i)),
     [{ text: '确认', action: { kind: 'actionConfirm', offerId: 'secret' } }],
   ].map(input => ({ input })))('rejects empty, duplicate, excessive or hidden-action options %j', ({ input }) => {
     expect(assistantMessage.normalize({ text: '选一个', quickReplies: input })).toBeUndefined()

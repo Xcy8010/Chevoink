@@ -1,3 +1,4 @@
+import { inkLookIds, inkLookLabel } from '../../shared/ink-profile-look.js'
 import { memoryReview, workNote } from '../unit/ink-assistant-memory.fixture.js'
 import { discover, nativeCall, queueTools } from '../unit/ink-assistant-native.fixture.js'
 import type { Prisma, PrismaClient } from '@prisma/client'
@@ -76,7 +77,7 @@ async function temporaryJournal(run: (tx: Prisma.TransactionClient, local: Prism
 }
 
 
-it('persists both real skin choices from chat across restarts without renaming the partner', () =>
+it('persists all skin choices from chat across restarts without renaming the partner', () =>
   temporaryJournal(async (_tx, local) => {
     const f = fixture()
     const store = postgresInkStore(local)
@@ -84,7 +85,8 @@ it('persists both real skin choices from chat across restarts without renaming t
     await boot().execute('a', command({ kind: 'adopt', name: 'Nova', look: 'ink' }))
     await boot().execute('a', command({ kind: 'remember', label: '写作偏好', value: '第一人称', scope: { kind: 'personal' }, version: 1 }))
     const initial = await store.locked('a', tx => Promise.resolve({ epoch: tx.account.epoch, notes: tx.account.notes }))
-    for (const [look, label] of [['fish', '大肥鱼'], ['ink', '小墨']] as const) {
+    for (const look of [...inkLookIds.slice(1), inkLookIds[0]]) {
+      const label = inkLookLabel(look)
       const text = '把形象换成' + label
       const answer = '换成' + label + '啦。'
       const req = command({ kind: 'chat', text })
@@ -184,7 +186,7 @@ it('binds adoption, unread receipts and reset to the verified browser account th
       expect(first.turns).toHaveLength(1)
       expect(first.turns[0].acknowledgement).toBeUndefined()
       expect(first.turns[0]).toMatchObject({
-        reply: { text: '私人助理「澄澄」已启用。可设置私人称呼。', component: { kind: 'greeting' } } })
+        reply: { text: '', component: { kind: 'greeting', name: '澄澄' } } })
       expect(first.inbox).toEqual({ ...empty, received: 1 })
       expect(await read('/inbox', second)).toEqual(empty)
       const cursor = { epoch: 0, through: 1 }
@@ -216,11 +218,12 @@ it('binds adoption, unread receipts and reset to the verified browser account th
       const reset = command({ kind: 'reset', version: populated.version, confirm: '确认重置', agreements: 'cancel' })
       await post('/commands', { ...reset, action: { ...reset.action, confirm: '' } }).expect(400)
       expect((await read('/')).turns).toHaveLength(2)
-      await post('/commands', reset).expect(200)
+      expect((await post('/commands', reset).expect(200)).body.data.resetEpoch).toBe(1)
       expect(await read(status)).toEqual(stale)
       expect((await post('/retry', click).expect(200)).body.data).toEqual(stale)
       await post('/seen', cursor).expect(200)
-      expect(await read('/')).toMatchObject({ inbox: { ...empty, epoch: 1 }, turns: [], profile: first.profile })
+      expect(await read('/')).toMatchObject({ inbox: { ...empty, epoch: 1 },
+        turns: [{ reply: first.turns[0].reply }], profile: first.profile })
       expect(JSON.stringify(await read('/', second))).not.toMatch(/澄澄|小夏/)
 
       // A dropped response is neither absent nor a refusal. Read the same

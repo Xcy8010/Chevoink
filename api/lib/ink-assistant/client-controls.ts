@@ -2,7 +2,13 @@ import type { InkHistoryDelta, InkReply, InkTurn, InkView } from '../../../share
 
 // Old tabs can still read the same account after a web rollout. Project only
 // the response. A renderer capability never grants or consumes an approval.
-function compatibleReply(reply: InkReply): InkReply {
+function compatibleReply(reply: InkReply, controls: string | undefined): InkReply {
+  // Version 2 can render the controls but cannot display a separate receipt.
+  if (reply.statusText) {
+    const { statusText, ...rest } = reply
+    reply = { ...rest, text: [reply.text, statusText].filter(Boolean).join('\n\n') }
+  }
+  if (controls === '2') return reply
   switch (reply.component?.kind) {
     case 'global-memory': case 'authorModel': case 'communitySend': case 'profileAvatar':
     case 'draftBook': case 'studio': case 'craft':
@@ -14,14 +20,14 @@ function compatibleReply(reply: InkReply): InkReply {
   }
 }
 
-function compatibleTurn(turn: InkTurn): InkTurn {
-  const reply = compatibleReply(turn.reply)
+function compatibleTurn(turn: InkTurn, controls: string | undefined): InkTurn {
+  const reply = compatibleReply(turn.reply, controls)
   return reply === turn.reply ? turn : { ...turn, reply }
 }
 
 export function renderForClient(result: InkReply | InkView | InkHistoryDelta, controls: string | undefined) {
-  if (controls === '2') return result
-  if ('turns' in result) return { ...result, turns: result.turns.map(compatibleTurn) }
-  if ('changed' in result) return { ...result, changed: result.changed.map(compatibleTurn) }
-  return compatibleReply(result)
+  if (controls === '3') return result
+  if ('turns' in result) return { ...result, turns: result.turns.map(turn => compatibleTurn(turn, controls)) }
+  if ('changed' in result) return { ...result, changed: result.changed.map(turn => compatibleTurn(turn, controls)) }
+  return compatibleReply(result, controls)
 }

@@ -1,31 +1,93 @@
-import { isHandheldUI, isNativeAndroidTablet, subscribeStudioViewport } from '@/lib/handheld'
-import { Check, PencilLine } from 'lucide-react'
+import { isHandheldUI } from '@/lib/handheld'
+import { PencilLine } from 'lucide-react'
 import { useState, useSyncExternalStore } from 'react'
+import type { InkLook } from '../../../shared/ink-profile-look'
 import ChoiceMenu from '@/components/ui/ChoiceMenu'
 import { useToast } from '@/components/ui/toast-context'
-import { useInk } from './ink-context'
+import { useInk, type InkSessionState } from './ink-context'
 import { command, inkApi } from './ink-client'
 import { InkPortrait } from './InkPortrait'
 import { InkNoticeSettings } from './InkNoticeSettings'
 import { InkEditor } from './InkEditor'
-import { inkLookLabel } from '../../../shared/ink-profile-look'
+import { InkLookPicker } from './InkLookPicker'
+import './look-picker.css'
 
-const looks = [
-  { id: 'ink', name: inkLookLabel('ink'), description: '墨滴精灵，尾尖泛着青光' },
-  { id: 'fish', name: inkLookLabel('fish'), description: '蓝发少女，围裙上绣着小鲸鱼' },
-] as const
+// The settings panel may close while a write is in flight. Its session scope
+// survives that close, but is retired on account, device or epoch changes.
+const switches = new WeakMap<object, ReturnType<typeof lookQueue>>()
+function lookQueue() {
+  const listeners = new Set<() => void>()
+  let pending: InkLook | undefined
+  let confirmed: { look: InkLook; name: string; version: number } | undefined
+  function publish(look?: InkLook) {
+    pending = look
+    listeners.forEach(update => update())
+  }
+  return {
+    subscribe(update: () => void) {
+      listeners.add(update)
+      return () => { listeners.delete(update) }
+    },
+    // A cache notification may arrive one render after the verified write.
+    read(identity?: InkSessionState['identity']) {
+      return pending ?? (identity && confirmed && confirmed.version > identity.version ? confirmed.look : identity?.profile?.look)
+    },
+    async choose(ink: InkSessionState, look: InkLook, error: (message: string) => void) {
+      const identity = ink.identity
+      if (!identity?.profile) { ink.togglePet(); return }
+      if (this.read(identity) === look) return
+      const active = !!pending
+      publish(look)
+      if (active) return
+      const { epoch, profile: { name } } = identity
+      let version = confirmed?.name === name ? Math.max(confirmed.version, identity.version) : identity.version
+      const outbox = ink.draft?.outbox
+      const generation = outbox?.generation()
+      const current = () => outbox?.generation() === generation
+      try {
+        while (pending) {
+          const target = pending
+          const reply = await inkApi.execute(command(epoch, { kind: 'profile', name, look: target, version }))
+          if (!current()) return
+          const view = await inkApi.view()
+          if (!current()) return
+          if (view.epoch === epoch) ink.updated(view)
+          if (reply.failure || view.epoch !== epoch || view.version !== version + 1 ||
+            view.profile?.name !== name || view.profile.look !== target) {
+            error('设置有变化，请重新选择。')
+            return
+          }
+          version = view.version
+          confirmed = { name, look: target, version }
+          if (pending === target) break
+        }
+      } catch {
+        if (current()) error('未能确认形象已保存，请稍后核对。')
+      } finally {
+        publish()
+        if (current()) ink.refresh(true)
+      }
+    },
+  }
+}
 
-const portraitTablet = () => isNativeAndroidTablet() &&
-  (window.screen.orientation?.type?.startsWith('portrait') ?? window.screen.height >= window.screen.width)
+const empty = lookQueue()
+function sessionQueue(ink: InkSessionState | null) {
+  if (!ink) return empty
+  const key = ink.draft ?? ink.updated
+  const queue = switches.get(key) ?? lookQueue()
+  switches.set(key, queue)
+  return queue
+}
 
 export default function InkSettings() {
   const ink = useInk()
   const toast = useToast()
-  const portrait = useSyncExternalStore(subscribeStudioViewport, portraitTablet, () => false)
   const [editing, setEditing] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const queue = sessionQueue(ink)
+  const selected = useSyncExternalStore(queue.subscribe, () => queue.read(ink?.identity))
   if (!ink?.identity) return <p role="status">正在读取伙伴设置…</p>
-  const { profile, version, epoch } = ink.identity
+  const { profile, epoch } = ink.identity
   const show = !!profile && ink.pet.show
   return <section className="studio-settings-groups text-[var(--text-primary)]">
     <div className="mb-4 flex items-center justify-between gap-2">
@@ -33,34 +95,13 @@ export default function InkSettings() {
       <button type="button" className="shrink-0 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-sm" onClick={ink.togglePet}>{show ? '隐藏智能伙伴' : '显示智能伙伴'}</button>
     </div>
     <div className="mb-8 flex flex-col items-center gap-3">
-      <InkPortrait size={130} fish={profile?.look === 'fish'} quiet={ink.pet.quiet} preview/>
+      <InkPortrait size={130} look={selected ?? 'ink'} quiet={ink.pet.quiet} preview/>
       <button type="button" className="flex items-center gap-2 text-lg font-semibold" onClick={() => profile ? setEditing(true) : ink.open()}>
         {profile ? <><PencilLine size={16}/>{profile.name}</> : '领养小墨'}
       </button>
     </div>
     <section className="studio-settings-group"><h2>我的智能伙伴</h2>
-      <div className="grid gap-3 sm:grid-cols-2">
-        {looks.map(look => {
-          const selected = profile?.look === look.id
-          return <button type="button" key={look.id} disabled={busy} aria-pressed={selected} onClick={async () => {
-            if (!profile) { ink.togglePet(); return }
-            if (selected || busy) return
-            setBusy(true)
-            try {
-              await inkApi.execute(command(epoch, { kind: 'profile', name: profile.name, look: look.id, version }))
-              const view = await inkApi.view()
-              ink.updated(view)
-              ink.refresh(true)
-              if (view.profile?.look !== look.id) toast.error('设置有变化，请重新选择。')
-            } catch { toast.error('暂时没能换好，稍后再试。') } finally { setBusy(false) }
-          }} className="flex min-w-0 items-center gap-3 rounded-2xl border border-[var(--border-subtle)] px-4 py-3 text-left hover:bg-[var(--surface-muted)] aria-pressed:border-[var(--text-secondary)]">
-            <InkPortrait fish={look.id === 'fish'} size={80} still/>
-            <span className="flex flex-1 flex-col gap-1"><strong>{look.name}</strong>
-              <span className="text-xs text-[var(--text-secondary)]">{look.description}</span></span>
-            {selected && <Check size={18} className={portrait ? "shrink-0 sm:me-3.5" : "shrink-0"}/>}
-          </button>
-        })}
-      </div>
+      <InkLookPicker selected={selected} busy={false} choose={look => void queue.choose(ink, look, toast.error)}/>
     </section>
     <section className="studio-settings-group">
       <h2>陪伴偏好</h2><div className="studio-settings-card">

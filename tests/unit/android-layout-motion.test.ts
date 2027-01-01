@@ -8,6 +8,7 @@ afterEach(() => {
   stop = undefined
   document.body.replaceChildren()
   delete document.documentElement.dataset.studioReducedMotion
+  document.documentElement.removeAttribute('data-android-lite')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -81,6 +82,15 @@ it.each([[800,1280],[390,844],[320,700]])('settles the complete %spx Android she
   ui.paint(); ui.paint()
   expect(ui.animate).toHaveBeenCalledTimes(2)
   expect(ui.animate.mock.results[0].value.cancel).toHaveBeenCalledOnce()
+})
+
+it('avoids rescaling the whole WebView on a constrained Android device', () => {
+  document.documentElement.setAttribute('data-android-lite', '')
+  const ui = setup(712,800)
+  ui.rotate()
+  ui.resize(800,712)
+  ui.paint(); ui.paint()
+  expect(ui.animate).toHaveBeenCalledWith([{opacity:.64},{opacity:1}], expect.objectContaining({id:'android-layout'}))
 })
 
 it('waits out a partial first paint and a late visual viewport before animating the complete new layout', () => {

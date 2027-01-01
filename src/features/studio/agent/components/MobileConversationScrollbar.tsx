@@ -16,6 +16,25 @@ export default function MobileConversationScrollbar({ scrollRef, contentRef, foo
     const thumb = thumbRef.current
     if (!scroll || !content || !footer || !thumb) return
 
+    // WebView may defer :active until touchend and retain it after Android
+    // Back. Cover the interval before focus without capturing the gesture.
+    let releaseFrame = 0
+    const release = () => {
+      if (!thumb.hasAttribute('data-pressed')) return
+      cancelAnimationFrame(releaseFrame)
+      releaseFrame = requestAnimationFrame(() => thumb.removeAttribute('data-pressed'))
+    }
+    const press = (event: PointerEvent) => {
+      if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element)
+        || !event.target.closest('[data-pocket-composer]')) return
+      cancelAnimationFrame(releaseFrame)
+      thumb.setAttribute('data-pressed', '')
+    }
+    footer.addEventListener('pointerdown', press, true)
+    window.addEventListener('pointerup', release, true)
+    window.addEventListener('pointercancel', release, true)
+    window.addEventListener('blur', release)
+
     const update = () => {
       const viewport = scroll.clientHeight
       const range = scroll.scrollHeight - viewport
@@ -35,6 +54,11 @@ export default function MobileConversationScrollbar({ scrollRef, contentRef, foo
     scroll.addEventListener('scroll', update, { passive: true })
     update()
     return () => {
+      cancelAnimationFrame(releaseFrame)
+      footer.removeEventListener('pointerdown', press, true)
+      window.removeEventListener('pointerup', release, true)
+      window.removeEventListener('pointercancel', release, true)
+      window.removeEventListener('blur', release)
       resize.disconnect()
       scroll.removeEventListener('scroll', update)
     }

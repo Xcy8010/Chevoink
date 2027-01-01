@@ -46,7 +46,7 @@ function install(){
  // The transparent WebView2 host is not itself a hit target.
  if(window.chrome?.webview)window.inkCursor=pointer
 }
-function loadRenderer(profile){
+function loadRenderer(profile,video){
  const key=profile.driver
  let item=renderers.get(key)
  if(item)return item
@@ -55,7 +55,8 @@ function loadRenderer(profile){
  item={canvas,rig:null,error:null}
  renderers.set(key,item)
  const start=key==='fish'?import('./fish-rig.js').then(m=>m.fishRig(canvas,345,profile)):
-   import('./rig.js').then(m=>m.rig(canvas,408))
+   key==='ink'?import('./rig.js').then(m=>m.rig(canvas,408)):
+   import('./companion-rig.js').then(m=>m.companionRig(canvas,key,video?.videoWidth))
  start.then(r=>{item.rig=r;request()}).catch(e=>{item.error=e;console.warn('Gaze renderer unavailable',e.message)})
  // If a graphics context is evicted, reveal the same running video now.
  // A rebuilt canvas takes over only once it has a real frame to show.
@@ -111,11 +112,11 @@ function draw(now){
  const {host}=active,v=active.video(),type=host.dataset.clip
  const profile=active.profile()
  if((!enabled&&!aim?.care)||reduce.matches||!v||!host.isConnected||(!animated[type]&&!aim?.care)||!active.allowed()||document.hidden){stop();return}
- const item=loadRenderer(profile)
+ const item=loadRenderer(profile,v)
  const paintedTurn=profile.driver==='fish'&&type==='idle'
  // A loop briefly drops the video's readyState. An existing atlas can
  // keep tracking through that seek. Entry, handoff and pats need video.
- const atlasOnly=paintedTurn&&active.surface&&aim?.gain
+ const atlasOnly=type==='idle'&&profile.driver!=='ink'&&active.surface&&aim?.gain
  if(!item.rig||item.error||(v.readyState<2&&!atlasOnly)){
     if(item.error)stop()
     else if(item.rig)request()
@@ -157,12 +158,26 @@ export function allowGaze(value){enabled=!!value;if(!enabled)stop();request()}
 export function observeGaze(host,profile,video,allowed,gesture){
  install()
  const watcher={host,profile,video,allowed,gesture}
+ let driver=profile().driver
+ function releaseSheet(){
+   if(driver!=='ink'&&driver!=='fish'&&![...observers].some(o=>o.profile().driver===driver))renderers.delete(driver)
+ }
  const warm=()=>{if(!reduce.matches&&profile().driver==='fish')loadRenderer(profile())}
  return {
    enable(on){
      if(on){observers.add(watcher);warm();request()}
-     else {observers.delete(watcher);if(active===watcher)stop()}
+     else {
+       observers.delete(watcher)
+       if(active===watcher)stop()
+       // Do not retain a decoded sheet for every appearance tried in settings.
+       releaseSheet()
+     }
    },
-   refresh(){if(active===watcher)stop();if(observers.has(watcher))warm();request()}
+   refresh(){
+     if(active===watcher)stop()
+     if(driver!==profile().driver){releaseSheet();driver=profile().driver}
+     if(observers.has(watcher))warm()
+     request()
+   }
  }
 }

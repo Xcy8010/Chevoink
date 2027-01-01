@@ -53,7 +53,7 @@ describe('single conversation across works and temporal changes', () => {
     await f.adopt()
     tool(f, 'craft_list', { bookTitle: '听潮人', shelf: 'style' })
     const lookup = await f.act({ kind: 'chat', ...address, text: '查看《听潮人》的文笔库' })
-    expect(lookup.text).toContain('文笔')
+    expect(lookup.statusText).toContain('文笔')
     tool(f, 'studio_delegate', { book: '听潮人' })
     const next = await f.act({ kind: 'chat', ...address, text: '给这本书写第一章正文' })
     await confirm(f)

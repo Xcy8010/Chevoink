@@ -1333,6 +1333,13 @@ html[data-studio-resizing='true'] .studio-resizable-panel[data-sidebar-folding='
 body.autohide-scrollbars .agent-conversation-scroll--mobile:not([data-scrolling='true']) ~ .agent-mobile-scroll-thumb {
   opacity: 0;
 }
+/* Input focus precedes the IME and can be followed by a programmatic
+   scroll. Suppress only the thumb, including on that very first frame. */
+.agent-mobile-scroll-thumb[data-pressed],
+[data-agent-body]:has([data-pocket-composer] [data-agent-composer-editor]:focus) > .agent-mobile-scroll-thumb {
+  visibility: hidden;
+  transition: none;
+}
 .agent-floating-footer { grid-area: 1 / 1; align-self: end; z-index: 80; min-width: 0; pointer-events: none; background: transparent; }
 .agent-return-anchor { position: relative; height: 0; z-index: 1; }
 .agent-return-orb {
@@ -1446,17 +1453,6 @@ html.dark .studio-mobile-backdrop { background: rgb(0 0 0 / 65%); }
 /* Mobile keeps its own navigation and motion but inherits the workspace palette. */
 @media (max-width: 1023px) {
   html .studio-settings-page.studio-workspace { --surface-default: var(--app-bg); }
-  .studio-mobile-view-tab[aria-pressed='true']::after {
-    content: '';
-    position: absolute;
-    inset-inline: 0;
-    bottom: 0;
-    width: 22px;
-    height: 2px;
-    margin-inline: auto;
-    border-radius: 2px;
-    background: var(--studio-mobile-accent);
-  }
   .studio-mobile-section[open] > summary > .studio-mobile-section-chevron { transform: rotate(90deg); }
   .studio-mobile-section[open] > .studio-mobile-section-body { animation: studio-section-in 160ms ease-out; }
   .studio-mobile-navigation[data-state='open'] .studio-mobile-backdrop { animation: studio-backdrop-in 240ms ease-out both; }

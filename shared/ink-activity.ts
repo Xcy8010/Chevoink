@@ -1,6 +1,10 @@
 // Only describe work that the caller has actually accepted. These labels
 // never authorize a tool, open a task, or change its state.
 const descriptions = {
+  composing: ['撰写长答', '正在撰写', '已回复'],
+  materials: ['对照材料', '正在对照材料', '已回复'],
+  outline: ['构思大纲', '正在构思大纲', '已回复'],
+  attachment: ['查看附件', '正在查看附件', '已回复附件问题'],
   thinking: ['正在思考', '正在思考', '已回复'],
   books: ['查找作品', '正在查找作品', '已核对作品列表'],
   tasks: ['检查创作进度', '正在检查创作进度', '已核对创作进度'],
@@ -28,6 +32,14 @@ export type InkActivity = {
   kind: ActivityKind
   title: string
   summary: string
+  /** Optional, validated label for the currently running action only. */
+  workTitle?: string
+  /** Original author turn, only when both sides of a confirmed operation are readable. */
+  requestId?: string
+  /** Already linked model reply for a confirmed delegation. */
+  responseId?: string
+  /** Current, verified request for input from the delegated session. */
+  needsInput?: 'question' | 'approval'
   state: ActivityState
   steps: Array<{ side: 'user' | 'ack' | 'ink'; title: string; state: ActivityState; summary?: string; nonNavigable?: true }>
 }

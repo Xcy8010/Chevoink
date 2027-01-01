@@ -14,13 +14,16 @@ import { BookOpen, Compass, FileText, LoaderCircle, LogOut, MessageSquareMore, S
 import { requestJson } from '@/app/api-client'
 import { useToast } from '@/components/ui/toast-context'
 import { MessageUnreadContext } from './message-unread-context'
-import { useNativeAndroidTabletLandscape, usePocketViewport } from '@/lib/handheld'
+import { useFoldWindow, useNativeAndroidTabletLandscape, usePocketViewport } from '@/lib/handheld'
+import { FoldStatus } from './FoldStatus'
+import { useRailSlide } from './use-rail-slide'
 import { useDesktopStudioLayout } from '@/features/studio/components/use-workspace-layout'
 import { StudioRailContext } from './studio-rail-context'
 import SiteRail from './SiteRail'
 import { watchAndroidLayoutMotion } from './android-layout-motion'
 import ThemeMenu from './ThemeMenu'
 import './site-shell.css'
+import './fold-layout.css'
 import Button from '@/components/ui/Button'
 import QuickCreateSheet from '@/components/layout/QuickCreateSheet'
 import { getInteractionBadges, listConversations } from '@/features/community/api'
@@ -28,7 +31,7 @@ import GlobalSearchBox from '@/features/search/GlobalSearchBox'
 import { enterImmersiveFullscreen } from '@/lib/immersive-fullscreen'
 import { isNativeApp } from '@/lib/native-app'
 import { useNativeSystemSurface } from '@/lib/useNativeSystemSurface'
-import { isWindowsDesktopApp } from '@/lib/desktop-app'
+import { isMobileClientPlatform, isWindowsDesktopApp } from '@/lib/desktop-app'
 import { cn } from '@/lib/utils'
 import { useDeviceType } from '@/hooks/useDeviceType'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
@@ -68,7 +71,6 @@ export default function AppShell({ title, description, children }: AppShellProps
   const authStatus = useShellStore((state) => state.authStatus)
   const sessionUser = useShellStore((state) => state.sessionUser)
   const setGuest = useShellStore((state) => state.setGuest)
-  // 断网全局提示（番茄式）：已加载内容与本地缓存照常可用，仅提醒新数据拉不到
   const online = useOnlineStatus()
   const isHome = location.pathname === '/'
   const isDiscoverRoute = location.pathname === '/discover'
@@ -116,10 +118,20 @@ export default function AppShell({ title, description, children }: AppShellProps
   const desktopStudio = useDesktopStudioLayout()
   const studioPocket = usePocketViewport()
   const nativeTabletLandscape = useNativeAndroidTabletLandscape()
+  const foldWindow = useFoldWindow()
+  const fold = foldWindow !== 'none' && !isReaderRoute
+  // Only the desktop banner occupies a row above the shell's safe area.
+  const showOfflineBanner = !online && !fold && !isNativeApp() && !isMobileClientPlatform()
+  // Detail pages own their bottom bar. The rail stays in a separate column,
+  // including when an inner screen shows a conversation and its list together.
+  const foldSiteNav = fold && !isStudioRoute
+  const slide = useRailSlide(foldSiteNav)
+  const siteIndex = isHome || isDiscoverRoute || isSearchRoute || location.pathname === '/rankings' ? 0
+    : isMessagesRoute ? 1 : isCommunityRoute ? 3 : isProfileRoute ? 4 : -1
   useLayoutEffect(() => {
     const root = document.documentElement
-    // Narrow web clients preserve their previous media-sized pocket styles.
-    // Wider native pocket presentation applies only within Studio.
+    // Studio uses the pocket shell throughout the non-desktop range.
+    // Keep the original phone styles scoped to their own routes.
     const update = () => root.toggleAttribute('data-studio-pocket', isStudioRoute ? studioPocket : window.innerWidth < 768)
     update()
     if (!isStudioRoute) window.addEventListener('resize', update)
@@ -336,24 +348,26 @@ export default function AppShell({ title, description, children }: AppShellProps
     <div
       ref={shellRef}
       data-app-shell
+      data-fold-layout={fold ? foldWindow : undefined}
       data-studio-route={isStudioRoute || undefined}
       data-native-tablet-landscape={nativeTabletLandscape || undefined}
       data-tablet-rail-expanded={(nativeTabletLandscape && tabletRailExpanded) || undefined}
-      data-site-offline={!online || undefined}
+      data-site-offline={showOfflineBanner || undefined}
       // 壳高随软键盘收缩（iOS 等不缩小布局视口的浏览器），消息输入栏、评论框等随之被顶到键盘上方
       className="flex h-[calc(100dvh-var(--keyboard-inset,0px))] flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]"
       data-site-header-hidden={headerHidden}
       style={{ '--app-header-height': `${headerHeight}px`, '--app-header-visible-height': headerHidden ? '0px' : `${headerHeight}px` } as CSSProperties}
     >
-      {online ? null : (
+      {fold && <FoldStatus />}
+      {showOfflineBanner && (
         <div className="flex shrink-0 items-center justify-center gap-1.5 bg-[var(--surface-muted)] px-3 pb-1.5 pt-[calc(var(--safe-top)+4px)] text-xs text-[var(--text-secondary)]">
           <WifiOff className="h-3.5 w-3.5" />
           当前无网络连接，部分内容可能无法实时更新
         </div>
       )}
       {/* IDE 式布局：侧边栏贴视口左缘常驻文档流，收起/展开只变宽度，右侧内容区随之自然靠拢 */}
-      <div className="flex min-h-0 flex-1">
-        {!mobileHeader && !isAuthRoute && !isReaderRoute && (!isStudioRoute || enteringStudio) && (
+      <div className="flex min-h-0 flex-1" data-fold-site-frame={fold && !isStudioRoute || undefined}>
+        {!mobileHeader && !fold && !isAuthRoute && !isReaderRoute && (!isStudioRoute || enteringStudio) && (
           <SiteRail account={accountActions}
             tabletExpanded={nativeTabletLandscape ? tabletRailExpanded : undefined}
             onTabletExpand={setTabletRailExpanded}>
@@ -460,6 +474,8 @@ export default function AppShell({ title, description, children }: AppShellProps
 
       <nav
         ref={bottomNavSurfaceRef}
+        data-fold-site-nav={foldSiteNav || undefined}
+        aria-label={foldSiteNav ? '站点导航' : undefined}
         className={cn(
           'app-bottom-nav fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border-subtle)] px-4 pb-[calc(8px+var(--bottom-bar-inset))] pt-3 backdrop-blur md:hidden',
           isReaderRoute && 'hidden',
@@ -477,7 +493,9 @@ export default function AppShell({ title, description, children }: AppShellProps
           isMeListRoute && 'hidden',
         )}
       >
-        <div className="mx-auto grid max-w-lg grid-cols-5 items-center gap-2">
+        <div className="mx-auto grid max-w-lg grid-cols-5 items-center gap-2" {...(foldSiteNav ? slide : {})}>
+          {foldSiteNav && <span className="fold-lens" data-unselected={siteIndex < 0 || undefined} aria-hidden="true"
+            style={{ '--rail-index': siteIndex } as CSSProperties} />}
           {mobileNavItems.slice(0, 2).map((item) => (
             <NavLink
               key={item.href}

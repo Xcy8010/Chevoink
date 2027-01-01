@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { nativeTools, toolRegistry } from '../../api/lib/ink-assistant/tool-loop.js'
 import { changesData } from '../../api/lib/ink-assistant/direct-review.js'
 import { fixture, target, iso } from './ink-assistant.fixture.js'
-import { discover, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
+import { discover, expectedFirstTools, nativeCall, queueTools } from './ink-assistant-native.fixture.js'
 
 const catalog = toolRegistry.map(t => t.definition.function.name)
 const core = nativeTools().map(t => t.function.name)
@@ -100,7 +100,7 @@ describe('assistant discovery through the actual service loop', () => {
     queueTools(f, rounds)
     await f.say('请核对可用操作。')
     const drafts = f.model.prepare.mock.calls.map(([draft]) => draft)
-    expect(drafts[0].tools).toEqual(nativeTools())
+    expect(drafts[0].tools).toEqual(expectedFirstTools())
     const sealed = name === 'assistant_letter_prepare'
     const definition = drafts.at(sealed ? -1 : -2)?.tools?.find(t => t.function.name === name)
     expect(definition?.function.parameters).toMatchObject({ type: 'object', additionalProperties: false })

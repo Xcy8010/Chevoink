@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { Prisma } from '@prisma/client'
-import { resolveReadable } from './workspace.js'
+import { resolveReadable, type StudioBridge } from './workspace.js'
 import { readableSource } from './history.js'
 import type { RecordEntry } from './store.js'
 import type { CoverAsset } from '../../../shared/contracts/index.js'
@@ -25,7 +25,10 @@ export const uploadPath = (id: string, secondary = false) =>
   '/api/ink-assistant/uploads/' + z.uuid().parse(id) + (secondary ? '-aux' : '')
 async function allowedSource(tx: Prisma.TransactionClient, owner: string, source?: RecordEntry) {
   if (!source || source.hidden) return false
-  const studio = {
+  const studio: Pick<StudioBridge, 'readable' | 'accountAllowed' | 'contextRefLabels' | 'communityReadable' | 'memoryAccess'> = {
+    contextRefLabels: async (user, refs) => (await import('../agent/context-refs.js')).contextRefLabels(user, refs, tx),
+    communityReadable: async (user, refs) => (await import('./community-access.js')).readableCommunity(tx, user, refs),
+    memoryAccess: async user => (await import('./global-memory.js')).memoryAccess(tx, user),
     readable: (user: string, refs: Parameters<typeof resolveReadable>[2]) => resolveReadable(tx, user, refs),
     accountAllowed: async (user: string, tools: string[]) => (await import('./account-context.js')).accountToolsAllowed(tx, user, tools),
   }

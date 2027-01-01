@@ -2,9 +2,8 @@ import { directReview } from './ink-assistant-direct.fixture.js'
 import { memoryReview, closeMemory, erasePrevious, personalNote } from './ink-assistant-memory.fixture.js'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
-import { nativeTools } from '../../api/lib/ink-assistant/tool-loop.js'
 import { address, command, fixture, iso, target } from './ink-assistant.fixture.js'
-import { discover, nativeCall as call, queueTools } from './ink-assistant-native.fixture.js'
+import { discover, expectedFirstTools, nativeCall as call, queueTools } from './ink-assistant-native.fixture.js'
 
 // Each case supplies its own provider transcript. No classifier, live model,
 // database, device, or external queue is involved in this protocol regression.
@@ -85,7 +84,8 @@ async function exercise(f: Fixture, id: number, rounds: ReturnType<typeof call>[
   const result = await f.service.execute('a', input)
   const drafts = f.model.prepare.mock.calls.slice(start).map(([draft]) => draft)
   expect(drafts[0].messages.at(-1)?.content).toBe(text)
-  expect(drafts[0].tools).toEqual(nativeTools())
+  expect(drafts[0].tools).toEqual(expectedFirstTools())
+  if (id === 38) expect(drafts[0].messages[1].content).toContain('本轮不读取作品、记忆或历史资料')
   const reviews = drafts.filter(d => d.tools?.[0]?.function.name === 'report_identity_requests')
   // Owner- and state-bound pending cancellation (34/36/48) and reminder rescheduling (44) no longer need a second semantic reviewer.
   expect(reviews).toHaveLength([1, 2, 3, 4, 5, 8, 10, 25, 38, 45, 52].includes(id) ? 1 : 0)
@@ -275,7 +275,7 @@ describe('current device, time and memory evidence', () => {
     queueTools(f, [[discover('device_settings_get', 'device_settings_apply')], [call('device_settings_get')],
       [call('device_settings_apply', { patch })]])
     const grant = await f.service.execute('a', request)
-    expect(f.model.prepare.mock.calls[0][0].tools).toEqual(nativeTools())
+    expect(f.model.prepare.mock.calls[0][0].tools).toEqual(expectedFirstTools())
     expect(grant.devicePlan?.plan).toEqual({ patch })
     const after = { ...initial, ...patch }
     const finish = command({ kind: 'chat', text, deviceReceipt: grant.devicePlan!.ticket,
@@ -291,7 +291,7 @@ describe('current device, time and memory evidence', () => {
     queueTools(f, extension('device_settings_apply', { undo: {} }))
     const first = f.model.prepare.mock.calls.length
     const approved = await f.service.execute('a', undo)
-    expect(f.model.prepare.mock.calls[first][0].tools).toEqual(nativeTools())
+    expect(f.model.prepare.mock.calls[first][0].tools).toEqual(expectedFirstTools())
     if (id === 46) {
       expect(approved.deviceReady).toBeUndefined()
       expect(f.model.prepare.mock.calls.at(-1)![0].messages.at(-1)?.content).toContain('display_conflict')

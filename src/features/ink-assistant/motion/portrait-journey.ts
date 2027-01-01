@@ -1,3 +1,5 @@
+import type { InkLook } from '../../../../shared/ink-profile-look'
+import { skinIds } from './skins'
 import { player } from './player.js'
 import poses from './player.css?inline'
 
@@ -6,7 +8,7 @@ export const maxPetSize = 154
 type Step = (phase: number, back?: boolean) => void
 type Stop = { page: Page; target: HTMLElement; step?: Step; sheet?: HTMLElement; destination?: DOMRect }
 export type PortraitScope = {
-  owner: string | null; epoch?: number; fish: boolean; present: boolean
+  owner: string | null; epoch?: number; look: InkLook; present: boolean
   current?: ReturnType<typeof createJourney>
 }
 
@@ -32,7 +34,7 @@ function path(from: DOMRect, to: DOMRect) {
 
 // Only the live paint surface leaves its host. Neither a sheet nor any of its
 // contents are cloned. Keep dimensions explicit even while a lazy route loads.
-function createJourney(fish: boolean) {
+function createJourney(look: InkLook) {
   const paint = document.createElement('span')
   paint.className = 'paint'
   paint.setAttribute('aria-hidden', 'true')
@@ -49,7 +51,7 @@ function createJourney(fish: boolean) {
   let stop: Stop | undefined
   let flight: Animation | undefined
   let reveal: Animation | undefined
-  const actor = player(paint, undefined, (phase, back) => stop?.step?.(phase, back), fish ? 3 : 0)
+  const actor = player(paint, undefined, (phase, back) => stop?.step?.(phase, back), skinIds[look])
   function move(target: HTMLElement) {
     if (paint.parentNode === target) return
     if (paint.isConnected && 'moveBefore' in target && typeof target.moveBefore === 'function') {
@@ -64,11 +66,16 @@ function createJourney(fish: boolean) {
     if (!layer.isConnected) document.body.append(layer)
     move(carrier)
   }
-  function settle() {
+  function cancelFlight() {
+    // Invalidate before cancel(), including when a new stop reverses the trip.
+    const previous = flight
+    flight = undefined
+    previous?.cancel()
     reveal?.cancel()
     reveal = undefined
-    flight?.cancel()
-    flight = undefined
+  }
+  function settle() {
+    cancelFlight()
     if (stop?.target.isConnected) {
       move(stop.target)
       layer.remove()
@@ -82,22 +89,24 @@ function createJourney(fish: boolean) {
   reduced.addEventListener('change', visibility)
   window.addEventListener('resize', settle)
 
-  function visit(next: Stop) {
+  function visit(destinationStop: Stop) {
+    const next = { ...destinationStop }
     const previous = stop
     const { target, page, sheet } = next
     stop = next
     if (previous?.target !== target) {
       // Read the current on-screen pose before cancelling a reversed flight.
       const from = bounds(paint)
-      reveal?.cancel()
-      flight?.cancel()
+      cancelFlight()
       const to = bounds(target, next.destination)
       if (from && to && !reduced.matches && !document.hidden) {
         float(to)
         const opening = previous?.page === 'pet'
         const duration = opening ? 530 : page === 'pet' ? 420 : 405
         const motion = flight = carrier.animate(path(from, to), { duration, easing: 'cubic-bezier(.22,.7,.26,1)' })
-        motion.onfinish = () => { if (motion === flight) settle() }
+        const land = () => { if (motion === flight) settle() }
+        motion.onfinish = land
+        motion.oncancel = land
         if (sheet && opening) {
           reveal = sheet.animate([{ opacity: 0, transform: 'translateY(18px) scale(.968)' }, { opacity: 1, transform: 'none' }],
             { duration: 320, delay: 40, easing: 'cubic-bezier(.2,.68,.22,1)', fill: 'backwards' })
@@ -106,7 +115,7 @@ function createJourney(fish: boolean) {
             { duration: 260, easing: 'ease-out' })
         }
       } else settle()
-    } else if (!flight) settle()
+    } else if (!flight || flight.playState === 'idle' || flight.playState === 'finished') settle()
     visibility()
     // A grab takes ownership of positioning immediately, even during landing.
     const handle = sheet ?? target
@@ -137,7 +146,7 @@ function createJourney(fish: boolean) {
 }
 
 export function portraitJourney(scope: PortraitScope) {
-  return scope.current ??= createJourney(scope.fish)
+  return scope.current ??= createJourney(scope.look)
 }
 
 export function dismissSheet(sheet: HTMLElement, closed: () => void) {

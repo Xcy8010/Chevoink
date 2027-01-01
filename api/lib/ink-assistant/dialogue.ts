@@ -1,12 +1,13 @@
 import type { InkReaction, InkSource, InkTag } from '../../../shared/contracts/ink-assistant.js'
 import { privateReceipt, readableSource } from './history.js'
+import { draftSource, quoteExcerpt } from './memory-context.js'
 import { snapshot } from './inbox.js'
 import { hasActiveRequest } from './allowance.js'
 import { quietNow } from './attention.js'
 import type { ControlJournal } from './store.js'
 import type { StudioBridge } from './workspace.js'
 
-export type Quote = { side: InkSource['side']; text: string; assignment?: { book: string; conversation: string } }
+export type Quote = { side: InkSource['side']; text: string; 摘录?: string; assignment?: { book: string; conversation: string } }
 
 // Resolve the original under the owner's lock. The client cannot supply
 // either the quote's text or its author.
@@ -25,7 +26,8 @@ export async function sourceFor(tx: ControlJournal, studio: StudioBridge, owner:
     source.side === 'user' ? turn.message || (turn.image ? '图片' : turn.attachmentNames?.length ? '文件' : '') : source.side === 'ack' ? turn.acknowledgement :
     row.phase === 'done' ? turn.reply.text || (picture ? '图片' : '') : ''
   if (!text) return
-  const quote: Quote = { side: source.side, text: text.slice(0, 1200) }
+  const full = !restricted && source.side !== 'ack' && draftSource(row)
+  const quote: Quote = { side: source.side, ...(full ? { text } : quoteExcerpt(text)) }
   const card = turn.reply.component
   if (!restricted && card?.kind === 'task') {
     quote.assignment = { book: card.target.novelTitle, conversation: card.target.title }

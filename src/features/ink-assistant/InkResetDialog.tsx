@@ -45,6 +45,11 @@ export function InkResetDialog({ snapshot, changed, close }: { snapshot: InkView
         ...(!all && ids.length > 0 && { keepIds: ids }),
       })
       const reply = await inkApi.execute(request)
+      if (reply.resetEpoch === epoch + 1 && ink.resetComplete) {
+        ink.resetComplete()
+        if (mounted.current) close()
+        return
+      }
       if (!mounted.current) return
       const view = await inkApi.view()
       if (!mounted.current) return

@@ -1,0 +1,318 @@
+/* Android fits landscape cutouts outside the WebView. When a tab has no
+   header the bridge uses the root background for that strip. Keep the
+   surfaces exposed during loading and rotation on the same Studio paper. */
+html[data-native-edge-to-edge][data-studio-pocket]:has([data-studio-route][data-fold-layout]),
+html[data-native-edge-to-edge][data-studio-pocket] body:has([data-studio-route][data-fold-layout]),
+html[data-native-edge-to-edge][data-studio-pocket] [data-studio-route][data-fold-layout],
+html[data-native-edge-to-edge][data-studio-pocket] [data-studio-skeleton=mobile][data-studio-rail] {
+  background-color: var(--ink-paper);
+}
+html[data-native-edge-to-edge] [data-studio-skeleton=mobile][data-studio-rail] [data-studio-region=mobile-header] {
+  --native-system-surface: var(--ink-paper);
+}
+
+/* Keep each backing plane viewport-wide for one-to-one touch tracking.
+   Only inset the contents, never the plane's transform or the drawer. */
+:is(.studio-workspace, [data-studio-skeleton])[data-studio-rail],
+.guest-pocket:has(> .ink-tabs[data-studio-rail]) {
+  --rail-edge: var(--fold-edge, max(16px, var(--safe-right, 0px)));
+  --rail-size: var(--fold-width, 60px);
+  --rail-space: var(--fold-gutter, calc(var(--rail-edge) + var(--rail-size) + 8px));
+  --rail-top: var(--fold-top, max(15px, var(--safe-top, 0px)));
+  --rail-step: var(--fold-step, clamp(50px, 6.8dvh, 60px));
+  --rail-floor: var(--fold-floor, max(16px, var(--ink-bottom, var(--bottom-bar-inset, 0px))));
+  --ink-nav: var(--rail-floor);
+  --ink-hit: 56px;
+  --rail-head: 68px;
+  --rail-tools-top: calc(var(--rail-top) + var(--rail-head));
+  --rail-tool-room: calc(100dvh - var(--rail-tools-top) - var(--rail-floor) - 4 * var(--rail-step) - 18px);
+  --ink-top: calc(var(--rail-top) + var(--ink-hit) + 14px);
+  --glass-base: var(--ink-card);
+  --glass-edge: inset 0 1px 0 #fff9, inset 0 -1px 0 #0001, inset 0 0 0 1px #00000010,
+    0 4px 16px #1b233011, 0 1px 3px #1b23300a;
+  --glass-lens: #13151b13;
+}
+[data-fold-layout=compact] :is(.studio-workspace, [data-studio-skeleton])[data-studio-rail],
+[data-fold-layout=compact] .guest-pocket:has(> .ink-tabs[data-studio-rail]) {
+  --rail-head: 59px;
+  --rail-tools-top: calc(var(--rail-top) + var(--rail-head));
+  --rail-tool-room: calc(100dvh - var(--rail-tools-top) - var(--rail-floor) - 4 * var(--rail-step) - 18px);
+  --ink-hit: 46px;
+}
+.dark [data-studio-rail],
+.dark .guest-pocket:has(> .ink-tabs[data-studio-rail]) {
+  --glass-edge: inset 0 1px 0 #ffffff38, inset 0 -1px 0 #ffffff14, inset 0 0 0 1px #ffffff18,
+    0 4px 18px #0003, 0 1px 3px #0002;
+  --glass-lens: #ffffff24;
+}
+
+.studio-workspace[data-studio-rail] [data-page=assistant] > [data-studio-tab-body] {
+  max-width: none;
+  padding-right: 0;
+}
+.studio-workspace[data-studio-rail] .agent-conversation-panel > [data-agent-body] {
+  margin-right: var(--rail-space);
+}
+/* Leave the left-hand menu its own row, even with a very long first message. */
+.studio-workspace[data-studio-rail] [data-page=assistant] [data-studio-region=mobile-header] {
+  height: calc(var(--rail-top) + var(--rail-head));
+  padding: 0;
+}
+.studio-workspace[data-studio-rail] [data-page=assistant] [data-agent-mobile-header] + [data-agent-body] {
+  --agent-overlap: 0px;
+}
+.studio-workspace[data-studio-rail] [data-page=assistant] [data-agent-body] > .agent-conversation-scroll {
+  mask-image: linear-gradient(transparent, #000 12px);
+}
+.guest-pocket:has(> .ink-tabs[data-studio-rail]) > :is([data-mobile-page], .ink-tools),
+.studio-workspace[data-studio-rail] [data-page=editor],
+.studio-workspace[data-studio-rail] > .ink-tools,
+.studio-workspace[data-studio-rail] [data-mobile-page]:not([data-primary-view]) > .studio-mobile-motion-main {
+  padding-right: var(--rail-space);
+}
+.studio-workspace[data-studio-rail] > #ink-studio-outlet > #ink-dialog-layer[data-docked] {
+  margin-right: var(--rail-space);
+}
+:is(.studio-workspace, .guest-pocket):has(> .ink-tabs[data-studio-rail]) > .ink-tools[data-mode=tools] > .ink-search {
+  right: var(--rail-space);
+  max-width: calc(100% - var(--rail-space) - var(--gap-x));
+}
+:is(.studio-workspace, .guest-pocket):has(> .ink-tabs[data-studio-rail]) > .ink-tools[data-mode=tools] .ink-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(136px, 42%), 1fr));
+  grid-auto-rows: clamp(100px, 16dvh, 142px);
+}
+
+.studio-workspace[data-studio-rail]:is([data-pocket-drawer-open=true], [data-swipe-moving=drawer]) > :is(.ink-tabs, .ink-navigation-trigger) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+/* Reclaim only the rail's width. The transcript and the left edge stay
+   still. Use the composer's existing reversible margin transition. */
+.studio-workspace[data-studio-rail] [data-page=assistant] [data-agent-body] [data-pocket-composer] {
+  margin-inline: calc(var(--gap-x, 22px) - 16px);
+}
+.studio-workspace[data-studio-rail] [data-page=assistant] [data-agent-body] [data-pocket-composer]:is([data-editing]:not([data-picking]), [data-picking=base]) {
+  margin-right: calc(var(--gap-x, 22px) - 16px - var(--rail-space) + var(--safe-right, 0px));
+}
+/* Do not re-enable a tab beneath the shrinking input, including when focus
+   moves twice before the IME has finished entering or leaving. */
+.studio-workspace[data-studio-rail] > .ink-tabs[data-studio-rail] {
+  transition: opacity .11s ease .18s, visibility 0s linear .18s;
+}
+html.keyboard-open .studio-workspace[data-studio-rail] > .ink-tabs[data-studio-rail],
+.studio-workspace[data-studio-rail] > .ink-tabs[data-studio-rail][data-ink-typing],
+.studio-workspace[data-studio-rail]:has([data-editing]:not([data-picking]), [data-picking=base], .ink-search:focus-within) > .ink-tabs[data-studio-rail] {
+  transform: none;
+  visibility: hidden;
+  pointer-events: none;
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio-workspace[data-studio-rail] > .ink-tabs[data-studio-rail] { transition: none; }
+}
+[data-studio-reduced-motion=true] .studio-workspace[data-studio-rail] > .ink-tabs[data-studio-rail] { transition: none; }
+@media (max-height: 430px) {
+  .studio-workspace[data-studio-rail] [data-page=assistant]:has([data-pocket-composer][data-editing]) .fold-studio-actions {
+    visibility: hidden;
+  }
+}
+:is(.studio-workspace, .guest-pocket) > .ink-tabs[data-studio-rail] {
+  inset: auto var(--rail-edge) var(--rail-floor) auto;
+  width: var(--rail-size);
+  height: auto;
+  grid-template-columns: 1fr;
+  grid-template-rows: repeat(4, var(--rail-step));
+  padding: 5px;
+  border-radius: 999px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  color: var(--ink-primary);
+  --ink-secondary: #54565c;
+}
+.dark :is(.studio-workspace, .guest-pocket) > .ink-tabs[data-studio-rail] { --ink-secondary: #c4c4c8; }
+:is(.studio-workspace, .guest-pocket) > .ink-tabs[data-studio-rail] > button {
+  width: 100%;
+  height: var(--rail-step);
+  border-radius: 50%;
+}
+:is(.studio-workspace, .guest-pocket) > .ink-tabs[data-studio-rail] .ink-symbol { width: 25px; height: 25px; }
+:is(.studio-workspace, .guest-pocket) > .ink-tabs[data-studio-rail] > button[aria-current=page]::before { content: none; }
+/* Each page keeps its own toolbar. Only the page supplies swipe motion. */
+.studio-workspace[data-studio-rail] [data-page=assistant] .agent-conversation-header[data-agent-mobile-header] {
+  display: none;
+}
+.studio-workspace[data-studio-rail] .fold-studio-actions {
+  position: absolute;
+  top: var(--rail-tools-top);
+  right: var(--rail-edge);
+  z-index: 91;
+  width: var(--rail-size);
+  padding: 5px;
+  border-radius: 999px;
+  color: var(--ink-primary);
+}
+.fold-action-space {
+  position: absolute;
+  top: 0;
+  width: 0;
+  height: var(--rail-tool-room);
+  pointer-events: none;
+}
+.studio-workspace[data-studio-rail]:is([data-swipe-moving], [data-pocket-drawer-open=true]) .fold-studio-actions,
+.studio-workspace[data-studio-rail] :is([data-swipe-dragging], [data-swipe-destination]) .fold-studio-actions {
+  pointer-events: none;
+}
+.fold-studio-actions > .fold-action-list {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+.fold-action-list > .ink-work-menu { order: -1; }
+.studio-workspace .fold-studio-actions :is(.fold-action-list, .fold-action-list > .relative) > button,
+.studio-workspace .fold-studio-actions > button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: var(--rail-step);
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: inherit;
+  border-radius: 100px;
+  box-shadow: none;
+  touch-action: manipulation;
+}
+.fold-studio-actions :is(.fold-action-list, .fold-action-list > .relative) > button svg,
+.fold-studio-actions > button svg {
+  width: 23px;
+  height: 23px;
+  stroke-width: 1.8;
+}
+.fold-studio-actions button:active:not(:disabled) { opacity: .58; }
+.fold-studio-actions .agent-task-history,
+.fold-action-list > .relative > [data-studio-presence=menu] > .studio-popover-glass {
+  inset: 0 calc(100% + 16px) auto auto;
+  width: min(320px, calc(100vw - var(--rail-space) - 32px - var(--safe-left, 0px)));
+  max-height: min(420px, calc(100dvh - var(--rail-tools-top) - var(--rail-step) - var(--rail-floor) - 12px));
+  margin: 0;
+  overflow-y: auto;
+  border-radius: 20px;
+  background: var(--ink-card);
+  color: var(--ink-primary);
+  box-shadow: var(--glass-edge);
+}
+.fold-action-list > .relative > [data-studio-presence=menu] > .studio-popover-glass {
+  max-width: 232px;
+}
+.fold-studio-actions[data-short] > .fold-action-list {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 10px);
+  width: var(--rail-size);
+  padding: 5px;
+  border-radius: 99px;
+  background: var(--ink-card);
+  box-shadow: var(--glass-edge);
+}
+.fold-studio-actions[data-short] > .fold-action-list[inert] { visibility: hidden; }
+.fold-studio-actions[data-short] .agent-task-history {
+  width: min(320px, calc(100vw - var(--rail-space) - var(--rail-size) - 36px));
+}
+.studio-workspace[data-studio-rail] > .ink-navigation-trigger {
+  top: var(--rail-top);
+  left: max(16px, var(--safe-left, 0px));
+  right: auto;
+  width: var(--ink-hit);
+  height: var(--ink-hit);
+}
+.ink-tabs[data-studio-rail] > button:focus-visible,
+.studio-workspace[data-studio-rail] .fold-studio-actions button:focus-visible,
+.studio-workspace[data-studio-rail] .ink-round:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: -3px;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .studio-workspace[data-studio-rail],
+  .guest-pocket:has(> .ink-tabs[data-studio-rail]) {
+    --glass-base: color-mix(in srgb, var(--ink-card) 76%, transparent);
+    --glass-filter: saturate(155%) blur(20px);
+  }
+}
+/* Filtering the toolbar itself would contain the fixed chapter-menu
+   backdrop and allow a dismiss tap to open the underlying chapter picker. */
+.studio-workspace[data-studio-rail] .fold-studio-actions::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+}
+:is(.studio-workspace, .guest-pocket) > .ink-tabs[data-studio-rail],
+.studio-workspace[data-studio-rail] > .ink-navigation-trigger,
+.studio-workspace[data-studio-rail] .fold-studio-actions::before {
+  background: linear-gradient(125deg, #ffffff10, transparent 43%, #ffffff05 80%, #ffffff12), var(--glass-base);
+  box-shadow: var(--glass-edge);
+  -webkit-backdrop-filter: var(--glass-filter, none);
+  backdrop-filter: var(--glass-filter, none);
+}
+
+[data-studio-skeleton=mobile][data-studio-rail] {
+  padding-right: var(--rail-space);
+}
+[data-studio-skeleton=mobile][data-studio-rail] [data-studio-region=mobile-header] {
+  height: calc(var(--rail-top) + var(--rail-head));
+  padding: 0;
+}
+[data-studio-skeleton=mobile][data-studio-rail] [data-studio-nav-key=menu] {
+  position: absolute;
+  left: max(16px, var(--safe-left, 0px));
+  top: var(--rail-top);
+}
+[data-studio-skeleton=mobile][data-studio-rail] :is([data-studio-region=mobile-view-navigation], [data-studio-region=mobile-task-header]) {
+  position: absolute;
+  right: var(--rail-edge);
+  width: var(--rail-size);
+  flex-direction: column;
+  border-radius: 99px;
+  bottom: var(--rail-floor);
+  background: var(--surface-muted);
+}
+[data-studio-skeleton=mobile][data-studio-rail] [data-studio-region=mobile-task-header] {
+  top: calc(var(--rail-top) + var(--rail-head));
+  bottom: auto;
+}
+
+:where(html[data-android-lite]) .studio-workspace[data-studio-rail],
+:where(html[data-android-lite]) .guest-pocket:has(> .ink-tabs[data-studio-rail]) {
+  --glass-filter: none;
+  --glass-base: var(--ink-card);
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .studio-workspace[data-studio-rail],
+  .guest-pocket:has(> .ink-tabs[data-studio-rail]) {
+    --glass-filter: none;
+    --glass-base: var(--ink-card);
+    --glass-edge: inset 0 0 0 1px var(--ink-secondary);
+  }
+  :is(.studio-workspace, .guest-pocket) > .ink-tabs[data-studio-rail] > button[aria-current=page] {
+    outline: 2px solid currentColor;
+    outline-offset: -3px;
+  }
+}
+
+/* The settings sheet is full-screen. Keep native status information and
+   its own close affordance in separate, safe areas of its header. */
+[data-app-shell][data-fold-layout]:has(.studio-settings-page) > .fold-status,
+body:has(.studio-settings-page) [data-app-shell][data-fold-layout] > .fold-status { z-index: 201; }
+body:has([data-fold-layout] > .fold-status) .studio-settings-page .ink-prefbar {
+  padding-inline: max(var(--gap-x), var(--safe-left, 0px)) calc(max(16px, var(--safe-right, 0px)) + 68px);
+  min-height: calc(max(15px, var(--safe-top, 0px)) + 66px);
+}

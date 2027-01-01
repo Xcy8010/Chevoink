@@ -101,7 +101,8 @@ it('revalidates a cached private conversation without passing material to a mode
   queue(f, 'community_read', { area: 'direct' })
   await service.execute(owner, input)
   const visible = (await service.view(owner)).turns.find(turn => turn.id === input.id)!
-  expect(visible.reply.text).toContain('青松')
+  expect(visible.reply.statusText).toContain('青松')
+  expect(visible.reply.text).not.toContain('青松')
   communityReadable.mockResolvedValue(new Set())
   const delta = await service.checkHistory(owner, { epoch: 0, items: [{ id: input.id, stamp: visible.stamp }] })
   expect(delta.changed).toHaveLength(1)

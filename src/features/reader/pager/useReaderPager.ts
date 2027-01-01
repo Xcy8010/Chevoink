@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { findPageByCharOffset, type ReaderPageContent } from './useChapterPaginator'
 
 /**
  * 换章落点意图：换章后首次分页就绪（页数变化）时用它钉页码。
@@ -12,14 +13,15 @@ export type PagerLanding = 'first' | 'last' | 'cover' | { percent: number } | nu
  *
  * - 页码范围：有代入页时从 -1 开始（-1 = 代入页），否则 0 开始；
  * - 翻到章末再往后 / 章首再往前时交给上层换章（`onOverflowNext` / `onOverflowPrev`）；
- * - 重排（改字号、旋屏）后由上层调用 `jumpTo` 回到同一处正文；
+ * - 重排（改字号、旋屏）后按本章字符位置回到同一处正文；
  * - 具体的跟手动画由 `ReaderPagedView` 负责，这里只管"当前是第几页"。
  */
 
 export const COVER_PAGE_INDEX = -1
 
 type UseReaderPagerArgs = {
-  totalPages: number
+  pages: ReaderPageContent[]
+  chapterKey: string
   /** 是否把代入页作为第 -1 页纳入翻页序列 */
   hasCover: boolean
   /**
@@ -38,29 +40,41 @@ type UseReaderPagerArgs = {
 }
 
 export function useReaderPager({
-  totalPages,
+  pages,
+  chapterKey,
   hasCover,
   landingRef,
   landingKey,
   onOverflowNext,
   onOverflowPrev,
 }: UseReaderPagerArgs) {
+  const totalPages = pages.length
   const minIndex = hasCover ? COVER_PAGE_INDEX : 0
   const maxIndex = Math.max(0, totalPages - 1)
   const [pageIndex, setPageIndexState] = useState(minIndex)
+  const anchor = useRef<{ chapterKey: string; pages: ReaderPageContent[]; index: number; offset: number } | null>(null)
 
   // 页数变化（首次分页完成/新章分页就绪/重排）：有待消费的落点意图就钉页码，
-  // 否则只把页码夹回合法区间（重排场景）。
+  // 同章重排时保留原页首字符，直到用户主动翻页。逐次采用新页首会在来回折叠时不断倒退。
   // 用 useLayoutEffect：绘制前钉页码，跟手跨章的落定帧不会先画出「旧页号拼新章」
   useLayoutEffect(() => {
-    if (totalPages === 0) return
+    if (totalPages === 0) {
+      anchor.current = null
+      return
+    }
     const pendingLanding = landingRef.current
     if (!pendingLanding) {
-      setPageIndexState((current) => {
-        if (current > maxIndex) return maxIndex
-        if (current < minIndex) return minIndex
-        return current
-      })
+      const previous = anchor.current
+      if (previous && previous.chapterKey === chapterKey && previous.index === pageIndex) {
+        if (previous.pages === pages) return
+        const index = findPageByCharOffset(pages, previous.offset)
+        anchor.current = { ...previous, pages, index }
+        setPageIndexState(index)
+        return
+      }
+      const page = pages[pageIndex]
+      anchor.current = page ? { chapterKey, pages, index: pageIndex, offset: page.startCharOffset } : null
+      if (!page) setPageIndexState(Math.min(maxIndex, Math.max(minIndex, pageIndex)))
       return
     }
     landingRef.current = null
@@ -72,8 +86,10 @@ export function useReaderPager({
           : typeof pendingLanding === 'object'
             ? Math.round(pendingLanding.percent * maxIndex)
             : 0
-    setPageIndexState(Math.min(maxIndex, Math.max(minIndex, target)))
-  }, [totalPages, minIndex, maxIndex, landingKey, landingRef])
+    const index = Math.min(maxIndex, Math.max(minIndex, target))
+    anchor.current = pages[index] ? { chapterKey, pages, index, offset: pages[index].startCharOffset } : null
+    setPageIndexState(index)
+  }, [totalPages, minIndex, maxIndex, landingKey, landingRef, pages, chapterKey, pageIndex])
 
   const jumpTo = useCallback(
     (target: number) => {

@@ -67,7 +67,13 @@ export async function stopDrawing(tx: Journal,
   if (direction && (!active.direction || direction.root !== active.direction.root ||
       direction.rank <= active.direction.rank)) return
   const source = await tx.entry(active.request)
-  if (!source || !currentPicture(source, tx.account.epoch, scope, active.operation)) return
+  if (!source?.picture) return
+  // A global stop may cancel the one bound pending application. It never
+  // selects a work for writing, or revives a different drawing.
+  const cancelApply = !!source.picture.apply && source.picture.coverTarget?.id === source.scope &&
+    (!scope || scope === source.scope) && !source.hidden && source.epoch === tx.account.epoch &&
+    source.picture.operation === active.operation && (source.phase === 'pending' || source.phase === 'unknown')
+  if (!cancelApply && !currentPicture(source, tx.account.epoch, scope, active.operation)) return
   const hadReplacement = !!active.replacement
   if (active.replacement) {
     const next = await tx.entry(active.replacement)
@@ -80,8 +86,12 @@ export async function stopDrawing(tx: Journal,
     delete tx.account.drawing
     return { text: '图片生成请求已取消，未提交。' }
   }
+  if (cancelApply) {
+    delete source.picture.apply
+    await tx.save(source)
+  }
   active.direction = direction
-  return { text: '上一张图片的生成请求已提交，无法撤回。' + (hadReplacement ? '待提交的新请求已取消。' : '') }
+  return { text: '上一张图片的生成请求已提交，无法撤回。' + (hadReplacement ? '待提交的新请求已取消。' : '') + (cancelApply ? '已取消自动更换封面。' : '') }
 }
 
 export async function steerDrawing(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
@@ -111,6 +121,10 @@ export async function steerDrawing(tx: Journal, studio: StudioBridge, owner: str
 
   // A provider call already in progress cannot be edited. Keep only the
   // latest explicit instruction; it has no ticket or charge at this point.
+  if (source.picture.apply) {
+    delete source.picture.apply
+    await tx.save(source)
+  }
   active.replacement = entry.turn.id
   entry.picture = picture
   entry.waitingForPicture = { parent: active.request, plan, ...receipt }
@@ -136,7 +150,7 @@ export async function settleDrawing(tx: ControlJournal, request: string, termina
   if (!terminal || !allowNext) {
     next.phase = 'done'
     if (next.trace) next.trace.error = 'interrupted'
-    next.turn.reply = { text: terminal ? '新图未提交。' : '上一张图片的结果尚未确认，新图未提交。' }
+    next.turn.reply = { status: true, text: terminal ? '新图未提交。' : '上一张图片的结果尚未确认，新图未提交。' }
     await publish(tx, next, at)
     return
   }

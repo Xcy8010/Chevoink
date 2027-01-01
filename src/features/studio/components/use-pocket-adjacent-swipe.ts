@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { isNativeAndroidTablet, subscribeStudioViewport } from '@/lib/handheld'
+import { isFoldLayout, isStudioMediumWindow, subscribeStudioViewport } from '@/lib/handheld'
 import { isNativeApp } from '@/lib/native-app'
 
 export type PocketPage = 'assistant' | 'editor' | 'ink' | 'tools'
@@ -23,19 +23,14 @@ export function animatePocketEntrance(node: Element | null, from: Keyframe, to: 
 }
 const ignored = 'input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=slider],pre,code,[data-studio-ignore-swipe],.ink-deck,.ink-glide,.react-flow,.studio-mobile-drawer-search,.ink-search,.photo-room,.rx-scroll,.rx-panel,.rx-tools,.rx-badges,.pop,.drawer,[data-sorting=true]'
 
-/** Keep the new gesture native-only even if a narrow landscape tablet still
- * uses the pocket layout. Device orientation is independent of the IME. */
-export function nativePocketSwipe() {
-  if (!isNativeApp() || !/Android/i.test(navigator.userAgent)) return false
-  if (!isNativeAndroidTablet()) return true
-  return window.screen.orientation?.type?.startsWith('portrait') ?? window.screen.height >= window.screen.width
+/** Medium windows share Android's four real panes in both orientations.
+ * Compact web phones retain their existing drawer gesture. */
+function pocketSwipe() {
+  return isStudioMediumWindow() || isFoldLayout() || (isNativeApp() && /Android/i.test(navigator.userAgent))
 }
 
-function subscribeNativeSwipe(listener: () => void) {
-  return isNativeApp() && /Android/i.test(navigator.userAgent) ? subscribeStudioViewport(listener) : () => {}
-}
-export function useNativePocketSwipe() {
-  return useSyncExternalStore(subscribeNativeSwipe, nativePocketSwipe, () => false)
+export function usePocketSwipe() {
+  return useSyncExternalStore(subscribeStudioViewport, pocketSwipe, () => false)
 }
 
 export function gesturePath(event: Event) {

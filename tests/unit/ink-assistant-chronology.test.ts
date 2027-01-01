@@ -124,7 +124,7 @@ it('projects the first native response during the next step and keeps independen
   expect(check.changed[0].modelReadAt).toBeUndefined()
   f.state.allowed = true
   await f.act({ kind: 'reset', version: page.version, agreements: 'cancel', confirm: '确认重置' })
-  expect(await f.boot().view('a')).toMatchObject({ turns: [], latestUserTurnId: null })
+  expect(await f.boot().view('a')).toMatchObject({ turns: [{ reply: { component: { kind: 'greeting' } } }], latestUserTurnId: null })
 })
 
 it.each(['refused', 'unknown', 'refunded', 'meter-only', 'error'] as const)('does not infer read from %s', async kind => {

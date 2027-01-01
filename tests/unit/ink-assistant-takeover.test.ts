@@ -106,7 +106,7 @@ describe('writing from the private assistant, using the author’s own instructi
     const entry = { ...turns.get(delivery.queueId)!, phase: 'pending' as const }
     const narrowed = turns.get(entry.confirmedAction!.source)!
     const first = turns.get(narrowed.targetFrom!)!
-    expect([entry.turn.message, narrowed.turn.message, first.turn.message]).toEqual(['确认执行', '第二个', resume])
+    expect([entry.turn.message, narrowed.turn.message, first.turn.message]).toEqual([undefined, '第二个', resume])
     const tx = { $queryRaw: async (_parts: unknown, owner: string, id: string) =>
       owner === 'a' && turns.has(id) ? [{ data: turns.get(id) }] : [] } as unknown as Prisma.TransactionClient
     const verify = () => verifyResumeSource(tx, 'a', entry, delivery)

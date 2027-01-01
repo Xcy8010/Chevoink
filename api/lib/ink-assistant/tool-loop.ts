@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { maskAuthorQuotations } from '../../../shared/author-quotation.js'
 import { confirmedIdentity, usageLines } from './visible-receipt.js'
 import { addressValue, finalFacts, liveChanges, taskRead, type AddressProof, type ReplyFacts, type ReplyProjection } from './reply-facts.js'
 import { assignment, conflictsWithName, exceedsTaskHistory, liveResume, matchesReschedule, matchesSave, memoryStatus, resumeNotice } from './reply-claims.js'
@@ -8,17 +9,18 @@ import { suppliedText } from './personal-common.js'
 import { agreementOrder, authorizedOperation, changesData, directContext, directTools, eligibleReminderQuestion } from './direct-review.js'
 import { ianaZone } from './schedule-clock.js'
 import { activityFacts, liveDiscussion, recentActivity, undoFacts, type DiscussionBinding } from './context-facts.js'
-import { disclosureScope } from './reading.js'
+import { queryReadTools } from './read-policy.js'
+import { disclosureScope, metadataOnly, withoutWorkspace } from './reading.js'
 import { deviceTools, type DeviceCall } from './device-tools.js'
 import { actionTools } from './action-tools.js'
 import { z } from 'zod'
-import type { InkReply, InkBookEffect } from '../../../shared/contracts/ink-assistant.js'
+import type { InkReply, InkBookEffect, InkProfile } from '../../../shared/contracts/ink-assistant.js'
 import type { OpenAIToolDefinition } from '../ai-service.js'
 import { containsCredential } from './disclosure.js'
 import { bindRemoval, directCommunicationPreference, identityTools } from './identity-tools.js'
-import { needsDocumentReview, read, search } from './lookup-tools.js'
-import { inkLookLabel, inkLookNames } from '../../../shared/ink-profile-look.js'
-import { fit, fitCompactChat, type Draft, type Message, type ToolCall } from './model.js'
+import { needsDocumentReview, queryFor, read, replayableSearch, search } from './lookup-tools.js'
+import { inkLookIds, inkLookLabel, inkLookNames, type InkLook } from '../../../shared/ink-profile-look.js'
+import { compositionContext, designStory, resolveStory, fit, fitRevision, fitCompactChat, type Draft, type Message, type ToolCall } from './model.js'
 import { personalTools } from './personal-tools.js'
 import { studioDiscovery, studioLookup } from './studio-tools.js'
 import { inkTool, permitsProjection, type ChatInput, type InkTool, type ToolContext, type ToolResult } from './tool-contract.js'
@@ -26,17 +28,22 @@ import type { RecordEntry } from './store.js'
 import { bindSync, memoryRead, stepError, toolSubject } from './run-trace.js'
 import { assistantMessage } from './message-tool.js'
 import { sourceFor } from './dialogue.js'
+import { normalizeAgentFinalText } from '../../../shared/agent-activity-title.js'
+import { titleOffer, workAction } from './activity-title.js'
 import { privateReceipt } from './history.js'
 import { recallable } from './archive.js'
-import { communicationContext } from './memory-context.js'
+import { communicationContext, compact } from './memory-context.js'
 import { customInstructionsStamp, hasCustomRule } from './custom-instructions.js'
 import { visibleNotes } from './memory.js'
 import { sendConversationalMessage } from './inbox.js'
 import { dialogueCopy, publicModelAnswer } from './conversation-copy.js'
-import { safeModelEmojiText } from './emoji-copy.js'
+import { hasInkEmojiAsset, safeModelEmojiText } from './emoji-copy.js'
 import { inkPresentation } from '../../../shared/ink-markup.js'
 
 export type ToolRuntime = {
+  isolatedText?: true
+  story?: { format: 'outline' | 'plot' | 'revision'; owner: string; turn: string; epoch: number; previous: string[]; body: Message[]; ending?: { actCount: number; finale: string } }
+  messagesComplete?: true
   quoteTargets?: string[]
   active?: string[]
   discussion?: DiscussionBinding
@@ -74,6 +81,9 @@ const groups = [...new Set(toolRegistry.map(t => t.group))]
 const core = ['assistant_profile_get', 'assistant_profile_update', 'assistant_look_update', 'user_address_preference_update']
 const taskModes = { watch: 'write', pause: 'confirm', resume: 'confirm', supplement: 'confirm' }
 function capability(name: string, ctx: ToolContext) {
+  if (name === 'assistant_contact_policy') return [name, 'confirm', '明确暂停全账号主动建议可用 paused 和 apply=true 直接生效；恢复联系和学习时段需确认。', '按聊天计量']
+  if (name === 'image_prepare') return [name, 'confirm', '普通插图不填intent或cover。书封新画或修改用generate，改上一张用previous。仅新画且明确换上用generate_apply。只讨论不调用。', '核实目标、费用与授权后可直接生图，不预告确认卡。']
+  if (name === 'cover_preview') return [name, 'confirm', '本轮明确应用指定图片时用 apply=true，核实作品、图片、版本与权限后可直接设置。', '不重新生图']
   if (name === 'style_study') return [name, 'confirm', '核验私人文笔和学习模型',
     '预览按聊天计量。确认学习后，平台模型可能消耗创作额度，自定义模型按服务商计费。', '不保证可撤销']
   if (name === 'studio_task_manage') return [name, taskModes, '核验本人指令和会话权限',
@@ -90,7 +100,7 @@ function capability(name: string, ctx: ToolContext) {
 }
 
 const catalog = inkTool('ink_tools', '目录',
-  '封面默认排版查 platform_help 的 writing，生图拟稿用 image_prepare 的 cover.design。只加载工具，不会执行。空参数列目录，names 传英文工具名，groups 传中文组名。下轮直接调用已加载的函数，勿重复加载。read 查询、write 直接写入、confirm 只发起本人确认。' +
+  '封面默认排版查 platform_help 的 writing，补充画面用 image_prepare 的 cover.design。只加载工具，不会执行。空参数列目录，names 传英文工具名，groups 传中文组名。下轮直接调用已加载的函数，勿重复加载。read 查询、write 直接写入、confirm 按工具核实授权；明确生成或应用且权限与费用许可已满足可直接做。' +
   '伙伴记忆是你自己的长期记忆，含用户的写作偏好和按作品区分的设定。创作偏好、创作区全局记忆仅供另一位写作助手使用。区分用户让谁记住、给谁改设置。' +
   groups.map(group => group + ' ' + toolRegistry.filter(t => t.group === group).map(t => t.definition.function.name).join(' ')).join('；'),
   z.strictObject({ groups: z.array(z.enum(['创作', ...groups])).max(3).optional(), names: z.array(z.string().max(64)).max(8).optional() }),
@@ -138,6 +148,9 @@ function combine(a: InkReply | undefined, b: InkReply): InkReply {
 function claimsEffect(text: string) {
   const copy = text.normalize('NFKC').replace(/[\s*_]/gu, '')
   if (/^(?:如果|假如|假设|倘若|要是|若是|例如|比如|是否|一旦)|[?？]$/u.test(copy)) return false
+  // An indirect question about the author's revisions is not a claim
+  // that the assistant changed the manuscript.
+  if (/^(?:我)?(?:还|也|挺)?想(?:听听|知道|看看).{0,30}被改成了什么样[。！!]?$/u.test(copy)) return false
   if (/完成了[^，。！？]{1,30}/u.test(copy) && !receiptSubjects.some(([pattern]) => pattern.test(copy)) && !/任务|操作|请求|修改|设置|更新|提交|生成|写入|保存/u.test(copy)) return false
   if (/^(?:他|她|它|他们|她们|那人|主人公|主角|故事里|小说中|文中|“|「|《)/u.test(copy)) return false
   if (/^(?:暂时|还|并|我)?(?:没有|没能|无法|未能|尚未|不能|还没)/u.test(copy)) return false
@@ -145,6 +158,42 @@ function claimsEffect(text: string) {
     return receiptSubjects.some(([pattern]) => pattern.test(copy))
   }
   return /(?:已经?|刚刚|刚才|成功|都给你|帮你).{0,15}(?:改成|改为|改回|更改|设为|换成|修改|更名|改好|调好|调整|撤销|恢复|准备好|设置|打开|关闭|执行|保存|添加|新建|创建|提交|交办|生成|派发|发送|发出|发布|完成|更新|记下|记住|删除|取消)|(?:改好|改完|改名|办好|设置好|搞定|完成|保存好|发好|弄好|成功|记住|改成|改为|提交|发出|更改|安排好)了|\b(?:done|completed|saved|updated|sent)\b/iu.test(copy)
+}
+
+// A comma or dash can separate a narrated verb from its subject. Only
+// resolve that omission inside one sentence with a third-person antecedent.
+// Never use this for a tool result, a request, or a change to a user setting.
+function narratedEffect(parts: string[], clauses: string[], index: number) {
+  const thirdPerson = /^(?:他|她|它|主人公|主角|故事里|小说中|文中)/u
+  const clause = clauses[index]
+  const explanation = !index && thirdPerson.test(clauses[1] ?? '') &&
+    /^[\p{Script=Han}]{2,8}(?:因此|由此|就此|至此)完成了$/u.test(clause)
+  if (!explanation && !clauses.slice(0, index).some(c => thirdPerson.test(c))) return false
+  const memory = /^(?:但|却|也|反而|还|又|仍然|只)记住了[\p{Script=Han}]{2,}/u.test(clause)
+  const passive = /^被改成了[\p{Script=Han}]{2,}/u.test(clause)
+  const conclusion = index < clauses.length - 1 && /^[\p{Script=Han}]{2,8}(?:就|便|才)已经完成$/u.test(clause)
+  // A character's quoted readiness describes a scene. Do not exclude
+  // arbitrary quotes or accept an assertion made alongside the quotation.
+  const aside = /^(?:才|就|会)?有[“「][^“”「」\n]*准备好了[”」]的[\p{Script=Han}]+[。.!！]?$/u.test(parts[index].trim())
+  if (!memory && !passive && !conclusion && !aside && !explanation) return false
+  const verb = memory ? '记住了' : passive ? '被改成了' : aside ? '准备好了' : explanation ? '完成了' : '已经完成'
+  if (claimsEffect(clause.replace(verb, ''))) return false
+  const sentence = clauses.join('，')
+  if (/小墨|系统|任务|操作|请求|指令|代办|处理|修改|设置|更新|提交|生成|写入|保存|删除|发送|发布|取消|执行|付费|扣费|转账|上传|下载|导出|创建|应用|记忆|设定|偏好|称呼|昵称|标题|名字/u.test(sentence)) return false
+  if (/(?:我|你|您)/u.test(aside ? clauses.filter((_, i) => i !== index).join('') : sentence)) return false
+  const subject = memory ? sentence.replace(/(?:但|却|也|反而|还|又|仍然|只)记住了/gu, '') : sentence
+  return !receiptSubjects.some(([pattern]) => pattern.test(subject))
+}
+
+// A table can define an expression from the author's own source.
+// For the effect check only, obscure the cited label to the left of "=".
+// The definition on the right and every neighbouring claim remain checked.
+function quotedDefinition(part: string, quotes: string[]) {
+  return part.replace(/(^|\|)[ \t]*(?:「([^」|\r\n]+)」|“([^”|\r\n]+)”|"([^"|\r\n]+)")(?=[ \t]*[=＝])/gu,
+    (raw, prefix: string, a?: string, b?: string, c?: string) => {
+      const label = (a ?? b ?? c ?? '').trim()
+      return label.length > 1 && quotes.some(source => source.includes(label)) ? prefix : raw
+    })
 }
 
 // Only inspect generated claims. These checks never authorize an action
@@ -207,8 +256,8 @@ function pendingConfirmations(entry: RecordEntry, now: number) {
   return pending
 }
 
-export function verifiedResponse(entry: RecordEntry, text: string, identity?: { name: string; look: 'ink' | 'fish' },
-  address?: string, now = Date.now(), books?: number, facts?: ReplyFacts) {
+export function verifiedReply(entry: RecordEntry, text: string, identity?: InkProfile,
+  address?: string, now = Date.now(), books?: number, facts?: ReplyFacts): InkReply {
   const profileFields = new Set<'name' | 'look'>()
   const results = new Map<string, keyof typeof states>()
   const steps = entry.tools?.steps ?? []
@@ -267,6 +316,10 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
   let correctedTaskHistory = false
   const privateProgress = entry.tools?.private && entry.tools.steps.some(step => step.name === 'studio_progress')
   const normalize = (value: string) => value.normalize('NFKC').replace(/[\s*「」“”『』_]/gu, '')
+  // Match formatted look labels (including “小启 · Qivi”) with the same
+  // whitespace handling as the clause. Nickname comparisons stay case-sensitive.
+  const matchesLook = (look: InkLook, value: string) => inkLookNames(look)
+    .some(label => normalize(label).toLowerCase() === value.toLowerCase())
   const sentences = text.split(/(?<=[。！？!?\n；;])/u)
   let incorrectCount = false
   let savedBody = false
@@ -274,13 +327,23 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
   let disputedRemoval = false
   let correctedReminder = false
   let correctedName = false
-  const safe = sentences.filter(sentence => {
+  const speechOnly = !attemptedWrite && !unresolved &&
+    steps.every(step => step.name === assistantMessage.definition.function.name)
+  const source = speechOnly && /[=＝]/u.test(text) ? entry.turn?.message : undefined
+  const quotes = source
+    ? maskAuthorQuotations(source).quoted.filter(q => q.closed && q.kind === 'quotation')
+      .map(q => source.slice(q.contentStart, q.contentEnd)) : []
+  const safe = sentences.filter((sentence, position) => {
     const copy = normalize(sentence)
     if (!copy) return true
     if (attemptedWrite && /\bcommit["']?[:=]["']?(?:ok|unknown|unchanged|superseded|failed)\b/iu.test(copy)) {
       if (memoryWrites) correctedMemory = true
       return false
     }
+    // A spending proposal has not reached the writing queue. Reject only
+    // unsupported delivery claims, never infer a request from model copy.
+    if (pending.has('studio_delegate') && !entry.delivery &&
+        /^(?:我|这项任务|任务)?(?:已经|已|刚刚|刚).{0,24}(?:交给|转交|派给|发给|交办|提交给)(?:了)?(?:妙笔|写作助手|创作助手)/u.test(copy)) return false
     if (resumeNotice(sentence, resume)) return true
     if (hasTaskHistory && exceedsTaskHistory(copy, pendingEmpty)) {
       correctedTaskHistory = true
@@ -310,7 +373,7 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
     }
     if (!memoryWrites && /(?:已|刚|成功).{0,12}(?:开启|打开|关掉|关闭|删除|清空|重开|保存).{0,6}(?:小墨|长期)?记忆/u.test(copy)) return false
     if (books !== undefined && /全库|共有|一共|作品总数|^\d+本作品/u.test(copy) &&
-        [...copy.matchAll(/(\d+)(?:本|部)(?:书|作品|小说)/gu)].some(match => Number(match[1]) !== books)) {
+        [...copy.matchAll(/(\d+)(?:本|部)(?:书|作品|小说|(?=[。!！]?$))/gu)].some(match => Number(match[1]) !== books)) {
       incorrectCount = true
       return false
     }
@@ -337,7 +400,14 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
     const assignments = parts.map(part => assignment(part, identity?.name, address, facts?.beforeName))
     for (const [index, clause] of clauses.entries()) {
       const field = assignments[index]
-      if (conflictsWithName(parts[index], identity?.name)) {
+      // A first-person narrator can introduce themselves inside a story.
+      // Only exempt the bare name in an embedded locative introduction.
+      // Every other clause, including any claim of a change, is still checked.
+      const narrator = index === 0 && !attemptedWrite && !unresolved && sentences.length > 1 &&
+        (position === 0 || sentences[position - 1].endsWith('\n')) &&
+        /^我叫[\p{Script=Han}·]{2,12}[，,]在[\p{Script=Han}]{3,28}[。！]/u.test(sentence.trim()) &&
+        !/小墨|墨域|助手|助理|用户|昵称|名字|名称|改名|设置|称呼|你|您|现在叫|以后叫|机器人|模型|AI/iu.test(sentence)
+      if (!narrator && conflictsWithName(parts[index], identity?.name)) {
         correctedName = true
         return false
       }
@@ -348,7 +418,18 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
       const addressClaim = /^(?:我|以后|从此|今后|就|会|私下|直接)*(?:叫你|称呼你)(?:为)?([^。！？!；;]+?)(?:了|啦|哦|呀|呢)?[。！？!；;]*$/u.exec(clause)
       if (addressClaim && (succeeded.size || unresolved) &&
           (!succeeded.has('user_address_preference_update') || !address || addressClaim[1] !== normalize(address))) return false
+      // Verify short appearance receipts only against a live appearance write.
+      // A matching nickname or another successful tool is insufficient.
+      const lookReceipt = /^(?:我|我的形象|形象)?(?:已经?|刚刚)?(?:切换[为成到]|换[为成上]|穿上)了?(.+?)(?:的形象)?(?:啦|了|哦|呀|呢)?[。!！；;]*$/u.exec(clause)?.[1]
+      const reportedLook = lookReceipt && inkLookIds.find(id => matchesLook(id, lookReceipt))
+      if (reportedLook) {
+        if (!profileFields.has('look') || !succeeded.has('assistant_look_update') ||
+            unresolvedTools.has('assistant_look_update') || identity?.look !== reportedLook) return false
+        continue
+      }
       if (!claimsEffect(clause)) continue
+      if (quotes.length && !claimsEffect(normalize(quotedDefinition(parts[index], quotes)))) continue
+      if (speechOnly && narratedEffect(parts, clauses, index)) continue
       // An elliptical acknowledgement may refer to its adjacent assertion.
       // Bind the entire pair to one committed field, never a substring or a
       // generic success elsewhere in the turn.
@@ -368,18 +449,18 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
         if (name && !profileFields.has('name') || look && !profileFields.has('look')) return false
         const value = /(?:改成|改为|换成|更名为)(?:了)?([^。！？!；;]+?)(?:了|啦|哦|呀|呢)?[。！？!；;]*$/u.exec(clause)?.[1]
         if (value && name && (!identity || value !== normalize(identity.name))) return false
-        if (value && look && (!identity || !inkLookNames(identity.look).includes(value))) return false
+        if (value && look && (!identity || !matchesLook(identity.look, value))) return false
       }
       if (!matches.length) {
         const value = /^(?:我|已|已经|刚刚)*(?:改成|改为|改回|换成|更名为)(?:了)?([^。！？!；;]+?)(?:了|啦|哦|呀|呢)?[。！？!；;]*$/u.exec(clause)?.[1]
         const committedName = profileFields.has('name') && succeeded.has('assistant_profile_update') && identity?.name && value === normalize(identity.name)
-        const committedLook = profileFields.has('look') && succeeded.has('assistant_look_update') && identity && value && inkLookNames(identity.look).includes(value)
+        const committedLook = profileFields.has('look') && succeeded.has('assistant_look_update') && identity && value && matchesLook(identity.look, value)
         if (unresolved || !committedName && !committedLook) return false
       }
     }
     return true
   })
-  if (safe.length === sentences.length) return text
+  if (safe.length === sentences.length) return { text }
   const identityLines = paired && address && identity && !unresolved ? confirmedIdentity(identity.name, address) : []
   const reported = new Set<string>(safe.flatMap(sentence => sentence.split(/[,，]|(?<=了)[:：]|[—–]{1,2}/u)
     .map(part => assignment(part, identity?.name, address, facts?.beforeName)).flatMap(field => field ? [field] : [])))
@@ -436,22 +517,45 @@ export function verifiedResponse(entry: RecordEntry, text: string, identity?: { 
   if (disputedRemoval && !memory?.removed.length && !steps.some(s => s.name === 'assistant_memory_forget')) {
     lines.push('删除记忆 · 无回执')
   }
-  const answer = [...identityLines, safe.join('').trim(), incorrectCount && '全库作品 ' + books + ' 本',
+  const prose = safe.join('').trim()
+  const statusText = [...identityLines, incorrectCount && '全库作品 ' + books + ' 本',
     ...new Set(lines)].filter(Boolean).join('\n')
-  return answer || (entry.tools?.presentation?.component || entry.tools?.presentation?.text ? '' : '操作结果 · 无成功回执')
+  if (prose) return { text: prose, ...(statusText && { statusText }) }
+  if (statusText) return { text: statusText, status: true }
+  return entry.tools?.presentation?.component || entry.tools?.presentation?.text ? { text: '' } : { text: '操作结果 · 无成功回执', status: true }
+}
+
+export function verifiedResponse(...args: Parameters<typeof verifiedReply>) {
+  const reply = verifiedReply(...args)
+  return [reply.text, reply.statusText].filter(Boolean).join('\n')
+}
+
+// A tool's visible receipt belongs to its effect. Do not present it as
+// words chosen by the model, including when the model also sent prose.
+function withReceipt(generated: InkReply, effects: InkReply): InkReply {
+  const combined = combine(generated, effects)
+  const statusText = [generated.statusText, generated.status && generated.text, effects.statusText, effects.text]
+    .filter(Boolean).join('\n\n')
+  if (!statusText) return combined
+  if (generated.text && !generated.status) {
+    delete combined.status
+    return { ...combined, text: generated.text, statusText }
+  }
+  delete combined.statusText
+  return { ...combined, text: statusText, status: true }
 }
 
 export function presentTools(entry: RecordEntry, generated: InkReply, transportFailure = false): InkReply {
   const effects = entry.tools?.presentation
   // A sealed offer carries only the server's receipt. Never merge prose,
   // suggestions or reactions from the model that wrote the letter.
-  if (entry.actionOffer?.action.kind === 'letter') return effects ?? { text: '', delivery: 'unanswered' }
+  if (entry.actionOffer?.action.kind === 'letter') return effects ? withReceipt({ text: '' }, effects) : { text: '', delivery: 'unanswered' }
   if (!effects) return generated
   if (transportFailure) return { ...generated,
     ...(effects.memoryChanged && { memoryChanged: true }),
     ...(!entry.tools?.private && effects.component?.kind === 'action' && entry.actionOffer && { component: effects.component }),
   }
-  if (generated.delivery && (effects.text || effects.component)) return effects
+  if (generated.delivery && (effects.text || effects.component)) return withReceipt({ text: '' }, effects)
   const narration = entry.tools?.bookNarration
   // Only committed direct book metadata receipts are supplemental. Preserve
   // actual effects and every other notice, not an inferred match between words
@@ -462,9 +566,9 @@ export function presentTools(entry: RecordEntry, generated: InkReply, transportF
       const book = link.kind === 'book' && effects.bookEffects?.find(effect => effect.novelId === link.novelId && effect.title === link.title)
       return book && book.genre ? { ...link, label: (link.label ?? '打开《' + book.title + '》') + ' · ' + book.genre } : link
     })
-    return combine(generated, { ...effects, text: narration.required, links })
+    return withReceipt(generated, { ...effects, text: narration.required, links })
   }
-  return combine(generated, effects)
+  return withReceipt(generated, effects)
 }
 
 function operationKey(name: string, args: unknown) {
@@ -474,7 +578,7 @@ function operationKey(name: string, args: unknown) {
 }
 
 const invalid = (error: string): ToolResult => ({ status: 'failed', data: { error } })
-async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permitted: boolean): Promise<ToolResult & { reused?: true }> {
+async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permitted: boolean, more?: string[]): Promise<ToolResult & { reused?: true }> {
   const { name, arguments: args } = call.function
   const { tx, studio, owner, entry, now, runtime } = ctx
   if (!allowed.has(name)) return invalid('tool_not_loaded')
@@ -484,10 +588,11 @@ async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permi
   try { raw = JSON.parse(args) } catch { return invalid('invalid_json') }
   if (name === assistantMessage.definition.function.name) {
     if (!ctx.receiptRequest || !runtime || runtime.privateOnly || !entry.chatBubbles || entry.hidden ||
+        tx.account.latestAuthorTurn && tx.account.latestAuthorTurn !== entry.turn.id ||
         entry.phase !== 'pending' || entry.epoch !== tx.account.epoch || entry.version !== tx.account.version ||
-        disclosureScope(runtime.action.text) !== 'normal') return invalid('receipt_required')
+        disclosureScope(runtime.action.text) !== 'normal' && !(runtime.isolatedText && entry.noArchive)) return invalid('receipt_required')
     const input = assistantMessage.normalize(raw) as { text: string; replyToTurnId?: string; quickReplies?: string[] } | undefined
-    if (!input || containsCredential(input.text) || input.quickReplies?.some(containsCredential)) return invalid('invalid_arguments')
+    if (!input || input.quickReplies?.some(containsCredential)) return invalid('invalid_arguments')
     let quoted: RecordEntry | undefined
     if (input.replyToTurnId) {
       const id = input.replyToTurnId
@@ -498,8 +603,6 @@ async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permi
           (id !== entry.turn.id && !recallable(tx.account, source.row, entry.scope))) return invalid('quote_not_available')
       quoted = source.row
     }
-    const candidate = inkPresentation(dialogueCopy(input.text)).text
-    if (!candidate.trim()) return invalid('invalid_arguments')
     const projection = runtime.projection?.owner === owner && runtime.projection.turn === entry.turn.id &&
       runtime.projection.epoch === entry.epoch && runtime.projection.version === tx.account.version ? runtime.projection : undefined
     const facts = finalFacts(entry, tx.account, now, projection)
@@ -507,10 +610,20 @@ async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permi
     const verifiedAddress = facts.memory?.enabled && address?.owner === owner && address.turn === entry.turn.id &&
       address.epoch === entry.epoch && address.version === tx.account.version &&
       address.ticket === tx.account.syncReceipt?.memory && facts.live?.notes.includes(address.index) ? address.value : undefined
-    const verified = verifiedResponse(entry, candidate, tx.account.profile ?? undefined, verifiedAddress, now, projection?.books, facts)
-    if (verified !== candidate) return invalid('unverified_message')
-    const text = publicModelAnswer(runtime.action.text, candidate, tx.account.profile?.name, ctx.prior?.turn.message?.slice(-200))
-    if (text !== candidate) return invalid('unverified_message')
+    // The model, never punctuation or a timer, supplies each complete
+    // message. Check every part before journaling any of this one action.
+    const texts: string[] = []
+    for (const rawText of [input.text, ...(more ?? [])]) {
+      if (containsCredential(rawText)) return invalid('invalid_arguments')
+      // A misplaced heading must not become speech or name a task from
+      // its arguments. The remaining body still passes every fact check.
+      const candidate = inkPresentation(dialogueCopy(normalizeAgentFinalText(rawText))).text
+      if (!candidate.trim()) return invalid('invalid_arguments')
+      const verified = verifiedResponse(entry, candidate, tx.account.profile ?? undefined, verifiedAddress, now, projection?.books, facts)
+      if (verified !== candidate || publicModelAnswer(runtime.action.text, candidate, tx.account.profile?.name,
+          ctx.prior?.turn.message?.slice(-200)) !== candidate) return invalid('unverified_message')
+      texts.push(safeModelEmojiText(candidate))
+    }
     // Each visible choice is just future user-authored chat text, not an
     // operation grant. Apply the same private-content boundary as the message.
     const choices = input.quickReplies
@@ -520,8 +633,17 @@ async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permi
       return invalid('unverified_message')
     }
     const visibleChoices = choices && [...new Set(choices.map(safeModelEmojiText))].filter(label => label.length <= 80)
-    const id = await sendConversationalMessage(tx, entry, ctx.receiptRequest, call.id, { text: safeModelEmojiText(text), ...(visibleChoices?.length && { quickReplies: visibleChoices }) }, now, quoted)
-    return { data: { delivered: true, messageId: id } }
+    const ids = new Set<string>()
+    for (const [index, text] of texts.entries()) {
+      // Preserve the original call key for legacy messages. Extra parts
+      // have stable sub-keys within this one receipt, never new purchases.
+      const key = index ? JSON.stringify([call.id, index]) : call.id
+      ids.add(await sendConversationalMessage(tx, entry, ctx.receiptRequest, key, {
+        text, ...(hasInkEmojiAsset(text) && { sticker: true }), ...(visibleChoices?.length && { quickReplies: visibleChoices }),
+      }, now, quoted))
+    }
+    const [messageId, ...additionalIds] = ids
+    return { data: { delivered: true, messageId, ...(additionalIds.length && { additionalIds }) } }
   }
   if (name === 'ink_find') {
     if (raw && typeof raw === 'object' && 'area' in raw && raw.area === 'history' &&
@@ -668,9 +790,127 @@ function independentOfDiscussion(call: ToolCall, text: string) {
     (name === 'assistant_profile_update' && args.name === '小墨' || suppliedText(text, args.name))
 }
 
+type ToolBase = Omit<ToolContext, 'action' | 'prior' | 'runtime' | 'upload'>
+
+// Only an independent prefix can speak before the rest of a receipt.
+// Never peel a message out of a sealed letter (even a malformed one),
+// an identity review, a private projection or a batch with ambiguous IDs.
+function independentBatch(draft: Draft, calls: ToolCall[]) {
+  const runtime = draft.runtime
+  const name = assistantMessage.definition.function.name
+  if (!runtime?.action.text || runtime.review || runtime.privateOnly || runtime.discussionWithdrawn ||
+      calls.length > 8 || !calls.some(c => c.function.name !== name) ||
+      draft.messages.filter(m => m.tool_calls?.length).length >= 8 || disclosureScope(runtime.action.text) !== 'normal') return false
+  const allowed = new Set(draft.tools?.map(t => t.function.name))
+  const ids = new Set(draft.messages.flatMap(m => m.tool_calls?.map(c => c.id) ?? []))
+  for (const call of calls) {
+    if (!allowed.has(call.function.name) || call.function.name === letterName ||
+        containsCredential(call.function.arguments) || ids.has(call.id)) return false
+    ids.add(call.id)
+  }
+  return true
+}
+
+export function hasLeadingMessage(draft: Draft, calls: ToolCall[]) {
+  return calls[0]?.function.name === assistantMessage.definition.function.name && independentBatch(draft, calls)
+}
+
+// Show only the first independently checkable read. A later call may depend
+// on earlier results, an approval, a restricted projection or a review.
+const stageableReads = new Set(['account_books_count', 'chapter_read', 'assistant_tasks', 'assistant_memory_find', 'ink_find'])
+
+function startingRead(calls: ToolCall[]) {
+  const reads = calls.filter(c => c.function.name !== assistantMessage.definition.function.name)
+  return reads.length === 1 && stageableReads.has(reads[0].function.name) ? reads[0] : undefined
+}
+
+// Stage only unambiguous reads. Execution still revalidates the live rights,
+// target and arguments after this transaction, including on reconnect.
+async function admittedRead(ctx: ToolContext, call: ToolCall) {
+  const { studio, owner, action, entry } = ctx
+  const { name, arguments: raw } = call.function
+  if (entry.tools?.steps.some(s => s.state === 'unknown')) return
+  let args
+  try { args = JSON.parse(raw || '{}') } catch { return }
+  let required: string[] = []
+  if (name === 'ink_find') {
+    if (!replayableSearch(call) || args.area === 'task_history' || args.choice || args.view || args.item) return
+    if (args.area === 'history') {
+      if (stillClosed(ctx) || args.book || args.session || args.current || args.titleOnly || !(args.keyword?.length >= 2)) return
+    } else {
+      const query = queryFor(args, undefined, action)
+      if (!query || query.novelId && !await studio.hasBook(owner, query.novelId)) return
+      required = queryReadTools(query)
+    }
+  } else {
+    const tool = byName.get(name)
+    if (tool?.kind !== 'read' || !tool.normalize(args)) return
+    if (name === 'account_books_count') required = ['account_novels']
+    if (name === 'assistant_memory_find' && (stillClosed(ctx) || args.book)) return
+    if (name === 'chapter_read') {
+      if (withoutWorkspace(action.text) || args.selection || args.book && args.current ||
+          args.current && (!action.novelId || !await studio.hasBook(owner, action.novelId))) return
+      required = [args.titleOnly || metadataOnly(action.text) ? 'chapter_list_summaries' : 'chapter_read']
+      if (!args.current) required.push('account_novels')
+    }
+  }
+  if (required.length && !await studio.accountAllowed(owner, required)) return
+  return workFor(name, raw, 'ok')
+}
+
+type ForegroundStage = 'message' | 'read'
+
+// A reply based solely on the current conversation does not depend on
+// permission to do a subsequent lookup. Commit it before even admitting
+// that read. The real tool still checks permission again on execution.
+export function foregroundStages(draft: Draft, calls: ToolCall[]): ForegroundStage[] {
+  if (!independentBatch(draft, calls)) return []
+  const stages: ForegroundStage[] = []
+  if (calls[0]?.function.name === assistantMessage.definition.function.name) stages.push('message')
+  if (startingRead(calls)) stages.push('read')
+  return stages
+}
+
+// Each stage revalidates its own live context and the entire batch.
+// No sibling tool runs here. The ordinary journal still records each call
+// under the same receipt and recovers an already delivered message by ID.
+export async function publishForeground(stage: ForegroundStage, base: ToolBase, draft: Draft, calls: ToolCall[]) {
+  const { runtime } = draft
+  const { entry, tx, studio, owner, now } = base
+  if (!runtime || !foregroundStages(draft, calls).includes(stage) || runtime.version !== tx.account.version ||
+      entry.tools?.private || entry.actionOffer?.action.kind === 'letter' ||
+      runtime.memory && (runtime.memory.owner !== owner || runtime.memory.epoch !== entry.epoch || runtime.memory.turn !== entry.turn.id) ||
+      runtime.deviceBound && (!base.deviceDispatch || base.deviceDispatch.owner !== owner ||
+        base.deviceDispatch.epoch !== entry.epoch || base.deviceDispatch.turn !== entry.turn.id) ||
+      runtime.discussion && !await liveDiscussion(tx, studio, owner, runtime.discussion, now)) return
+  const latest = await tx.latestVisibleId()
+  if (latest && latest !== entry.turn.id && (await tx.entry(latest))?.modelMessageOf !== entry.turn.id) return
+  const prior = runtime.prior && !entry.tools?.memoryState?.closed ? await tx.entry(runtime.prior) : undefined
+  const ctx: ToolContext = { ...base, runtime, action: runtime.action, prior: prior ?? undefined }
+  if (stage === 'message') {
+    const allowed = new Set([assistantMessage.definition.function.name])
+    for (const call of calls) {
+      if (!allowed.has(call.function.name)) break
+      const result = await run(ctx, call, allowed, true)
+      if (result.status === 'failed') break
+    }
+    if (entry.sentMessages) await tx.save(entry)
+    return
+  }
+  const call = startingRead(calls)
+  const work = call && !entry.privateReceipt && !entry.accountContext && tx.account.latestAuthorTurn === entry.turn.id
+    ? await admittedRead(ctx, call) : undefined
+  const title = work && workAction(entry, work, draft.activityTitle)
+  if (work && (entry.work !== work || entry.workTitle !== title)) {
+    entry.work = work
+    entry.workTitle = title
+    await tx.save(entry)
+  }
+}
+
 // Every call is made under the original owner lock and a settled provider
 // receipt. The next request can leave only after the transaction commits.
-export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' | 'runtime' | 'upload'>,
+export async function continueTools(base: ToolBase,
   draft: Draft, calls: ToolCall[], available: number): Promise<Draft | null> {
   const { entry, tx, now } = base
   if (entry.actionOffer?.action.kind === 'letter') return null
@@ -688,11 +928,17 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
   }
   const { runtime } = draft
   const round = draft.messages.filter(m => m.tool_calls?.length).length + 1
-  if (!runtime?.action.text || !available || round > 8 || !calls.length || calls.length > 8) return null
+  if (!runtime?.action.text || round > 8 || !calls.length || calls.length > 8) return null
+  // There is no further purchase to authorize for text already supplied
+  // in the paid response. Keep all ordinary call and delivery checks.
+  if (!available && !runtime.story && !calls.every(c => c.function.name === assistantMessage.definition.function.name)) return null
   if (runtime.deviceBound && (!base.deviceDispatch || base.deviceDispatch.owner !== base.owner ||
       base.deviceDispatch.epoch !== entry.epoch || base.deviceDispatch.turn !== entry.turn.id)) return null
   const scope = disclosureScope(runtime.action.text)
   if (scope !== 'normal' && runtime.discussion) return null
+  const isolatedText = scope === 'none' && runtime.isolatedText && entry.noArchive && entry.chatBubbles &&
+    !entry.accountContext && !entry.scope && !runtime.prior && !runtime.privateOnly && !runtime.review &&
+    !draft.image && !runtime.originals && !runtime.quoteTargets && !entry.dependencies && !entry.contextRefs
   // This also runs after restoring a nested review's original draft. A
   // provider can have been in flight when the source changed or expired.
   if (runtime.discussion && !await liveDiscussion(tx, base.studio, base.owner, runtime.discussion, now)) {
@@ -702,6 +948,26 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
   }
   if (runtime.discussionWithdrawn && ![...draft.messages.flatMap(m => m.tool_calls ?? []), ...calls]
     .every(call => independentOfDiscussion(call, runtime.action.text))) return null
+  if (runtime.story) {
+    const { format, owner, turn, epoch, previous, body, ending } = runtime.story
+    delete runtime.story
+    const call = calls[0]
+    if (calls.length !== 1 || previous.includes(call.id) || draft.tools?.length !== 1 ||
+        draft.tools[0].function.name !== call.function.name || owner !== base.owner || entry.epoch !== epoch ||
+        epoch !== tx.account.epoch || turn !== entry.turn.id || tx.account.latestAuthorTurn !== turn ||
+        entry.hidden || entry.phase !== 'pending' || runtime.privateOnly || runtime.discussionWithdrawn || scope !== 'normal' && !isolatedText) return null
+    const next = resolveStory(body, call, draft.tariff, available, draft.studioFigures, format, ending)
+    if (next && 'text' in next) {
+      entry.accepted = next.text
+      return null
+    }
+    if (next?.ending) {
+      entry.work = 'outline'
+      entry.workTitle = workAction(entry, entry.work, draft.activityTitle)
+      runtime.story = { format, owner, turn, epoch, previous: [...previous, call.id], body, ending: next.ending }
+    }
+    return next && { ...next.draft, runtime, studioFigures: draft.studioFigures }
+  }
   const ids = new Set(draft.messages.flatMap(m => m.tool_calls?.map(c => c.id) ?? []))
   for (const call of calls) {
     if (ids.has(call.id)) return null
@@ -737,6 +1003,13 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     const tool = name === 'ink_tools' ? catalog : byName.get(name)
     let args: unknown
     try { args = tool?.normalize(JSON.parse(raw)) } catch { return false }
+    // A projected message must stand on its own and use only the
+    // current turn. Mixed batches, historical quotes and choices stay
+    // ineligible; the public classification cannot override this limit.
+    if (name === assistantMessage.definition.function.name) {
+      return !!isolatedText && calls.length === 1 && !draft.messages.some(m => m.tool_calls?.length || m.role === 'tool') &&
+        !!args && typeof args === 'object' && !('replyToTurnId' in args) && !('quickReplies' in args)
+    }
     return permitsProjection(scope, name, tool?.source ?? 'workspace', args)
   })
   if (!sealed && scope !== 'normal') {
@@ -826,6 +1099,10 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     priorAddress.ticket === tx.account.syncReceipt?.memory && priorChanges?.notes.includes(priorAddress.index) &&
     addressValue(tx.account, entry, runtime.memory, priorAddress.index) === priorAddress.value ? priorAddress : undefined
   let figures = draft.studioFigures
+  // A single label cannot identify one of several different operations.
+  const title = !runtime.privateOnly && !runtime.discussionWithdrawn && !sealed &&
+    calls.filter(c => c.function.name !== assistantMessage.definition.function.name).length <= 1
+    ? draft.activityTitle : undefined
   const reads = new Map<string, ToolResult>()
   const writes: { call: string; step: typeof ledger.steps[number]; surface: 'profile' | 'memory'; matches: () => boolean }[] = []
   const observations = new Map<string, string>()
@@ -838,6 +1115,8 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     const eligible = permitted.includes(call)
     const previousNotes = eligible && name === 'assistant_memory_save' && !stillClosed(ctx) ? new Set(tx.account.notes.map(n => n.id)) : undefined
     const beforeHistory = entry.historyQuery
+    const beforeOffer = entry.actionOffer
+    const beforeStudio = entry.studioOffer
     const cached = name === 'ink_find' && reads.has(key)
     const started = performance.now()
     let redundant = false
@@ -846,7 +1125,7 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     }
     const result: ToolResult & { reused?: true } = sealed && !eligible ? invalid('incompatible_context') :
       redundant ? { unchanged: true as const, data: { changed: false, reason: '本轮同一长期设定由说明工具维护，以该工具回执为准。' } } :
-      cached ? { ...reads.get(key)!, reused: true } : await run(ctx, call, allowed, eligible)
+      cached ? { ...reads.get(key)!, reused: true } : await run(ctx, call, allowed, eligible, draft.composition?.more)
     const durationMs = Math.round(performance.now() - started)
     // A previously successful view or ordinal may no longer be eligible.
     if (beforeHistory !== entry.historyQuery) reads.clear()
@@ -856,7 +1135,17 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
         eligible && name === 'assistant_memory_forget' && result.status === 'failed') changedAt = call.id
     if (result.device && !runtime.device) runtime.device = { plan: result.device, call: call.id }
     const status = result.status ?? 'ok'
-    if (name !== assistantMessage.definition.function.name) entry.work = workFor(name, call.function.arguments, status) ?? entry.work
+    if (name !== assistantMessage.definition.function.name) {
+      const work = workFor(name, call.function.arguments, status)
+      if (work) entry.work = work
+      entry.workTitle = work && status === 'ok' ? workAction(entry, work, title) : undefined
+      if (title && entry.actionOffer && entry.actionOffer !== beforeOffer && status === 'pending') {
+        titleOffer(entry, entry.actionOffer, title)
+      }
+      if (title && entry.studioOffer && entry.studioOffer !== beforeStudio && status === 'pending') {
+        entry.studioOffer.workTitle = workAction(entry, 'assigning', title)
+      }
+    }
     const targets = runtime.targets ??= new Map()
     let targetKey = name
     let input: unknown
@@ -879,6 +1168,9 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
         ...(result.profileFields && { profileFields: result.profileFields }) }
       // Classify the authorized projection actually returned. The model's
       // arguments may have been narrowed (e.g. title-only disclosure).
+      if (safeName === 'assistant_memory_find' && status === 'ok' && input && typeof input === 'object' &&
+          'book' in input && typeof input.book === 'string' && input.book.trim() &&
+          Array.isArray(result.data) && result.data.length === 0) step.emptyBookMemory = true
       if (safeName === 'chapter_read' && status === 'ok' && result.data && typeof result.data === 'object') {
         const data = result.data
         if ('selection' in data && typeof data.selection === 'string' && data.selection.length) step.reading = 'selection'
@@ -976,13 +1268,21 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     if ((name === 'account_usage_get' || name === 'assistant_usage_get') && result.data && typeof result.data === 'object') {
       figures = { ...figures, ...result.data }
     }
-    const disposition = name === 'ink_tools' ? '仅查询工具目录，未执行业务操作。' :
-      status === 'failed' && core.includes(name) ? '本次身份操作失败，没有生成确认卡。不得声称点击即可生效。' :
-        status === 'failed' && name === 'reset_card_preview' ? '仅使用重置卡的预览失败，未用卡。已有查询结果仍有效。' : undefined
+    const disposition = name === 'studio_delegate' && status === 'pending' ? '尚未交办或入队。只说明还缺什么，不得声称已交给写作助手。' :
+      name === 'ink_tools' ? '仅查询工具目录，未执行业务操作。' :
+        status === 'failed' && core.includes(name) ? '本次身份操作失败，没有生成确认卡。不得声称点击即可生效。' :
+          status === 'failed' && name === 'reset_card_preview' ? '仅使用重置卡的预览失败，未用卡。已有查询结果仍有效。' : undefined
     let content = JSON.stringify({ status, data: result.data, ...(disposition && { disposition }),
       ...(result.unchanged && { commit: 'unchanged' }) })
     if (containsCredential(content) || Buffer.byteLength(content) > 12000) {
       content = JSON.stringify({ status, details: '结果未展示，请缩小查询范围或使用受保护的站内回执。' })
+    } else if (name === 'ink_find' && status === 'ok' && result.data && typeof result.data === 'object' &&
+        '助理原文' in result.data && typeof result.data.助理原文 === 'string' && result.data.助理原文.length > 430) {
+      // A scoped history read can return the same draft verbatim. Retain the
+      // full tool receipt and restore the compact historical copy only then.
+      const original = result.data.助理原文
+      const previous = messages.find(m => m.role === 'assistant' && !m.tool_calls && m.content === original)
+      if (previous) previous.content = '[回复摘录]' + compact(original, 424)
     }
     // Only compare successive observations after performing the reads.
     // New matching records or actual writes are progress even on identical calls.
@@ -994,7 +1294,7 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
   }
   if (sealed) {
     if (!entry.preparedLetter) {
-      ledger.presentation = combine(ledger.presentation, { text: '定时信件 · 准备失败，未安排投递' })
+      ledger.presentation = combine(ledger.presentation, { text: '定时信件 · 准备失败，未安排投递', status: true })
     }
     return null
   }
@@ -1143,8 +1443,87 @@ export async function continueTools(base: Omit<ToolContext, 'action' | 'prior' |
     const last = messages.at(-1)!
     last.content = JSON.stringify({ ...JSON.parse(last.content), notice: '重复请求没有新结果。请换用不同方法或说明尚未完成的部分。' })
   }
-  const tools = round < 8 && runtime.repeats < 2 ? nativeTools(runtime.loaded, runtime.privateOnly) : undefined
-  const next = fit(messages, draft.tariff, available, draft.image, tools) ??
+  // A complete original order plus its single, actionable price card
+  // already explains the hand-off. Avoid a paid paraphrase of that card.
+  // Keep the next round for mixed tasks, partial orders and any failures.
+  const offer = entry.actionOffer?.action
+  const completeOrder = offer?.kind === 'submit' && offer.delivery.mode === 'delegate'
+    ? offer.delivery.prompt === entry.turn.message : offer?.kind === 'draw' && !offer.purchase && !offer.direction &&
+      offer.draw.prompt === entry.turn.message
+  if (completeOrder && entry.sentMessages && !entry.studioOffer && !ledger.additional?.length && !ledger.cards?.length &&
+      ledger.presentation?.component?.kind === 'action' && ledger.steps.filter(s => s.state === 'pending').length === 1 &&
+      ledger.steps.every(s => s.state === 'pending' ? ['studio_delegate', 'image_prepare'].includes(s.name) :
+        s.state === 'ok' && ['assistant_message_send', 'ink_tools', 'workspace_context'].includes(s.name))) {
+    // An earlier, separate progress message may just be about finding a
+    // session. Only the exact message paired with this order can carry its link.
+    if (offer?.kind === 'draw') {
+      runtime.messagesComplete = true
+      return null
+    }
+    if (calls.length === 2 && calls[0].function.name === 'assistant_message_send' &&
+        calls[1].function.name === 'studio_delegate' && entry.actionOffer) {
+      const id = JSON.parse(messages.at(-2)!.content).data?.messageId
+      const speech = typeof id === 'string' && Object.values(entry.sentMessageIds ?? {}).includes(id) && await tx.entry(id)
+      if (speech && speech.modelMessageOf === entry.turn.id && !speech.hidden && speech.epoch === entry.epoch &&
+          speech.turn.reply.text.trim() && !speech.turn.reply.sticker && !speech.turn.reply.status) {
+        entry.actionOffer.speechId = id
+        runtime.messagesComplete = true
+        return null
+      }
+    }
+  }
+  // Only an explicitly final, wholly delivered batch can finish without
+  // another provider call. Never strand an action, failure or open question.
+  if (calls.every(c => c.function.name === assistantMessage.definition.function.name) &&
+      messages.slice(-calls.length).every(m => JSON.parse(m.content).data?.delivered) &&
+      JSON.parse(calls.at(-1)!.function.arguments).finish === true) {
+    runtime.messagesComplete = true
+    return null
+  }
+  if (!available) return null
+  // The model can explicitly hand an already scoped, purely textual
+  // deliverable to the next turn. A mixed or rejected batch cannot opt out
+  // of discovery, review or normal tool reconciliation.
+  const compose = calls.length === 1 && calls[0].function.name === assistantMessage.definition.function.name &&
+    JSON.parse(messages.at(-1)!.content).data?.delivered === true &&
+    JSON.parse(calls[0].function.arguments).compose === true
+  if (compose) {
+    const format = draft.composition?.format
+    entry.work = format === 'plot' || format === 'outline' ? 'outline' : format === 'table' ? 'materials' : 'composing'
+    entry.workTitle = workAction(entry, entry.work, title)
+  }
+  let context = messages
+  if (compose && draft.composition) {
+    const { messageId, additionalIds = [] } = JSON.parse(messages.at(-1)!.content).data
+    const opening: string[] = []
+    for (const id of [messageId, ...additionalIds]) {
+      const speech = typeof id === 'string' && Object.values(entry.sentMessageIds ?? {}).includes(id) && await tx.entry(id)
+      if (!speech || speech.hidden || speech.modelMessageOf !== entry.turn.id || speech.epoch !== entry.epoch ||
+          speech.turn.reply.status || !speech.turn.reply.text) return null
+      opening.push(speech.turn.reply.text)
+    }
+    context = compositionContext(messages, draft.composition, opening.length === 1 ? opening[0] : opening)
+    const { format } = draft.composition
+    if ((format === 'plot' || format === 'outline') && context !== messages && !draft.image && (scope === 'normal' || isolatedText) &&
+        !runtime.privateOnly && !runtime.discussionWithdrawn && tx.account.latestAuthorTurn === entry.turn.id) {
+      const design = designStory(context, draft.tariff, available, format)
+      if (design) {
+        runtime.story = { format, owner: base.owner, turn: entry.turn.id, epoch: entry.epoch, previous: [calls[0].id], body: context }
+        return { ...design, runtime, studioFigures: figures }
+      }
+    }
+  }
+  const tools = !compose && round < 8 && runtime.repeats < 2 ? nativeTools(runtime.loaded, runtime.privateOnly) : undefined
+  if (compose && context !== messages && !draft.image && draft.composition?.format === 'text') {
+    const eligible = (scope === 'normal' || isolatedText) && !runtime.privateOnly && !runtime.discussionWithdrawn &&
+      tx.account.latestAuthorTurn === entry.turn.id
+    const revision = fitRevision(context, draft.tariff, available, !!eligible)
+    if (revision?.tools) {
+      runtime.story = { format: 'revision', owner: base.owner, turn: entry.turn.id, epoch: entry.epoch, previous: [calls[0].id], body: context }
+    }
+    return revision && { ...revision, runtime, studioFigures: figures }
+  }
+  const next = fit(context, draft.tariff, available, draft.image, tools, compose ? 'compose' : undefined) ??
     (tools && !runtime.privateOnly ? fitCompactChat(messages, draft.tariff, available, draft.image, tools.filter(t => runtime.loaded?.includes(t.function.name))) : null)
   return next && { ...next, runtime, studioFigures: figures }
 }

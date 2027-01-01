@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useNavigationType } from 'react-router-dom'
-import { usePocketViewport } from '@/lib/handheld'
+import { usePocketViewport, useFoldLayout } from '@/lib/handheld'
 import { useAndroidStudioSurface } from './mobile/use-android-studio-surface'
 import { useStudioPresence } from './components/use-studio-presence'
-import { animatePocketEntrance, cancelPocketEntrance, useNativePocketSwipe, type PocketSwipeDirection } from './components/use-pocket-adjacent-swipe'
+import { animatePocketEntrance, cancelPocketEntrance, usePocketSwipe, type PocketSwipeDirection } from './components/use-pocket-adjacent-swipe'
 
 export const tabs=[['assistant','工作台','House'],['editor','写作','PenLine'],['ink','小墨','Ink'],['tools','更多','LayoutGrid']] as const
 type Tab=typeof tabs[number][0]
@@ -26,6 +26,7 @@ function saveVisit(key:string,state:PocketHistory|null){
 type Options={owner?:string;agentUnread?:boolean;view:string;select:(view:'assistant'|'editor')=>void;ink?:Ink|null;drawer:boolean;menu:(open:boolean)=>void;settings:boolean; adjacentBlocked?:boolean}
 export function usePocketNavigation({owner="guest",agentUnread=false,view,select,ink,drawer,menu,settings,adjacentBlocked=false}:Options){
  const phone=usePocketViewport()
+ const rail=useFoldLayout()
  const location=useLocation()
  const historyKey=JSON.stringify([owner,location.key,location.pathname,location.search,location.hash])
  const pop=useNavigationType()==='POP'
@@ -45,13 +46,13 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
  const [index,setIndex]=useState(false)
  const [directTool,setDirectTool]=useState(false)
  const content=useRef<HTMLDivElement|null>(null)
- const nativeAdjacent=useNativePocketSwipe()
- const adjacentEnabled=phone&&!!ink&&nativeAdjacent&&(view==="assistant"||view==="editor")&&(!page||page==="tools")
+ const swipePanes=usePocketSwipe()&&phone
+ const adjacentEnabled=swipePanes&&!!ink&&(view==="assistant"||view==="editor")&&(!page||page==="tools")
  // Once open, the original overlay drawer owns touch gestures across tabs.
  useDrawerGesture(phone&&!adjacentEnabled,drawer,menu,settings||(!drawer&&(!!ink?.full||page==="detail")))
  const route=phone&&page
  const visible=route==='tools'||route==='manage'||route==='metadata'
- // Native tools stay mounted in their own plane. Retaining the same pane
+ // Swipeable tools stay mounted in their own plane. Retaining the same pane
  // for an overlay exit would synchronously render the entire studio again.
  const overlay=useStudioPresence<Pane>(!adjacentEnabled&&visible ? route : null,175)
  const live=adjacentEnabled?{rendered:visible?route:null,phase:visible?'open' as const:'closing' as const}:overlay
@@ -158,8 +159,8 @@ export function usePocketNavigation({owner="guest",agentUnread=false,view,select
    return ()=>window.removeEventListener('keydown',key)
  })
  const openSettings=(go:()=>void)=>{menu(false);setIndex(true);go()}
- return {phone,content,active,view,visible,route:route||null,live,back,change,queryText,search,menu,mark,openSettings,index,setIndex,focusTool,directTool,setDirectTool,
-  writerEntry,offsets,nativePaneLayout:phone&&nativeAdjacent,adjacentEnabled,adjacentBlocked:adjacentBlockedNow,
+ return {phone,rail,content,active,view,visible,route:route||null,live,back,change,queryText,search,menu,mark,openSettings,index,setIndex,focusTool,directTool,setDirectTool,
+  writerEntry,offsets,swipePanes,adjacentEnabled,adjacentBlocked:adjacentBlockedNow,
   openWork:(direct:'manage'|'metadata')=>{
     if(!phone||view!=='editor')return
     closeAll();remember('editor');fromWriter(direct)

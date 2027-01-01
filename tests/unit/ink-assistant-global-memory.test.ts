@@ -211,7 +211,8 @@ it.each(['pin', 'delete', 'denied', 'changed', 'ancestor'])('projects and consum
   })
   await f.service.execute('a', input)
   const tail = (await f.view()).turns.at(-1)!
-  expect(tail.reply.text).toContain(row.text)
+  expect(tail.reply.statusText).toContain(row.text)
+  expect(tail.reply.text).not.toContain(row.text)
   expect(tail.resultOf).toBe(input.id)
   const card = tail.reply.component
   if (card?.kind !== 'global-memory') throw Error('missing memory approval')

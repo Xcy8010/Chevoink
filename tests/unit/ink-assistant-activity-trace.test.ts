@@ -77,7 +77,8 @@ describe('public activity evidence', () => {
     const waiting = (await f.view()).turns
     const root = waiting.find(t => t.id === original.id)!
     expect(root.answeredBy).toBe(waiting.at(-1)?.id)
-    expect(root.activity).toMatchObject({ state: 'attention', summary: '等待你确认或回答' })
+    expect(root.activity).toMatchObject({ state: 'attention', summary: '等待你确认' })
+    expect(root.activity?.steps.at(-1)).toMatchObject({ side: 'ink', state: 'attention', title: '等待你确认' })
     expect(waiting.filter(t => t.resultOf === original.id)).toHaveLength(1)
     f.studio.inspect.mockResolvedValue('done')
     f.studio.result.mockResolvedValue({ sources: [{ title: '私有标题', url: 'https://example.com' }] })

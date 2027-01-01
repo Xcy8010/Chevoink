@@ -2,7 +2,14 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Po
 import { X } from 'lucide-react'
 import { agentMarkUrl } from '@/lib/brand-assets'
 import inkNoticeAvatar from './notice-ink.webp'
+import qiviNoticeAvatar from './notice-qivi.webp'
 import fishNoticeAvatar from './notice-fish.webp'
+import whaleNoticeAvatar from './notice-whale.webp'
+import dragonGirlNoticeAvatar from './notice-dragonGirl.webp'
+import dragonBoyNoticeAvatar from './notice-dragonBoy.webp'
+import catGirlNoticeAvatar from './notice-catGirl.webp'
+import catBoyNoticeAvatar from './notice-catBoy.webp'
+import type { InkLook } from '../../../shared/ink-profile-look'
 import type { NoticeKind } from './preferences'
 import './foreground-notice.css'
 
@@ -10,7 +17,7 @@ export type ForegroundNoticeItem = {
   id: string
   kind: NoticeKind | 'message' | 'reminder'
   /** Actual profile/project identity selected by the authenticated source. */
-  avatar: 'ink' | 'fish' | 'agent'
+  avatar: InkLook | 'agent'
   source: string
   title: string
   body: string
@@ -18,6 +25,10 @@ export type ForegroundNoticeItem = {
   route?: string
 }
 
+const avatars = {
+  ink: inkNoticeAvatar, qivi: qiviNoticeAvatar, fish: fishNoticeAvatar, whale: whaleNoticeAvatar, agent: agentMarkUrl,
+  dragonGirl: dragonGirlNoticeAvatar, dragonBoy: dragonBoyNoticeAvatar, catGirl: catGirlNoticeAvatar, catBoy: catBoyNoticeAvatar,
+} satisfies Record<ForegroundNoticeItem['avatar'], string>
 const topQuery = '(max-width:767px), (max-width:1023px) and (orientation:portrait), (orientation:portrait) and (pointer:coarse)'
 const topNotice = () => window.matchMedia(topQuery).matches
 function subscribeTop(listener: () => void) {
@@ -98,7 +109,7 @@ export function ForegroundNotice({ item, onDismiss, onOpen }: {
       callbacks.current.onOpen(item)
     }}>
       <span className="foreground-notice-mark" data-avatar={item.avatar} aria-hidden="true">
-        {item.avatar === 'agent' ? <img src={agentMarkUrl} alt="" decoding="async" /> : <img src={item.avatar === 'fish' ? fishNoticeAvatar : inkNoticeAvatar} alt="" decoding="async" />}
+        <img src={avatars[item.avatar]} alt="" decoding="async" />
       </span>
       <span className="foreground-notice-copy" aria-live="polite">
         <span className="foreground-notice-meta"><span>{item.source}</span><time dateTime={new Date(item.at).toISOString()}>{new Date(item.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}</time></span>

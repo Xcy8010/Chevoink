@@ -54,7 +54,6 @@ function createSurface(view: MobileView = 'assistant', drawerOpen = false, enabl
           <div className="studio-mobile-tab-page" data-page="assistant" data-testid="assistant"><div data-studio-ignore-swipe><button type="button" data-testid="welcome-card">创作提示</button></div></div>
           {swipe.showEditor && <div className="studio-mobile-tab-page" data-page="editor" data-testid="editor" />}
         </div>
-        <span className="studio-mobile-tab-indicator" data-testid="indicator" />
       </div>
       <div className="studio-mobile-push-navigation"><div className="studio-mobile-drawer" data-testid="drawer" /></div>
     </div>
@@ -70,12 +69,28 @@ function createSurface(view: MobileView = 'assistant', drawerOpen = false, enabl
   return { workspace, renderWorkspace, onDrawer, onView, capture }
 }
 
+it('cancels a drag if the viewport changes before release', () => {
+  const { workspace, onView, onDrawer } = createSurface()
+  const assistant = screen.getByTestId('assistant')
+  pointer(assistant, 'pointerdown', 320, 10)
+  pointer(assistant, 'pointermove', 100, 150)
+  paint()
+  expect(assistant.style.transform).not.toBe('')
+  fireEvent(window, new Event('resize'))
+  pointer(assistant, 'pointerup', 30, 160)
+  paint()
+  paint()
+  expect(assistant.style.transform).toBe('')
+  expect(workspace.dataset.swipeDragging).toBeUndefined()
+  expect(onView).not.toHaveBeenCalled()
+  expect(onDrawer).not.toHaveBeenCalled()
+})
+
 it('moves both pre-mounted tabs in one frame without rendering the workspace during the swipe', () => {
   const { workspace, renderWorkspace, onView, onDrawer, capture } = createSurface()
   const styleRead = vi.spyOn(window, 'getComputedStyle')
   const assistant = screen.getByTestId('assistant')
   const editor = screen.getByTestId('editor')
-  const indicator = screen.getByTestId('indicator')
   pointer(assistant, 'pointerdown', 280, 10)
   pointer(assistant, 'pointermove', 240, 50)
   pointer(assistant, 'pointermove', 120, 130)
@@ -88,7 +103,6 @@ it('moves both pre-mounted tabs in one frame without rendering the workspace dur
   paint()
   expect(assistant.style.transform).toBe('translate3d(-160px, 0px, 0)')
   expect(editor.style.transform).toBe('translate3d(240px, 0px, 0)')
-  expect(indicator.style.transform).toBe('translate3d(33.6px, 0px, 0)')
   pointer(assistant, 'pointerup', 120, 300)
   expect(workspace.dataset.swipeDestination).toBe('editor')
   expect(onView).not.toHaveBeenCalled()

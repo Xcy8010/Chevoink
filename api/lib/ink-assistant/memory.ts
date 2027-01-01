@@ -51,6 +51,11 @@ export async function cancelAgreementSource(tx: ControlJournal, item: Agreement)
   await tx.save(source)
 }
 
+// The same interactive name question opens each fresh conversation.
+export function greeting(name: string): InkReply {
+  return { text: '', component: { kind: 'greeting', name } }
+}
+
 export function settings(account: Account, action: InkAction, now: number,
   silenceTarget?: 'daily' | 'once' | 'all'): InkReply | undefined {
   const prior = noteFor(action, account)
@@ -61,7 +66,7 @@ export function settings(account: Account, action: InkAction, now: number,
       account.adoptedAt = now
       account.profile = { name: action.name, look: action.look }
       account.version++
-      return { text: '私人助理「' + action.name + '」已启用。可设置私人称呼。', plain: true, component: { kind: 'greeting' } }
+      return greeting(action.name)
     case 'profile':
       account.profile = { name: action.name, look: action.look }
       account.version++

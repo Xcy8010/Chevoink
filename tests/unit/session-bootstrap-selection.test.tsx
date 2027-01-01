@@ -5,6 +5,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import AppProviders from '../../src/app/AppProviders'
+import * as notices from '../../src/features/notifications/use-agent-notifications'
 import { inkApi } from '../../src/features/ink-assistant/ink-client'
 import { requestJson } from '../../src/app/api-client'
 import { DEVICE_SELECTION_KEY, selectDevice, selectedDevice } from '../../src/lib/auth-token'
@@ -20,7 +21,9 @@ let client: QueryClient
 function CaptureClient() { client = useQueryClient(); return null }
 const me = (deviceSessionId: string) => ({ deviceSessionId, user: { id: 'user-' + deviceSessionId } })
 function boot() {
-  // Count session bootstrap requests separately from the signed-in mailbox.
+  // Both authenticated feeds can start before waitFor observes the verified
+  // session. Keep their requests separate from the /me transport counter.
+  vi.spyOn(notices, 'useAgentNotifications').mockImplementation(() => {})
   const identity = vi.spyOn(inkApi, 'identity').mockResolvedValue({
     epoch: 0, version: 0, profile: null, inbox: { epoch: 0, received: 0, seen: 0 },
   })
@@ -112,4 +115,6 @@ it('silently re-verifies the same session when a startup network failure recover
   await waitFor(() => expect(useShellStore.getState().sessionUser?.id).toBe('user-device-recovered'))
   expect(useShellStore.getState().authStatus).toBe('authenticated')
   expect(requestJson).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(requestJson).mock.calls.map(([path]) => path)).toEqual(['/api/users/me', '/api/users/me'])
+  expect(notices.useAgentNotifications).toHaveBeenLastCalledWith('user-device-recovered', 'device-recovered')
 })

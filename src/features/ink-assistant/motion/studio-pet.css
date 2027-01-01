@@ -1,12 +1,26 @@
-/* The phone workspace owns the header gap. Keep the shadow host mounted
-   while either navigation surface or an overlay owns the screen. */
-@media (max-width:767px) and (min-height:420px) {
-  body:has(.studio-workspace > .ink-navigation-trigger[aria-expanded=false] ~ [data-mobile-page=assistant]:not([data-phone-route],[data-swipe-moving],[data-drawer-open=true]) [data-agent-mobile-header])
-    :where(#ink-companion) { --ink-pet-slot: block }
+/* Follow the actual Studio shell, including wide tablets and short covers.
+   The live header bounds determine whether the pet fits. */
+:where(html[data-studio-pocket]) body:has(.studio-workspace > .ink-navigation-trigger[aria-expanded=false] ~
+  :not([data-phone-route],[data-swipe-moving],[data-drawer-open=true]):is([data-mobile-page=assistant],[data-mobile-page=editor]) :is([data-agent-mobile-header],.ink-current-book))
+  :where(#ink-companion) { --ink-pet-slot: block }
 
-  body:has(.ink-tools:not([data-pocket-parked]), .studio-mobile-navigation, .studio-settings-page, .pocket-backdrop,
-    .ink-tabs[inert], .agent-task-history, .composer-palette, [data-pocket-composer]:is([data-editing],[data-picking]),
-    [data-pocket-composer] details[open], dialog[open], [aria-modal=true]:not(#studio-mobile-navigation),
-    [data-studio-motion-panel], [data-mobile-page] > .studio-mobile-motion-main[inert])
-    #ink-companion { --ink-pet-slot: none }
+:where(html[data-studio-pocket]) body:has(.ink-tools:not([data-pocket-parked]), .studio-mobile-navigation, .studio-settings-page, .pocket-backdrop,
+  .ink-tabs[inert], .agent-task-history, .composer-palette, [data-pocket-composer]:is([data-editing],[data-picking]),
+  [data-pocket-composer] details[open], dialog[open], [aria-modal=true]:not(#studio-mobile-navigation),
+  [data-studio-motion-panel], [data-mobile-page] > .studio-mobile-motion-main[inert])
+  #ink-companion { --ink-pet-slot: none }
+
+/* Equal outer tracks keep short titles centered. Only a tight title yields
+   space for the pet between the menu and the book. */
+html[data-studio-pocket] body:has(#ink-companion) .studio-workspace [data-studio-region=mobile-header] > div:has(> .ink-current-book) {
+  grid-template-columns: minmax(calc(var(--ink-hit) + 50px), 1fr) minmax(0, max-content) minmax(var(--pet-end, var(--ink-hit)), 1fr);
 }
+html[data-studio-pocket] .studio-workspace[data-studio-rail] [data-studio-region=mobile-header] > div:not(:has(> .ink-work-menu)) {
+  --pet-end: 0px;
+}
+html[data-studio-pocket] body:has(#ink-companion) .studio-workspace .ink-work-menu { justify-self: end }
+
+/* The page's popovers and dialogs take priority over the floating pet. */
+
+body:has([data-fold-site-frame]):has([aria-modal=true], dialog[open], [role=menu], [data-fold-site-frame] button[aria-expanded=true])
+  #ink-companion { visibility: hidden }

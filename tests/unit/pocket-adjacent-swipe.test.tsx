@@ -7,16 +7,15 @@ import { usePocketNavigation } from '@/features/studio/use-pocket-navigation'
 import { useMoreDrag } from '@/features/studio/MoreDrag'
 import { useStudioMobileSwipe } from '@/features/studio/components/use-studio-mobile-swipe'
 
-let native = true, tablet = false, phone = true
+let native = true
 let ownerSequence=0
 vi.mock('@/lib/native-app', () => ({ isNativeApp: () => native }))
-vi.mock('@/lib/handheld', () => ({ usePocketViewport: () => phone, isNativeAndroidTablet: () => tablet, subscribeStudioViewport: () => () => {} }))
 vi.mock('@/features/studio/mobile/use-android-studio-surface', () => ({ useAndroidStudioSurface: vi.fn() }))
 
 let frames: Map<number, FrameRequestCallback>, nextFrame: number
 let captures: ReturnType<typeof vi.fn>
 beforeEach(() => {
-  native=true;tablet=false;phone=true;frames=new Map();nextFrame=0;captures=vi.fn()
+  native=true;vi.stubGlobal('innerWidth',400);frames=new Map();nextFrame=0;captures=vi.fn()
   vi.stubGlobal('requestAnimationFrame',(f:FrameRequestCallback)=>{frames.set(++nextFrame,f);return nextFrame})
   vi.stubGlobal('cancelAnimationFrame',(id:number)=>frames.delete(id))
   vi.stubGlobal('matchMedia',()=>({matches:false}))
@@ -55,7 +54,7 @@ function setup(initial:'assistant'|'editor'='editor',opts:{full?:boolean;width?:
   const [full,setFull]=useState(!!opts.full)
   const [drawer,setDrawer]=useState(false)
   const nav=usePocketNavigation({owner,view,select:setView,ink:{full,open:()=>setFull(true),leave:()=>setFull(false),unread:0},drawer,menu:setDrawer,settings:!!opts.settings})
-  const primary=useStudioMobileSwipe(native,view,drawer,setDrawer,setView,{enabled:nav.adjacentEnabled,page:nav.active,blocked:nav.adjacentBlocked,change:nav.change})
+  const primary=useStudioMobileSwipe(nav.swipePanes,view,drawer,setDrawer,setView,{enabled:nav.adjacentEnabled,page:nav.active,blocked:nav.adjacentBlocked,change:nav.change})
   const drag=useMoreDrag(['chapter','cover'],owner,nav.active==='tools')
   return <div ref={primary.workspace} className="studio-workspace" data-pocket-adjacent={nav.adjacentEnabled||undefined} data-testid="outer" data-active={nav.active} data-drawer={drawer} data-adjacent={nav.adjacentEnabled} {...(nav.adjacentEnabled?primary.handlers:{})}>
    {(['assistant','editor','ink','tools'] as const).map(key=><button key={key} data-testid={'tap-'+key} onClick={()=>nav.change(key)}/>)}
@@ -150,7 +149,7 @@ it('does not let an earlier queued release override a newer tab tap',()=>{
  expect(h.outer.dataset.swipeDestination).toBeUndefined()
 })
 it.each([320,820])('uses the same original push drawer quarter for all eligible pages and follows phone/tablet portrait width %s',width=>{
- tablet=width>=600;vi.stubGlobal('screen',{width,height:width===820?1180:800,orientation:{type:'portrait-primary'}})
+ vi.stubGlobal('innerWidth',width);vi.stubGlobal('screen',{width,height:width===820?1180:800,orientation:{type:'portrait-primary'}})
  const h=setup('editor',{width})
  swipe(h.editor(),-1,width);expect(h.active()).toBe('ink')
  const message=h.ink().querySelector('[data-message]')!
@@ -174,8 +173,25 @@ it('leaves vertical drags, focused editors, horizontal scrollers, selection, ove
  swipe(message,-1);expect(h.active()).toBe('tools')
  const grid=h.more().querySelector('.ink-grid')!;const card=grid.querySelector('button')!;pointer(card,'pointerdown',100,300,10);grid.setAttribute('data-sorting','true');pointer(card,'pointermove',300,300,500);pointer(card,'pointerup',300,300,600);expect(h.active()).toBe('tools')
 })
+it.each([true, false])('keeps all four panes connected on an unfolded landscape window (app=%s)', app=>{
+ native=app
+ vi.stubGlobal('innerWidth',890)
+ vi.stubGlobal('screen',{width:890,height:626,orientation:{type:'landscape-primary'}})
+ const h=setup('editor',{width:890})
+ expect(h.outer.dataset.adjacent).toBe('true')
+ swipe(h.editor(),-1,890)
+ expect(h.active()).toBe('ink')
+ swipe(h.ink().querySelector('.paper')!,-1,890)
+ expect(h.active()).toBe('tools')
+ swipe(h.more(),1,890)
+ expect(h.active()).toBe('ink')
+ swipe(h.ink().querySelector('.paper')!,1,890)
+ expect(h.active()).toBe('editor')
+})
 it.each(['web','tablet-landscape','desktop'])('does not install adjacent gestures for %s',mode=>{
- if(mode==='web')native=false;else if(mode==='tablet-landscape'){tablet=true;vi.stubGlobal('screen',{width:1180,height:820,orientation:{type:'landscape-primary'}})}else phone=false
+ native=mode==='tablet-landscape'
+ vi.stubGlobal('innerWidth',mode==='web'?390:1180)
+ if(mode!=='web')vi.stubGlobal('screen',{width:1180,height:820,orientation:{type:'landscape-primary'}})
  const h=setup('editor');expect(h.outer.dataset.adjacent).toBe('false');swipe(h.editor(),-1);expect(h.active()).not.toBe('ink')
 })
 it('moves both actual adjacent surfaces one pixel per finger pixel and returns on cancellation',()=>{
@@ -239,7 +255,7 @@ it('uses the real Android pointerup coordinate when the final motion sample was 
  pointer(message,'pointerup',66,300,405);paint();paint();expect(h.active()).toBe('tools')
 })
 it('keeps the original 768px body release distance within a complete 820px tablet page',()=>{
- tablet=true;vi.stubGlobal('screen',{width:820,height:1180,orientation:{type:'portrait-primary'}})
+ vi.stubGlobal('innerWidth',820);vi.stubGlobal('screen',{width:820,height:1180,orientation:{type:'portrait-primary'}})
  const h=setup('assistant',{width:820}),editor=h.editor()
  editor.setAttribute('data-studio-tab-body','');Object.defineProperty(editor,'clientWidth',{value:768})
  const agent=screen.getByTestId('agent')

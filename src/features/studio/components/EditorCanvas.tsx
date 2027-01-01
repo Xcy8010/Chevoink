@@ -1,3 +1,4 @@
+import { FoldAction } from '../mobile/FoldActions'
 import { isStudioPocketViewport } from '@/lib/handheld'
 import { BlankSlate } from '@/features/studio/Handheld'
 import { StudioPresence } from './StudioPresence'
@@ -166,6 +167,30 @@ export default function EditorCanvas({
   const streamingContainer = useStreamingAutoFollow<HTMLElement>(streaming, streamingContent)
   const streamingTextarea = useStreamingAutoFollow<HTMLTextAreaElement>(streaming, streamingContent)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const mobileMenu = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const menu = mobileMenu.current
+    if (!mobileMenuOpen || !menu?.closest('.fold-action-list')) return
+    // Also dismiss when focus or a tap moves to the shared navigation
+    // outside the page, beyond the original menu's backdrop.
+    const outside = (event: Event) => {
+      if (!event.composedPath().includes(menu)) setMobileMenuOpen(false)
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      setMobileMenuOpen(false)
+      menu.querySelector('button')?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('focusin', outside, true)
+    document.addEventListener('keydown', escape, true)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('focusin', outside, true)
+      document.removeEventListener('keydown', escape, true)
+    }
+  }, [mobileMenuOpen])
   const mobileChapterScope = JSON.stringify([mobileScope, chapterDraft?.id])
   const mobileReviewScroll = useRef<{ scope: string; top: number } | null>(null)
   const reviewDocumentScope = JSON.stringify([mobileScope, workspaceDocument?.id ?? chapterDraft?.id, workspaceDocument?.kind ?? 'chapter'])
@@ -525,7 +550,7 @@ export default function EditorCanvas({
             <span className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--text-primary)]">{chapterTitle}</span>
           )}
           <span className="shrink-0 text-xs tabular-nums text-[var(--text-secondary)]">{latestWordCountLabel}</span>
-          <div className="relative shrink-0">
+          <FoldAction page="editor"><div ref={mobileMenu} className="relative shrink-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
@@ -576,7 +601,7 @@ export default function EditorCanvas({
                 </div>
               </>
             ) : null}</StudioPresence>
-          </div>
+          </div></FoldAction>
         </div>
         {chapterUnitReview ? (
           <ViewerLines key={reviewDocumentScope} value={chapterUnitReview.after} onReviewPosition={storeReviewPosition} reviewViewportRef={chapterReviewViewport}

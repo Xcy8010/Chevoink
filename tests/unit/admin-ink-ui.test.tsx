@@ -244,17 +244,26 @@ it('does not widen invalid links into unfiltered reads', () => {
   expect(read).not.toHaveBeenCalled()
 })
 
-it('reads the audited summary only on demand and opens all retained user runs without a date override', async () => {
+it.each([
+  ['ink', '小墨 · Moki'],
+  ['qivi', '小启 · Qivi'],
+  ['fish', '大肥鱼·鱼酱'],
+  ['whale', '大肥鱼·鱼仔'],
+  ['dragonGirl', '防御龙·龙酱'],
+  ['dragonBoy', '防御龙·龙仔'],
+  ['catGirl', '哈吉米·米酱'],
+  ['catBoy', '哈吉米·米仔'],
+] as const)('reads the audited summary only on demand and opens all retained user runs without a date override (%s)', async (look, label) => {
   read.mockResolvedValueOnce({ user: { ...user, role: 'user', createdAt: at, lastActiveAt: null, followerCount: 0 },
     stats: { novels: 0, posts: 0, comments: 0, favorites: 0, totalTokens: 0, webSearchCalls: 0, imageCalls: 0 } })
-  read.mockResolvedValueOnce({ ...quota, adopted: true, profile: { name: 'Nova', look: 'fish' }, snapshotAt: at,
+  read.mockResolvedValueOnce({ ...quota, adopted: true, profile: { name: 'Nova', look }, snapshotAt: at,
     adoptedAt: at, memoryEnabled: true, coverage: { retainedRuns: 3, tracedRuns: 2, oldestAt: at, reset: true },
     chatCount: 1, errorCount: null, toolCount: null, taskCount: null, memoryCount: 3 })
   mount('/admin/users/actor')
   fireEvent.click(await screen.findByRole('link', { name: '小墨' }))
   await screen.findByText('Nova')
   expect(read.mock.calls.map(([path]) => path)).toEqual(['/api/admin/users/actor', '/api/admin/ink/users/actor'])
-  expect(screen.getByText('大肥鱼')).toBeTruthy()
+  expect(screen.getByText(label)).toBeTruthy()
   expect(screen.getByText('一次性体验，无每日重置')).toBeTruthy()
   expect(screen.getByText(/部分历史记录缺少追踪数据/)).toBeTruthy()
   fireEvent.click(screen.getByText('查看全部可见运行记录'))

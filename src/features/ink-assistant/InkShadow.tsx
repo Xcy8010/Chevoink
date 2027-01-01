@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState, type PropsWithChildren } from 'react'
 import { createPortal } from 'react-dom'
-import { isNativeAndroidTablet, isPhoneViewport, subscribeStudioViewport } from '@/lib/handheld'
+import { isFoldLayout, isNativeAndroidTablet, isPhoneViewport, subscribeStudioViewport } from '@/lib/handheld'
 import { isWindowsDesktopApp } from '@/lib/desktop-app'
 import { isNativeApp, restoreNativeSystemBarsToTheme } from '@/lib/native-app'
+import { watchFoldInkKeyboard } from './thread/fold-keyboard'
 
 // Keep the chat's typography and button resets local. Install the rules
 // with the first visible frame, including when a cached video is ready.
@@ -17,6 +18,7 @@ export function InkShadow({ id, css, docked, parked, children }: PropsWithChildr
     const source = document.documentElement
     const sync = () => {
       node.toggleAttribute('data-studio-pocket', source.hasAttribute('data-studio-pocket') || isPhoneViewport())
+      node.toggleAttribute('data-ink-fold', isFoldLayout())
       node.toggleAttribute('data-ink-tablet-portrait', isNativeAndroidTablet() &&
         (window.screen.orientation?.type?.startsWith('portrait') ?? window.screen.height >= window.screen.width))
     }
@@ -26,6 +28,9 @@ export function InkShadow({ id, css, docked, parked, children }: PropsWithChildr
     sync()
     return () => { observer.disconnect(); release() }
   }, [])
+  useLayoutEffect(() => {
+    if (root && docked && !parked) return watchFoldInkKeyboard(root)
+  }, [root, docked, parked])
   // Only docked Android surfaces can own a native screen edge. Observe the
   // actual sheet/inspector/page state, not the streaming message subtree.
   useLayoutEffect(() => {

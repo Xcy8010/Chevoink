@@ -2,18 +2,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { welcome, type TourState } from '@/features/ink-assistant/motion/welcome.js'
 
+const createPreview = vi.hoisted(() => vi.fn(() => ({ pause: vi.fn(), select: vi.fn(), dispose: vi.fn() })))
 vi.mock('@/features/ink-assistant/motion/player.js', () => ({
-  clipURL: () => 'about:blank', framing: () => '',
+  player: createPreview,
+  clipURL: (id: number, act: string) => '/motion/' + id + '/' + act + '.webm', framing: () => '',
+  portraitStill: (id: number) => ({ backgroundImage: 'url(/motion/' + id + '/front.webp)' }),
 }))
 
 const { showModal, close } = HTMLDialogElement.prototype
 let controller: AbortController
 let viewport: EventTarget & { height: number; offsetTop: number }
+let reduced: EventTarget & { matches: boolean }
+let resize: () => void
 beforeEach(() => {
+  createPreview.mockClear()
   viewport = Object.assign(new EventTarget(), { height: 760, offsetTop: 0 })
+  reduced = Object.assign(new EventTarget(), { matches: true })
   vi.stubGlobal('visualViewport', viewport)
-  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }))
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('matchMedia', () => reduced)
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resize = callback }
+    observe() {}
+    disconnect() {}
+  })
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   HTMLDialogElement.prototype.showModal = function () { this.open = true }
   HTMLDialogElement.prototype.close = function () { this.open = false }
@@ -34,10 +46,171 @@ function start(progress?: TourState, paid = false) {
   })
   const shell = document.querySelector('#ink-meeting')!.shadowRoot!.querySelector('dialog')!
   const click = (key: string) => shell.querySelector<HTMLButtonElement>('[data-a="' + key + '"]')!.click()
-  return { shell, click, result, saved: () => saved }
+  const cards = () => Array.from(shell.querySelectorAll<HTMLButtonElement>('[data-skin]'))
+  return { shell, click, cards, result, saved: () => saved }
 }
 
 describe('first meeting', () => {
+  it('retains the whale and a custom name across an interrupted appearance choice', async () => {
+    const tour = start({ step: 9, name: '小海', skin: 3 })
+    expect(tour.cards().map(el => el.textContent)).toEqual(['大肥鱼·鱼酱', '大肥鱼·鱼仔'])
+    expect(tour.shell.querySelector('[aria-pressed="true"]')?.textContent).toBe('大肥鱼·鱼酱')
+    tour.shell.querySelector<HTMLButtonElement>('[data-skin="4"]')!.click()
+    controller.abort()
+    await expect(tour.result).resolves.toEqual({ suspended: true })
+    const resumed = start(tour.saved())
+    expect(resumed.shell.querySelector('[aria-pressed="true"]')?.textContent).toBe('大肥鱼·鱼仔')
+    resumed.click('identity')
+    await expect(resumed.result).resolves.toEqual({ name: '小海', skin: 4 })
+  })
+
+  it('keeps Qivi directly after ink and restores its stable ID and custom name on resume', async () => {
+    const tour = start({ step: 9, name: '小海', skin: 0 })
+    expect(tour.cards().map(card => card.textContent)).toEqual(['小墨 · Moki', '小启 · Qivi'])
+    tour.cards()[1].click()
+    expect(tour.saved()).toMatchObject({ name: '小海', skin: 9 })
+    controller.abort()
+    await expect(tour.result).resolves.toEqual({ suspended: true })
+    const resumed = start(tour.saved())
+    expect(resumed.shell.querySelector('[aria-pressed="true"]')?.textContent).toBe('小启 · Qivi')
+    expect(resumed.shell.querySelector<HTMLElement>('[data-main] .im-still')?.style.backgroundImage).toContain('/9/front.webp')
+    resumed.click('identity')
+    await expect(resumed.result).resolves.toEqual({ name: '小海', skin: 9 })
+  })
+
+  it('browses all eight looks without changing the draft, including keyboard navigation at either end', async () => {
+    const tour = start({ step: 9, name: '阿蓝', skin: 9 })
+    const { shell, cards } = tour
+    const before = tour.saved()
+    const labels = () => cards().map(card => card.textContent)
+    const key = (key: string) => cards()[0].dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+    const left = shell.querySelector<HTMLButtonElement>('[aria-label="上一页形象"]')!
+    const right = shell.querySelector<HTMLButtonElement>('[aria-label="下一页形象"]')!
+    expect(left.disabled).toBe(true)
+    key('ArrowLeft')
+    expect(labels()).toEqual(['小墨 · Moki', '小启 · Qivi'])
+    key('ArrowRight')
+    expect(document.querySelector('#ink-meeting')!.shadowRoot!.activeElement).toBe(cards()[0])
+    expect(labels()).toEqual(['大肥鱼·鱼酱', '大肥鱼·鱼仔'])
+    expect(shell.querySelector('[aria-pressed="true"]')).toBeNull()
+    right.click()
+    expect(labels()).toEqual(['防御龙·龙酱', '防御龙·龙仔'])
+    right.click()
+    expect(right.disabled).toBe(true)
+    expect(labels()).toEqual(['哈吉米·米酱', '哈吉米·米仔'])
+    left.click()
+    expect(labels()).toEqual(['防御龙·龙酱', '防御龙·龙仔'])
+    key('Home')
+    expect(shell.querySelector('[aria-pressed="true"]')?.textContent).toBe('小启 · Qivi')
+    key('End')
+    expect(labels()).toEqual(['哈吉米·米酱', '哈吉米·米仔'])
+    expect(tour.saved()).toBe(before)
+    tour.click('identity')
+    await expect(tour.result).resolves.toEqual({ name: '阿蓝', skin: 9 })
+  })
+
+  it('keeps the active look in view at the editor breakpoint and separates swipes from taps', async () => {
+    let width = 329
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+    const { cards, shell, saved, click, result } = start({ step: 9, name: '星星', skin: 7 })
+    expect(cards().map(card => card.textContent)).toEqual(['哈吉米·米酱'])
+    width = 330
+    resize()
+    expect(cards().map(card => card.textContent)).toEqual(['哈吉米·米酱', '哈吉米·米仔'])
+    width = 320
+    resize()
+    expect(cards()[0].getAttribute('aria-pressed')).toBe('true')
+    function swipe(x: number, y: number) {
+      const event = (type: string, clientX: number, clientY: number) => Object.assign(
+        new MouseEvent(type, { bubbles: true, clientX, clientY }),
+        { pointerId: 7, pointerType: 'touch', isPrimary: true },
+      )
+      cards()[0].dispatchEvent(event('pointerdown', 100, 100))
+      const move = Object.assign(new Event('touchmove', { bubbles: true, cancelable: true }), {
+        touches: [{ clientX: 100 + x, clientY: 100 + y }],
+      })
+      cards()[0].dispatchEvent(move)
+      expect(move.defaultPrevented).toBe(Math.abs(x) > Math.abs(y) * 1.3)
+      cards()[0].dispatchEvent(event('pointerup', 100 + x, 100 + y))
+      cards()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    }
+    swipe(-35, 0)
+    swipe(-37, 38)
+    expect(cards()[0].textContent).toBe('哈吉米·米酱')
+    swipe(-36, 0)
+    expect(cards()[0].textContent).toBe('哈吉米·米仔')
+    expect(saved().skin).toBe(7)
+    swipe(48, 4)
+    expect(cards()[0].textContent).toBe('哈吉米·米酱')
+    click('later')
+    swipe(0, 0)
+    expect(saved().skin).toBe(8)
+    expect(shell.open).toBe(true)
+    click('identity')
+    await expect(result).resolves.toEqual({ name: '星星', skin: 8 })
+  })
+
+  it('shares one animated preview across selections and returns to a still for reduced motion', () => {
+    const { shell, click, cards } = start({ step: 9, name: '小海', skin: 5 })
+    const preview = () => shell.querySelector<HTMLElement>('[data-main] .im-still')!
+    expect(shell.querySelectorAll('video')).toHaveLength(0)
+    expect(preview().style.backgroundImage).toContain('/5/front.webp')
+    reduced.matches = false
+    reduced.dispatchEvent(new Event('change'))
+    const paint = shell.querySelector('[data-main] .paint')
+    expect(paint).not.toBeNull()
+    expect(createPreview).toHaveBeenCalledWith(paint, undefined, undefined, 5, true)
+    const actor = createPreview.mock.results[0].value
+    expect(actor.pause).toHaveBeenCalledWith(false)
+    click('earlier')
+    expect(actor.select).not.toHaveBeenCalled()
+    expect(shell.querySelectorAll('.im-choose .im-still')).toHaveLength(2)
+    cards()[1].click()
+    cards()[1].click()
+    resize()
+    expect(createPreview).toHaveBeenCalledTimes(1)
+    expect(actor.select).toHaveBeenCalledExactlyOnceWith(4)
+    expect(shell.querySelector('[data-main] .paint')).toBe(paint)
+    reduced.matches = true
+    reduced.dispatchEvent(new Event('change'))
+    expect(actor.dispose).toHaveBeenCalledTimes(1)
+    expect(shell.querySelector('[data-main] .paint')).toBeNull()
+    expect(preview().style.backgroundImage).toContain('/4/front.webp')
+  })
+
+  it('releases the preview on back, re-entry and completion without reviving old media callbacks', async () => {
+    const { shell, click, result } = start({ step: 8, name: '阿蓝', skin: 9 })
+    const main = shell.querySelector<HTMLElement>('[data-main]')!
+    reduced.matches = false
+    reduced.dispatchEvent(new Event('change'))
+    const video = main.querySelector('video')!
+    expect(video.src).toContain('/9/idle.webm')
+    video.dispatchEvent(new Event('playing'))
+    expect(main.querySelector<HTMLElement>('.im-still')!.hidden).toBe(true)
+    video.dispatchEvent(new Event('error'))
+    expect(main.querySelector<HTMLElement>('.im-still')!.hidden).toBe(false)
+    const original = Element.prototype.animate
+    Element.prototype.animate = vi.fn()
+    try {
+      click('appearance')
+      expect(video.onplaying).toBeNull()
+      expect(video.onerror).toBeNull()
+      const first = createPreview.mock.results[0].value
+      click('back')
+      expect(first.dispose).toHaveBeenCalledTimes(1)
+      expect(main.querySelector('.paint')).toBeNull()
+      click('appearance')
+      const second = createPreview.mock.results[1].value
+      click('identity')
+      await expect(result).resolves.toEqual({ name: '阿蓝', skin: 9 })
+      expect(second.dispose).toHaveBeenCalledTimes(1)
+      resize()
+      expect(createPreview).toHaveBeenCalledTimes(2)
+    } finally {
+      Element.prototype.animate = original
+    }
+  })
+
   it('resumes the active detail and the response to the third scene without bringing back a tool card', async () => {
     const initial = start()
     expect(initial.shell.querySelector('h2')?.textContent).toBe('你好，我是小墨')
@@ -82,11 +255,12 @@ describe('first meeting', () => {
     expect(tour.shell.dataset.step).toBe('8')
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     expect(tour.shell.dataset.step).toBe('9')
+    tour.click('later')
     tour.shell.querySelector<HTMLButtonElement>('[data-skin="3"]')!.click()
     controller.abort()
     await expect(tour.result).resolves.toEqual({ suspended: true })
     const resumed = start(tour.saved(), paid)
-    expect(resumed.shell.querySelector('[aria-pressed="true"]')?.textContent).toBe('大肥鱼')
+    expect(resumed.shell.querySelector('[aria-pressed="true"]')?.textContent).toBe('大肥鱼·鱼酱')
     resumed.click('back')
     expect(resumed.shell.querySelector('input')?.value).toBe(paid ? '小墨' : '阿蓝')
     resumed.click('appearance')

@@ -152,7 +152,7 @@ it('distinguishes failed history searches from an empty authorized search', asyn
   const history = (keyword?: string) => nativeCall('ink_find', { area: 'history', keyword })
   queueTools(f, [[history(), history('改')]], '我翻了一下之前的对话记录，没有找到咱们聊过要改哪一处。你具体想改哪一项？告诉我改什么，我就直接动手。')
   const reply = await f.say('就改那个')
-  expect(reply.text).toContain('历史对话 · 未核实')
+  expect(reply.statusText).toContain('历史对话 · 未核实')
   expect(reply.text).toContain('你具体想改哪一项')
   expect(reply.text).not.toMatch(/没有找到|直接动手/)
   expect(returned(f).map(r => r.status)).toEqual(['failed', 'failed'])

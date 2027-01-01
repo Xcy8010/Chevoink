@@ -248,7 +248,7 @@ it.each(['current', 'stale'] as const)('revalidates a same-title progress choice
   const result = await f.say('对，就是第二个。')
   expect(overview.mock.calls.at(-1)?.[1]).toMatchObject({ novelId: 'book', book: '夜航', binding: { updatedAt: earlier.getTime() } })
   expect(read).toHaveBeenCalledTimes(scenario === 'current' ? 5 : 4)
-  if (scenario === 'stale') expect(result.text).toContain('变化')
+  if (scenario === 'stale') expect(result.statusText).toContain('变化')
 })
 
 it('rebuilds legacy guidance only from pinned, ordered, same-work destinations', () => {

@@ -1,3 +1,4 @@
+import { FoldAction } from '../../mobile/FoldActions'
 import { loadWithNetworkRetry } from '@/app/resource-load'
 import { lazyPage } from '@/app/lazy-page'
 import { isStudioPocketViewport } from '@/lib/handheld'
@@ -2046,6 +2047,7 @@ export function AgentPanel({
             <p className="truncate text-sm font-semibold text-[var(--text-primary)]">{taskTitle?.trim() || '新任务'}</p>
           </div>
         )}
+        <FoldAction page="assistant" enabled={!!mobileIntegratedHeader}>
         {mobileIntegratedHeader ? <button
           type="button" onClick={openAgentOperations} aria-label="打开 Agent 操作中心" title="Agent 操作中心"
           className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md p-1 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)] motion-reduce:transition-none"
@@ -2201,6 +2203,7 @@ export function AgentPanel({
             )}
           </div>
         ) : null}</StudioPresence>
+        </FoldAction>
       </div> : null}
 
       {/* 消息流 */}

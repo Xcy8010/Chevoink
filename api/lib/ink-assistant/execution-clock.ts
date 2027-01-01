@@ -2,10 +2,11 @@ import type { Draft, Message } from './model.js'
 import { ianaZone } from './schedule-clock.js'
 import { productIdentity, type InkSurface } from './product-context.js'
 
-export type ExecutionClock = { requestedAt?: number; eventAt?: number; zone?: string; surface?: InkSurface | 'cloud' }
+export type ExecutionClock = { requestedAt?: number; attemptAt?: number; eventAt?: number; zone?: string; surface?: InkSurface | 'cloud' }
 
 // Reserve the maximum added UTF-8 envelope when fitting a draft. The real
 // provider usage, not this conservative bound, remains the only billable value.
+export const firstReplyTargetMs = 10_000
 export const executionClockBytes = 512
 export const cloudExecutionClockBytes = 240
 const heading = '参考资料\n'
@@ -62,6 +63,13 @@ export function executionDraft(draft: Draft, at: number, supplied?: ExecutionClo
     messages[0] = { ...system, content: stable + explanation }
   } else {
     messages[0] = { ...system, content: stable + (meta?.surface === 'cloud' ? cloudExplanation : explanation) + runtimeHeading + JSON.stringify(facts) }
+  }
+  // This is an advisory time target for the model's own first response.
+  // No timer, send, retry, deadline cancellation or output cap is attached.
+  if (draft.requestStage === 'incoming') {
+    const start = meta?.attemptAt ?? meta?.requestedAt ?? at
+    const spent = Number.isFinite(start) ? Math.max(0, Math.floor(at - start)) : 0
+    return { ...draft, messages, firstReplyMs: Math.max(0, firstReplyTargetMs - spent) }
   }
   return { ...draft, messages }
 }

@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useInk } from '../ink-context'
+import { inkDestination } from '../ink-destinations'
+import { statusOnlyTask } from './timeline'
 import type { InkThread } from '../use-ink-thread'
 import type { InkSource } from '../../../../shared/contracts/ink-assistant'
 import { chatFlow } from './chat-flow.js'
@@ -32,7 +34,7 @@ export function visibleBubbleKeys(container: HTMLElement, nodes: Iterable<HTMLEl
   const right = Math.min(bounds.right, viewport ? viewport.offsetLeft + viewport.width : innerWidth)
   const keys = new Set<string>()
   for (const node of nodes) {
-    const key = node.dataset.msg
+    const key = node.dataset.msg ?? node.dataset.receiptKey
     if (!key || !node.isConnected || !container.contains(node)) continue
     const rect = node.getBoundingClientRect()
     if (Math.min(rect.bottom, bottom) > Math.max(rect.top, top) &&
@@ -352,7 +354,16 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         if (!target && loadingOlder) return
         if (!target && older && !olderFailed && !turns.some(t => t.id === turnId)) { void older(); return }
         destination = undefined
-        if (!target) return
+        if (!target) {
+          // The ordinary chat has no status row to scroll to. For an explicit
+          // activity jump use the same readable session as its detail link.
+          const { thread, parked } = current.current
+          if (side !== 'ink' || parked || !thread.view || thread.reconnect) return
+          const card = statusOnlyTask(turns.find(t => t.id === turnId)?.reply)
+          const link = card && inkDestination({ kind: 'session', ...card.target })
+          if (link) events.navigate(link.to, link.sessionId)
+          return
+        }
         flow.interrupt()
         navigating = true
         const far = Math.abs(target.getBoundingClientRect().top - log.getBoundingClientRect().top) > log.clientHeight * 4
@@ -380,7 +391,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         }
         if (activity) focused?.render(activity, thread)
         if (previewImages?.some(img => !img.isConnected)) viewer?.()
-        const { pending, considering, reconnect, turns, ephemeral, profileChoice, composing, opening } = current.current.thread
+        const { work, workTitle, considering, reconnect, turns, ephemeral, profileChoice, composing, opening } = current.current.thread
         const before = first && turns[0]?.id !== first ? paper.querySelector<HTMLElement>('[data-turn]') : null
         const offset = before?.getBoundingClientRect().top
         const arrival = draft?.outbox.read().arrival
@@ -399,8 +410,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         first = turns[0]?.id || ''
         if (before?.isConnected && offset !== undefined) log.scrollTop += before.getBoundingClientRect().top - offset
         const thinking = considering || !opening && waiting
-        const work = pending?.activity?.kind
-        flow.work(work && work !== 'thinking' ? work : thinking ? 'thinking' : '')
+        flow.work(work || (thinking ? 'thinking' : ''), workTitle)
         flow.reconnect(reconnect)
         flow.end()
         if (!loaded && current.current.thread.view) restorePosition()
