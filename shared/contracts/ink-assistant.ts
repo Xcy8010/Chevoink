@@ -181,17 +181,24 @@ export type InkComponent =
   | { kind: 'recheck'; request?: string }
 
 export type InkForm = { source: string; id: string; kind: 'draw' | 'remind'; submitted?: boolean }
+export type InkFileLink = { kind: 'workFile'; novelId: string; title: string; turnId: string } & (
+  | { operation: 'import' }
+  | { operation: 'export'; chapterId?: string; chapterIds?: string[]; chapterTitle?: string; includeChapters?: false; includePlans?: true; includeMemories?: true }
+)
 export type InkLink = { label?: string; below?: true } & (
   | { kind: 'post'; postId: string; commentId?: string; title: string }
   | { kind: 'message'; conversationId?: string; messageId?: string; title: string }
   | { kind: 'notification'; notificationId?: string; source: 'personal' | 'announcement'; title: string }
   | { kind: 'book'; novelId: string; title: string }
   | { kind: 'session'; novelId: string; sessionId: string; title: string }
-  | { kind: 'chapter'; novelId: string; chapterId: string; title: string }
-  | { kind: 'settings'; novelId?: string; page: 'personalization' | 'security' | 'usage' | 'cards' | 'subscription' | 'styles' | 'skills' | 'memory' | 'model' | 'model-assignments' | 'appearance' | 'permissions' | 'archive' | 'profile' | 'companion' | 'packs' }
+  | InkFileLink
+  | { kind: 'memory'; novelId: string; memoryId: string; title: string; sessionId?: string }
+  | { kind: 'plan'; novelId: string; planId: string; title: string; sessionId?: string }
+  | { kind: 'chapter'; novelId: string; chapterId: string; title: string; sessionId?: string }
+  | { kind: 'settings'; novelId?: string; page: 'personalization' | 'security' | 'usage' | 'cards' | 'subscription' | 'styles' | 'skills' | 'memory' | 'model' | 'model-assignments' | 'appearance' | 'permissions' | 'archive' | 'profile' | 'companion' | 'packs' | 'work-memory' | 'cover' | 'meta' | 'export' | 'import-history' | 'invite' }
 )
 export type InkBookEffect = { kind: 'created' | 'renamed'; novelId: string; title: string; genre?: string }
-export type InkReply = { text: string; planSaved?: { novelId: string }; resetEpoch?: number; status?: true; statusText?: string; cardTermsLength?: number; sticker?: true; bookEffects?: InkBookEffect[]; quickReplies?: string[]; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; devicePlan?: DeviceGrant; deviceOffer?: DeviceOffer; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
+export type InkReply = { text: string; contentSaved?: { novelId: string; chapterId?: string }; planSaved?: { novelId: string }; resetEpoch?: number; status?: true; statusText?: string; cardTermsLength?: number; sticker?: true; bookEffects?: InkBookEffect[]; quickReplies?: string[]; plain?: true; messagesChanged?: true; links?: InkLink[]; deviceReady?: true; devicePlan?: DeviceGrant; deviceOffer?: DeviceOffer; memoryChanged?: true; creditsChanged?: true; settingsChanged?: 'profile' | 'preferences' | 'both' | 'library'; delivery?: 'not-sent' | 'unanswered'; retryAttempt?: string; absent?: true; failure?: 'unavailable' | 'refused' | 'unknown' | 'stale' | 'quota'; reaction?: string; component?: InkComponent; form?: InkForm }
 export type InkTurn = {
   contextLabels?: { kind: import('./context-refs.js').ContextRef['kind']; offset: number; name: string }[]
   drawing?: InkDirection
@@ -214,6 +221,8 @@ export type InkTurn = {
   reactions?: Partial<Record<InkSource['side'], InkTag>>
 }
 export type InkView = {
+  /** Current head only. Background work never represents a pending chat or receipt. */
+  working?: 'planning' | 'checking' | 'assembling'
   /** Head page only. Null when the latest outgoing message cannot be established. */
   latestUserTurnId?: string | null
   profileTicket?: string

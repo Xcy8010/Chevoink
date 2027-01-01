@@ -120,13 +120,17 @@ describe('internal assistant destinations', () => {
       personalization: 'personalization', permissions: 'permissions', profile: 'profile', memory: 'memory', skills: 'skills',
       styles: 'styles', archive: 'archives', model: 'models', appearance: 'appearance', companion: 'companion',
       'model-assignments': 'global-model-assignments',
+      'work-memory': 'work-memory', cover: 'cover', meta: 'meta', 'import-history': 'import-history', export: 'export', invite: 'invite',
       subscription: '/plan', packs: '/packs', security: '/account/profile#security', cards: '/account/usage#reset-cards', usage: '/account/usage',
     } satisfies Record<Extract<InkLink, { kind: 'settings' }>['page'], string>
     for (const page of Object.keys(routes) as (keyof typeof routes)[]) {
       const path = routes[page]
       const link: InkLink = { kind: 'settings', page }
       expect(inkDestination(link, '/studio/novel/current')?.to).toBe(path.startsWith('/') ? path : '/studio/novel/current?settings=' + path)
-      expect(inkDestination(link, '/account/profile')?.to).toBe(path.startsWith('/') ? path : '/studio?settings=' + path)
+      if (['work-memory', 'cover', 'meta', 'import-history', 'export', 'invite'].includes(page)) {
+        expect(inkDestination(link, '/account/profile')).toBeUndefined()
+        expect(inkDestination({ ...link, novelId: 'book' }, '/account/profile')?.to).toBe('/studio/novel/book?settings=' + path)
+      } else expect(inkDestination(link, '/account/profile')?.to).toBe(path.startsWith('/') ? path : '/studio?settings=' + path)
       if (!path.startsWith('/')) expect(studioDestination(path)).toBeDefined()
     }
     expect(inkDestination({ kind: 'settings', page: 'memory', novelId: 'other' }, '/studio/novel/current')?.to).toBe('/studio/novel/other?settings=work-memory')

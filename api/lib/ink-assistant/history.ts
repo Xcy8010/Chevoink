@@ -109,6 +109,7 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
       if ('novelId' in link && link.novelId) refs.books.add(link.novelId)
       if (link.kind === 'session') refs.sessions.add(link.sessionId)
       if (link.kind === 'chapter') refs.chapters.add(link.chapterId)
+      if (link.kind === 'workFile' && link.operation === 'export' && link.chapterId) refs.chapters.add(link.chapterId)
     }
     const card = row.turn.reply.component
     if (card?.kind === 'picture' && card.applied) refs.books.add(card.applied.novelId)
@@ -139,6 +140,8 @@ export async function readableTurns(studio: HistoryAccess, owner: string, record
     for (const link of turn.reply.links ?? []) {
       if ('novelId' in link && link.novelId && !allow?.books.has(link.novelId)) return masked
       if (link.kind === 'session' && allow?.sessions.get(link.sessionId) !== link.novelId) return masked
+      if (link.kind === 'workFile' && link.operation === 'export' && link.chapterId &&
+          allow?.chapters.get(link.chapterId)?.novelId !== link.novelId) return masked
       if (link.kind === 'chapter' && allow?.chapters.get(link.chapterId)?.novelId !== link.novelId) return masked
     }
     const creating = delivery?.newSession && (row.phase === 'pending' || row.phase === 'unknown') && !turn.reply.component

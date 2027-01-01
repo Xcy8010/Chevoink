@@ -2,7 +2,7 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import type { InkReply } from '../../../shared/contracts/ink-assistant'
 import { wakeAgentNotice } from '@/features/notifications/use-agent-notifications'
 
-type Hint = { id: string; novelId?: string; sessionId?: string; runId?: string; throughSeq?: number; library?: true; created?: true; messages?: true; planSaved?: true }
+type Hint = { id: string; novelId?: string; sessionId?: string; runId?: string; throughSeq?: number; library?: true; created?: true; messages?: true; planSaved?: true; contentSaved?: true; chapterId?: string }
 const id = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,64}$/u.test(value)
 const channels = new WeakMap<QueryClient, ReturnType<typeof connect>>()
 const visible = () => document.visibilityState !== 'hidden' && navigator.onLine !== false
@@ -20,6 +20,15 @@ export function observeInkPlanWrites(client: QueryClient, owner: string, novelId
   return () => { observers.delete(observer) }
 }
 
+type ContentObserver = { owner: string; novelId: string; refresh: (chapters: Set<string>) => void }
+const contentObservers = new WeakMap<QueryClient, Set<ContentObserver>>()
+export function observeInkContentWrites(client: QueryClient, observer: ContentObserver) {
+  const observers = contentObservers.get(client) ?? new Set<ContentObserver>()
+  contentObservers.set(client, observers)
+  observers.add(observer)
+  return () => { observers.delete(observer) }
+}
+
 function parse(raw: unknown): Hint | undefined {
   if (typeof raw !== 'string' || raw.length > 512) return
   try {
@@ -27,15 +36,17 @@ function parse(raw: unknown): Hint | undefined {
     if (!data || !id(data.id) || data.novelId !== undefined && !id(data.novelId) ||
       data.sessionId !== undefined && !id(data.sessionId) || data.library !== undefined && data.library !== true ||
       data.messages !== undefined && data.messages !== true ||
+      data.contentSaved !== undefined && (data.contentSaved !== true || !data.novelId) ||
+      data.chapterId !== undefined && (!id(data.chapterId) || !data.contentSaved) ||
       data.planSaved !== undefined && (data.planSaved !== true || !data.novelId) ||
       data.runId !== undefined && (!id(data.runId) || !id(data.sessionId) || !Number.isSafeInteger(data.throughSeq) || data.throughSeq < 1) ||
       data.created !== undefined && (data.created !== true || !data.novelId || !data.library)) return
-    return { id: data.id, novelId: data.novelId, sessionId: data.sessionId, runId: data.runId, throughSeq: data.throughSeq, library: data.library, created: data.created, messages: data.messages, planSaved: data.planSaved }
+    return { id: data.id, novelId: data.novelId, sessionId: data.sessionId, runId: data.runId, throughSeq: data.throughSeq, library: data.library, created: data.created, messages: data.messages, planSaved: data.planSaved, contentSaved: data.contentSaved, chapterId: data.chapterId }
   } catch { return }
 }
 
 function batch() {
-  return { sessions: new Set<string>(), books: new Set<string>(), plans: new Set<string>(), navigation: false, messages: false }
+  return { sessions: new Set<string>(), books: new Set<string>(), plans: new Set<string>(), content: new Map<string, Set<string>>(), navigation: false, messages: false }
 }
 
 export function modelPreferenceKey(family: unknown, area: unknown, scope: unknown) {
@@ -49,6 +60,10 @@ async function refresh(client: QueryClient, owner: string, work: ReturnType<type
   const { sessions, books, plans, navigation } = work
   if (plans.size && active()) for (const observer of planObservers.get(client) ?? []) {
     if (observer.owner === owner && plans.has(observer.novelId)) observer.refresh()
+  }
+  if (work.content.size && active()) for (const observer of contentObservers.get(client) ?? []) {
+    const chapters = work.content.get(observer.novelId)
+    if (observer.owner === owner && chapters) observer.refresh(chapters)
   }
   const match = (values: Set<string>, key: unknown) => typeof key === 'string' && (values.has(all) || values.has(key))
   const me = (key: QueryKey) => key.length === 2 && key[0] === 'community' && key[1] === 'me'
@@ -75,7 +90,10 @@ async function refresh(client: QueryClient, owner: string, work: ReturnType<type
       refetchType: work.messages ? 'active' : 'none' }, { cancelRefetch: false })
     await Promise.all([account, client.invalidateQueries({ predicate: query => accept(query.queryKey) }, { cancelRefetch: false })])
   }
-  await Promise.all([navigation && group(lists), books.size > 0 && group(titles, true),
+  const memories = ([area, facet, uid, novelId]: QueryKey) => area === 'studio' &&
+    ((facet === 'memory-sets' || facet === 'memory-context') && uid === owner && work.content.has(String(novelId)) ||
+      uid === 'memory-graph' && work.content.has(String(facet)))
+  await Promise.all([work.content.size > 0 && group(memories), navigation && group(lists), books.size > 0 && group(titles, true),
     sessions.size > 0 && group(queue), work.messages && group(inbox)])
 }
 
@@ -98,18 +116,23 @@ function connect(client: QueryClient, owner: string) {
       earliest = Date.now() + 250
       void refresh(client, owner, work, () => !stopped && visible()).finally(() => {
         running = false
-        if (pending.navigation || pending.sessions.size || pending.messages || pending.plans.size) schedule()
+        if (pending.navigation || pending.sessions.size || pending.messages || pending.plans.size || pending.content.size) schedule()
       })
     }, Math.max(50, earliest - Date.now()))
   }
   function hint(data: Hint, send = false) {
-    const key = data.planSaved ? 'plan:' + data.id : data.id
+    const key = data.contentSaved ? 'content:' + data.id : data.planSaved ? 'plan:' + data.id : data.id
     if (stopped || seen.has(key)) return
     seen.add(key)
     if (seen.size > 256) seen.delete(seen.values().next().value!)
     if (data.messages) pending.messages = true
     if (data.planSaved && data.novelId) pending.plans.add(data.novelId)
-    if (!data.messages && !data.planSaved || data.library || data.sessionId) pending.navigation = true
+    if (data.contentSaved && data.novelId) {
+      const chapters = pending.content.get(data.novelId) ?? new Set<string>()
+      if (data.chapterId) chapters.add(data.chapterId)
+      pending.content.set(data.novelId, chapters)
+    }
+    if (!data.messages && !data.planSaved && !data.contentSaved || data.library || data.sessionId) pending.navigation = true
     // Creation wakes the same authoritative list as a manual new book. Its
     // empty local composer is projected from that list, never from an SSE id.
     if (data.library || data.created) pending.books.add(data.novelId ?? all)
@@ -191,7 +214,10 @@ export function publishInkStudio(client: QueryClient, owner: string, command: st
   const plan = reply.planSaved?.novelId
   const saved = id(plan)
   if (saved) live.hint({ id: command, novelId: plan, planSaved: true }, true)
-  if (!sessionId && !library && !messages) return saved
+  const content = reply.contentSaved
+  const written = content && id(content.novelId) && (!content.chapterId || id(content.chapterId))
+  if (written) live.hint({ id: command, novelId: content.novelId, chapterId: content.chapterId, contentSaved: true }, true)
+  if (!sessionId && !library && !messages) return saved || !!written
   const novelId = target && 'novelId' in target && id(target.novelId) ? target.novelId : undefined
   live.hint({ id: command, novelId, sessionId, ...(library && { library: true }), ...(messages && { messages }) }, true)
   return true

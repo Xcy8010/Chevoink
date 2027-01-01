@@ -435,7 +435,7 @@ it('renders independent quote rows for both sides, including an outgoing retry a
   expect(paper.querySelectorAll('.rx-quote')).toHaveLength(2)
   expect(final.textContent).not.toContain('测试详情')
   const card = final.nextElementSibling!
-  expect(card.classList.contains('ink-notice')).toBe(true)
+  expect(card.matches('.bubble.ink.ink-confirm')).toBe(true)
   expect(card.classList.contains('has-options')).toBe(true)
   expect(card.textContent).toContain('测试详情')
   expect(card.querySelector('.rx-react')).toBeNull()

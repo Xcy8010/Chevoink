@@ -27,6 +27,8 @@ export type Follow = { runId: string; sessionId: string; next: number; interval:
 export type Observation = { evidenceKey?: string; received?: number; chapterId: string; novelId: string; savedAt: number; digest: string; length?: number; watchIds?: string[] }
 export type ReactionOffer = { target: InkSource; revision: number; at: number; version: number; received: number; latest?: string }
 export type Account = Funding & {
+  work?: import('./parallel-tools.js').ParallelGroup[]
+  missions?: import('./mission-tools.js').MissionPointer[]
   adoptedAt?: number
   // Only admitted author turns advance this cursor. Progress, notices and late
   // replies cannot grant an older instruction a second chance to dispatch.
@@ -115,6 +117,10 @@ export type RecordEntry = {
     committed?: true
   }
   preparedLetter?: string
+  missionControl?: { goalId: string; novelId: string; sessionId: string; operation: 'pause' | 'resume' | 'cancel' }
+  parallel?: import('./parallel-tools.js').ParallelBinding
+  workStage?: 'running' | 'paused' | 'cancelled' | 'done' | 'waiting' | 'blocked' | 'reviewing'
+  missionReview?: import('./mission-tools.js').MissionReview
   actionOffer?: import('./action-tools.js').ActionOffer
   actionSource?: string
   actionConsumedBy?: string
@@ -184,6 +190,7 @@ export type RecordEntry = {
   modelMessageOf?: string
   /** A delivered question, distinct from the eventual answer. */
   replyQuestionId?: string
+  contentSaved?: { novelId: string; chapterId?: string }
   planSaved?: { novelId: string }
   asked?: boolean
   imageQuestion?: ImageQuestion
@@ -252,7 +259,9 @@ export interface Journal {
 export type ControlAccount = Omit<Account, 'notes'>
 export type ControlJournal = Omit<Journal, 'account'> & { account: ControlAccount }
 export type HistoryReader = Pick<Journal, 'entries' | 'recent' | 'latestVisibleId'> & {
-  account: Pick<Account, 'epoch' | 'version' | 'inbox' | 'profile' | 'agreements' | 'silence' | 'quietOnce' | 'coverQuestionId' | 'pictureGrants' | 'assistantMemoryDisabled' | 'drawing' | 'syncReceipt'>
+  account: Pick<Account, 'epoch' | 'version' | 'inbox' | 'profile' | 'agreements' | 'silence' | 'quietOnce' | 'coverQuestionId' | 'pictureGrants' | 'assistantMemoryDisabled' | 'drawing' | 'syncReceipt'> & {
+    work?: { epoch: number; created: number; state: string; review?: string | boolean; items: { request?: string | boolean; result?: string | boolean }[] }[]
+  }
 }
 
 function historyQueries(tx: Prisma.TransactionClient, owner: string, reading = false): Omit<HistoryReader, 'account'> {
@@ -548,6 +557,8 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
       const updated = JSON.stringify(account)
       if (original !== updated) {
         const due = account.agreements.flatMap(item => item.kind === 'remind' ? [item.retryAt ?? item.due] : item.follow ? [item.follow.next] : item.milestone ? [item.milestone.next] : [])
+        if (account.work) due.push(...account.work.filter(w => w.state === 'running').map(w => w.due))
+        if (account.missions) due.push(...account.missions.map(m => m.next))
         if (account.letterDrafts) due.push(...account.letterDrafts.map(d => d.deadline))
         if (account.contact?.days.length) due.push(contactCleanup(account.contact, owner))
         if (account.queuedObservation) due.push(account.queuedObservation.next)
@@ -604,7 +615,12 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
     // of the long-term notebook, reservations or outstanding receipts.
     history: (owner, run) => db.$transaction(async tx => {
       const [row] = await tx.$queryRaw<HistoryReader['account'][]>`
-        SELECT meta.* FROM ink_assistant_accounts AS a
+        SELECT meta.*, (SELECT jsonb_agg(jsonb_build_object(
+          'epoch', g->'epoch', 'created', g->'created', 'state', g->'state', 'review', g ? 'review',
+          'items', (SELECT jsonb_agg(jsonb_build_object('request', i ? 'request', 'result', i ? 'result'))
+            FROM jsonb_array_elements(g->'items') AS i)))
+          FROM jsonb_array_elements(a.data->'work') AS g) AS work
+        FROM ink_assistant_accounts AS a
         CROSS JOIN LATERAL jsonb_to_record(a.data) AS meta(
           epoch int, version int, inbox jsonb, profile jsonb, agreements jsonb, "syncReceipt" jsonb,
           silence jsonb, "quietOnce" jsonb, "coverQuestionId" text, "pictureGrants" jsonb, "assistantMemoryDisabled" boolean, drawing jsonb

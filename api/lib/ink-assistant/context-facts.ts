@@ -337,6 +337,7 @@ export function contextFacts(account: Account, input: ChatInput, history: Record
   const recent = recentObject(action, at)
   return {
     当前时间: new Date(at).toISOString(), 时区: zone,
+    ...(account.work?.length && { 小墨在办: '有独立任务在后台运行或等待。用 ink_work list 核对进度或补充、暂停、取消。不同的新要求自行处理，不能替换旧任务。' }),
     ...(action.locale && { 客户端语言: action.locale }),
     界面线索: env && { mode: env.mode, page: env.page, entry: env.entry, previous: env.previous, setting: env.setting,
       编辑章节: chapter && { savedAt: chapter.savedAt, 选中字符数: chapter.start !== undefined && chapter.end !== undefined &&
@@ -352,6 +353,6 @@ export function contextFacts(account: Account, input: ChatInput, history: Record
     最近引用: discussion || discussionUnresolved ? undefined : history.at(-1)?.bookReference?.title,
     最近明确讨论: discussion,
     直接附图: !!action.image, 改图参考: !!action.image?.reference, 附件: action.attachments?.map(a => a.name),
-    ...(action.localOriginals && { 本机原件: { 数量: action.localOriginals, 状态: '原件尚未上传。仅独立写作交办经本人确认后可转交；不要假称读过原件。' } }),
+    ...(action.localOriginals && { 本机原件: { 数量: action.localOriginals, 状态: '原件尚未上传。导入作品用 novel_import，作者核对并确认后才解析追加。仅明确委派并确认后才转交写作助手。未读不声称已读。' } }),
   }
 }

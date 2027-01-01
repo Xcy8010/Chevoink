@@ -129,6 +129,12 @@ export type MemorySpotlightRequest = {
   memoryType: string
   title: string
   memoryId?: string
+  scope?: { owner: string; novelId: string; sessionId: string | null }
+}
+
+export function memorySpotlightMatches(request: MemorySpotlightRequest, owner: string | undefined, novelId: string, sessionId?: string | null) {
+  const scope = request.scope
+  return !scope || scope.owner === owner && scope.novelId === novelId && scope.sessionId === (sessionId ?? null)
 }
 
 export type ToolNavigationRequest = {
@@ -374,7 +380,7 @@ type AgentStoreState = {
   setAutoFollow: (value: boolean) => void
   requestToolNavigation: (toolName: string, args: unknown, display?: AgentToolDisplayPayload) => void
   clearToolNavigationRequest: () => void
-  requestMemorySpotlight: (memoryType: string, title: string, memoryId?: string) => void
+  requestMemorySpotlight: (memoryType: string, title: string, memoryId?: string, scope?: MemorySpotlightRequest['scope']) => void
   /** 将刚通过作者审查的写入活动标记为已接受；执行成功本身仍只是已完成。 */
   markWorkspaceActivitiesAccepted: (criteria: { chapterId?: string; planId?: string; toolNames?: string[]; all?: boolean; receipts?: Array<{ runId: string; callId: string }>; runId?: string; reviewAfter?: string }) => void
 }
@@ -1398,8 +1404,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
 
   clearToolNavigationRequest: () => set({ toolNavigationRequest: null }),
 
-  requestMemorySpotlight: (memoryType, title, memoryId) => set({
-    memorySpotlight: { nonce: Date.now(), memoryType, title, memoryId },
+  requestMemorySpotlight: (memoryType, title, memoryId, scope) => set({
+    memorySpotlight: { nonce: Date.now(), memoryType, title, memoryId, scope },
   }),
 
   markWorkspaceActivitiesAccepted: (criteria) =>

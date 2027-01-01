@@ -66,11 +66,11 @@ const bodyReceipt = z.object({
 
 /** Direct writes bypass StoryCompilation. Bind the last saved revision to the
  * original run, including a later in-scope copy edit of the same chapter. */
-async function readWrittenChapters(tx: GoalEvidenceTx, goal: AgentGoal, bindings: Map<string, string>, revisionOnly: boolean) {
-  if (!bindings.size) return []
+async function readWrittenChapters(tx: GoalEvidenceTx, goal: AgentGoal, bindings: Map<string, string>, revisionOnly: boolean, ordinaryRuns: string[]) {
+  if (!bindings.size && !ordinaryRuns.length) return []
   const operations = await tx.agentOperation.findMany({
     where: { taskRootId: { in: [...bindings.values()] }, originRunId: { in: [...bindings.keys()] },
-      status: 'succeeded', action: { in: ['chapter_write', 'chapter_append', 'chapter_edit_range', 'chapter_rename', 'quality_analyze', 'continuity_validate'] } },
+      status: 'succeeded', action: { in: ['chapter_create', 'chapter_write', 'chapter_append', 'chapter_edit_range', 'chapter_rename', 'quality_analyze', 'continuity_validate'] } },
     select: { id: true, originRunId: true, taskRootId: true, action: true,
       effectReceipt: { select: { runId: true, resultHash: true, result: true } } },
     orderBy: { id: 'asc' },
@@ -93,8 +93,31 @@ async function readWrittenChapters(tx: GoalEvidenceTx, goal: AgentGoal, bindings
     if (!parsed.success) continue
     const { chapterId, revision, before, after } = parsed.data.toolResult.display
     if (!after.trim() || after === before) continue
-    if (revisionOnly || op.action === 'chapter_write' || op.action === 'chapter_append') written.add(chapterId)
+    // A new chapter with text emits a direct diff from an empty baseline.
+    // Empty chapters and reused targets only emit references, never body evidence.
+    if (op.action === 'chapter_create' && before !== '') continue
+    if (revisionOnly || op.action === 'chapter_create' || op.action === 'chapter_write' || op.action === 'chapter_append') written.add(chapterId)
     revisions.set(chapterId + ':' + revision, { operationId: op.id, contentHash: runtimeJson({ content: after }).hash })
+  }
+  // Ordinary loop runs persist their tool receipts in assistant message parts.
+  // Never substitute these for durable operation receipts or accept a text claim.
+  if (ordinaryRuns.length) {
+    const messages = await tx.agentMessage.findMany({
+      where: { sessionId: goal.sessionId, runId: { in: ordinaryRuns }, role: 'assistant',
+        run: { userId: goal.userId, novelId: goal.novelId, sessionId: goal.sessionId, taskRootId: null } },
+      select: { id: true, parts: true },
+    })
+    const saved = z.object({ type: z.literal('tool-call'), status: z.literal('success'),
+      toolName: z.enum(['chapter_create', 'chapter_write', 'chapter_append', 'chapter_edit_range']),
+      display: bodyReceipt.shape.toolResult.shape.display })
+    for (const message of messages) for (const part of Array.isArray(message.parts) ? message.parts : []) {
+      const result = saved.safeParse(part)
+      if (!result.success) continue
+      const { toolName, display: { before, after, chapterId, revision } } = result.data
+      if (!after.trim() || before === after || toolName === 'chapter_create' && before !== '') continue
+      if (revisionOnly || toolName !== 'chapter_edit_range') written.add(chapterId)
+      revisions.set(chapterId + ':' + revision, { operationId: 'message:' + message.id, contentHash: runtimeJson({ content: after }).hash })
+    }
   }
   if (!written.size) return []
   const current = await tx.chapter.findMany({ where: { authorId: goal.userId, novelId: goal.novelId, archivedAt: null, id: { in: [...written] } },
@@ -136,7 +159,9 @@ export async function inspectGoalEvidence(tx: GoalEvidenceTx, goal: AgentGoal) {
   }
   const requirements = objectiveRequirements(revision.objective, specs)
   const direct = await readWrittenChapters(tx, goal, new Map(executions.flatMap(({ run, runId }) =>
-    run.taskRootId ? [[runId, run.taskRootId] as const] : [])), specs[0]?.intent === 'revise' || specs[0]?.intent === 'global_transform')
+    run.taskRootId ? [[runId, run.taskRootId] as const] : [])), specs[0]?.intent === 'revise' || specs[0]?.intent === 'global_transform',
+    (revision.request as { inkSupervision?: number } | null)?.inkSupervision === 1
+      ? parentExecutions.filter(row => !row.run.taskRootId && row.run.status === 'completed').map(row => row.runId) : [])
   const compiled = [...new Map(compilations.filter(row => row.status === 'completed' && row.bridge?.committedAt && row.chapter?.content.trim()
     && row.bridge.targetRevision === row.chapter.revision).map(row => ({ id: row.chapter!.id, revision: row.chapter!.revision,
     contentHash: runtimeJson({ content: row.chapter!.content }).hash, wordCount: row.chapter!.wordCount,

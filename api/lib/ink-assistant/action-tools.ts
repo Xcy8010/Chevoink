@@ -42,6 +42,8 @@ type Action =
   | import('./task-history-review.js').HistoryOffer
   | import('./account-profile-offer.js').ProfileOffer
   | import('./archive-restore.js').RestoreAction
+  | import('./workbench-approval.js').WorkbenchAction
+  | import('./mission-tools.js').MissionAction
   | { kind: 'submit'; delivery: Delivery; instructionSource?: string; localOriginals?: number }
   | { kind: 'profile'; name: string; prior: string }
   | { kind: 'pause'; target: InkTarget; runId: string }
@@ -68,14 +70,14 @@ export function offer({ entry, now }: ToolContext, action: Action, label: string
       ...(action.kind === 'submit' && action.localOriginals && { localOriginals: action.localOriginals, originalsTurnId: entry.turn.id }) } } }
 }
 
-function canForward(ctx: ToolContext) {
+export function canForward(ctx: ToolContext) {
   const { text } = ctx.action
   return !confidentialRequest(text) && !containsCredential(text) && !privateAttachment(text) &&
     !sensitiveOrder(text) && !asksAboutWorkCost(text) && !refusesSpending(text) && !workOnHold(text) &&
     readCreditResetCardCommand(text) !== 'use'
 }
 
-async function destinationFor(ctx: ToolContext, args: z.infer<typeof task>, fresh?: boolean, prompt = ctx.action.text) {
+export async function destinationFor(ctx: ToolContext, args: z.infer<typeof task>, fresh?: boolean, prompt = ctx.action.text) {
   const { studio, owner, entry, action } = ctx
   if (!args.book && !args.session && !args.current && !fresh || !await studio.accountAllowed(owner, ['account_novels', 'task_context_list'])) return
   const selected = await resolveWritingDestination(studio, owner, {
@@ -89,6 +91,7 @@ async function destinationFor(ctx: ToolContext, args: z.infer<typeof task>, fres
 }
 
 function submit(ctx: ToolContext, delivery: Delivery, label: string, description: string, instructionSource?: string): ToolResult {
+  if (delivery.mode === 'search') description += '。确认后由指定会话的写作助手执行公开检索，使用创作区额度。'
   if (delivery.mode === 'delegate') description += '。转交原文「' + delivery.prompt + '」'
   const source = instructionSource ? ctx.prior : ctx.entry
   const references = source && writingRefs(source, delivery.target.novelId, delivery.prompt)
@@ -104,7 +107,7 @@ function submit(ctx: ToolContext, delivery: Delivery, label: string, description
   const originals = ctx.runtime?.originals
   const localOriginals = ctx.action.localOriginals
   if ((originals?.length || localOriginals) && (delivery.mode !== 'delegate' || delivery.resume || delivery.targetRunId || instructionSource)) {
-    return failed('原件只能交给新的独立写作任务')
+    return failed('转交原件仅支持新的独立任务。导入作品请用 novel_import。')
   }
   if (originals?.length) delivery.attachments = originals
   const attachments = localOriginals ? '。确认后将上传并转交本次选择的 ' + localOriginals + ' 份原件' :
@@ -287,7 +290,7 @@ export const actionTools: InkTool[] = [
   inkTool('studio_task_manage', '任务操作', '明确会话。watch 核验后直接跟踪完成通知，不派发。暂停、继续原检查点、补充原话均需本人确认。不能代批。', inspect.omit({ action: true }).extend({
     action: z.enum(['watch', 'pause', 'resume', 'supplement']),
   }), 'confirm', taskOperation),
-  inkTool('studio_delegate', '任务操作', '只在用户明确要求交给写作助手时使用。用户要你自己做的任务不要转交。单一委派省略 instruction 以保留整段原话，不截去句首。只在复合请求选完整分句时填。当前会话用 current=true，无需查询功能目录。把用户指定的原文及本轮已选原件交给指定写作会话，处理已有作品资料初始化、创作、角色、章节、修改、复查等。仅完善原书时先核对所指作品和缺项，不另建书或默认写章。先给本人确认，使用创作区额度。', workflow, 'confirm', async (ctx, { mode, fresh, instruction = ctx.action.text, ...params }) => {
+  inkTool('studio_delegate', '任务操作', '仅作者明确指定写作助手或交给写作会话才提议。默认由小墨亲自用 ink_tools 中对应工具处理，读写、文件、长任务或缺权限都不代表委派。单一委派省略 instruction 以保留整段原话，不截去句首。只在复合请求选完整分句时填。当前会话用 current=true，无需查询功能目录。把用户指定的原文及本轮已选原件交给指定写作会话，处理已有作品资料初始化、创作、角色、章节、修改、复查等。仅完善原书时先核对所指作品和缺项，不另建书或默认写章。先给本人确认，使用创作区额度。', workflow, 'confirm', async (ctx, { mode, fresh, instruction = ctx.action.text, ...params }) => {
     if (!canForward(ctx) || !authorizedInstruction(ctx.action.text, instruction, ctx.entry, 'delegate')) return failed('请仅选择用户允许转交的完整原文分句')
     const selected = await destinationFor(ctx, params, fresh, instruction)
     if (!selected) return expired()
@@ -342,7 +345,7 @@ export const actionTools: InkTool[] = [
       const draft = initialization(instruction, ctx.tx.account.profile!.name, title)
       return submit(ctx, draft, '新建作品并初始化', (title ? '《' + title + '》' : '新作品') + '，创建写作任务')
     }),
-  inkTool('web_search', '网站检索', '联网检索本人明确提供的公开问题，带来源，需创作区会话和本人确认。禁止将私稿拼接为查询。', z.strictObject({
+  inkTool('web_search', '网站检索', '仅在作者明确要求写作助手联网核查时使用，检索本人明确提供的公开问题，带来源，需创作区会话和本人确认。禁止将私稿拼接为查询。', z.strictObject({
     ...destination, query: publicWebQuestionSchema,
   }), 'confirm', async (ctx, { query, ...params }) => {
     const explicit = ctx.action.contextRefs?.find(r => r.kind === 'web')
@@ -396,9 +399,20 @@ export const actionTools: InkTool[] = [
     ctx.entry.offer = offer
     return receipt(limit.reply, false, {}, true)
   }),
-  inkTool('settings_link', '设置导航', '展示真实站内设置入口，不读取或修改设置。若用户需要查看仅本人可见的账号安全资料，选择 security，向本人提供入口，不能获取资料内容；同时可以继续处理其他独立请求。', z.strictObject({
-    page: z.enum(settingDestinations),
-  }), 'read', (_, { page }) => ({ data: { page }, reply: { text: '', links: [{ kind: 'settings', page }] } })),
+  inkTool('settings_link', '设置导航', '需要指引时给出可点的界面或弹窗，不修改设置。作品记忆 work-memory、作品信息 meta、封面 cover、导出选项 export、导入记录 import-history、邀请 invite。作品入口用已核对的 book 或当前作品，个人记忆 memory。若用户需要查看仅本人可见的账号安全资料，选择 security，向本人提供入口，不能获取资料内容；同时可以继续处理其他独立请求。', z.strictObject({
+    page: z.enum(settingDestinations), book: label.max(120).optional(),
+  }), 'read', async ({ action, entry, studio, owner }, { page, book }) => {
+    if (!['work-memory', 'cover', 'meta', 'export', 'import-history', 'invite'].includes(page)) {
+      return { data: { page }, reply: { text: '', links: [{ kind: 'settings', page }] } }
+    }
+    if (!await studio.accountAllowed(owner, ['account_novels'])) return expired()
+    const ids = book ? await studio.booksNamed(owner, book) : action.novelId ? [action.novelId] : []
+    if (ids.length !== 1 || !await studio.hasBook(owner, ids[0])) return failed('请先核对唯一作品或打开目标作品。')
+    const [novelId] = ids
+    entry.readTools = [...new Set([...entry.readTools ?? [], 'account_novels'])]
+    ;(entry.dependencies ??= []).push({ novelId, book: true })
+    return { data: { page }, reply: { text: '', links: [{ kind: 'settings', page, novelId }] } }
+  }),
   studioProgressTool,
   inkTool('studio_withdraw', '任务操作', '撤回最近一条本人通过小墨交办且仍在队列中的任务。可引用原交办卡片。需确认。', empty, 'confirm', async ctx => {
     const source = ctx.prior

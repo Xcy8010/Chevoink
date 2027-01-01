@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { renderWorkFile } from './work-file'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useInk } from '../ink-context'
@@ -255,11 +256,15 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         await current.current.thread.retryOne(id)
       },
       act(action) { if (!current.current.thread.send(action)) return false; actions.hide(); flow.end(true); return true },
+      workFile(node, link) {
+        return renderWorkFile(node, link, { owner, draft }, () => sheet.isConnected && current.current.ink.owner === owner &&
+          current.current.ink.identity?.epoch === ink.identity?.epoch, events.navigate)
+      },
       navigate(path, sessionId) {
         const live = current.current.ink
-        if (!sheet.isConnected || live.owner !== owner || live.identity?.epoch !== ink.identity?.epoch) return
+        if (!sheet.isConnected || live.owner !== owner || live.identity?.epoch !== ink.identity?.epoch) return false
         const handled = live.binding?.current?.follow?.(path, sessionId)
-        if (handled === 'blocked') return
+        if (handled === 'blocked') return false
         if (sessionId) {
           // Studio can stay mounted behind the assistant. Wake just this
           // observer so a completed handoff needn't wait for its next poll.
@@ -272,6 +277,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         }
         live.changeMini(false)
         if (handled !== 'selected') current.current.navigate(path)
+        return true
       },
       photo,
     }

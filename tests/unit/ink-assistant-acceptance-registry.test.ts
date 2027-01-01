@@ -46,6 +46,17 @@ const registered = [
   ['设备设置', 'device_settings_get', 'read'], ['设备设置', 'device_settings_apply', 'write'],
   ['对话', 'assistant_message_send', 'read'],
   ['作品阅读', 'plan_read', 'read'], ['作品计划', 'plan_save', 'write'],
+  ['作品阅读', 'prose_read', 'read'], ['作品正文', 'prose_save', 'write'],
+  ['作品阅读', 'setting_read', 'read'], ['作品设定', 'setting_save', 'write'],
+  ['作品文件', 'novel_import', 'confirm'], ['作品文件', 'novel_export', 'read'],
+  ['作品管理', 'workbench_read', 'read'], ['作品管理', 'workbench_save', 'write'],
+  ['作品检索', 'project_search', 'read'], ['作品检索', 'changeset_preview', 'write'],
+  ['作品管理', 'workbench_confirm', 'confirm'],
+  ['创作托管', 'mission_start', 'confirm'], ['创作托管', 'mission_status', 'read'], ['创作托管', 'mission_control', 'confirm'],
+  ['作品阅读', 'quality_report_get', 'read'], ['作品阅读', 'chapter_bridge_get', 'read'],
+  ['作品阅读', 'skill_catalog', 'read'], ['作品阅读', 'skill_load', 'read'],
+  ['作品阅读', 'platform_novel_search', 'read'], ['作品阅读', 'platform_novel_read', 'read'],
+  ['创作协作', 'ink_parallel', 'write'], ['创作协作', 'ink_work', 'write'],
 ] as const
 const actions = { watch: 'write', pause: 'confirm', resume: 'confirm', supplement: 'confirm' }
 

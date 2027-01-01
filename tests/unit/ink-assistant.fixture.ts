@@ -47,7 +47,7 @@ export class TestStore implements InkStore {
   }
   read(owner = 'a') { return structuredClone(this.rows.get(owner) ?? seed()) }
   async due(now: number, limit: number) {
-    return [...this.rows].filter(([owner, r]) => r.account.letterDrafts?.some(d => d.deadline <= now) ||
+    return [...this.rows].filter(([owner, r]) => r.account.work?.some(g => g.state === 'running' && g.due <= now) || r.account.missions?.some(m => m.next <= now) || r.account.letterDrafts?.some(d => d.deadline <= now) ||
       (r.account.contact?.days.length && contactCleanup(r.account.contact, owner) <= now) ||
       (r.account.queuedObservation && r.account.queuedObservation.next <= now) || (r.account.pendingInsight && r.account.pendingInsight.next <= now) || r.account.agreements.some(a => a.kind === 'remind' ? (a.retryAt ?? a.due) <= now : a.follow && a.follow.next <= now || a.milestone && a.milestone.next <= now))
       .slice(0, limit).map(([owner]) => owner)

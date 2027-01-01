@@ -22,12 +22,18 @@ function localDay(t: number, zone: string) {
 // or disclosure. The author’s actual message still governs any write.
 function readingScope(text: string) {
   return text
+    // These complete clauses choose a task window and its model, or
+    // decline an additional token cap. Preserve restrictions on sources,
+    // quoted material, disclosure and every other clause.
+    .replace(/(^|[，,。；;！!？?\n])\s*(?:只|仅)用当前会话(?:与|和)(?:默认|当前)模型(?:分配)?(?=[，,。；;！!？?\n]|$)/gu, '$1')
+    .replace(/(^|[，,。；;！!？?\n])\s*(?:不要|无需|不用)另设\s*tokens?\s*(?:上限|限额)(?=[，,。；;！!？?\n]|$)/giu, '$1')
+    .replace(/(^|[，,。；;！!？?\n])\s*(?:不要|不用|别|无需)(?:交给|委派给?|转交给?)写作(?:助手|Agent)(?:(?:或|也不要)(?:开启|启动)托管)?(?=[，,。；;！!？?\n]|$)/giu, '$1')
     // A no-edit clause followed by a separate output-format clause does not
     // forbid reading. Keep the entire restriction (including any other
     // verbs) in scope. Ignore only the standalone positive format suffix.
     .replace(/(^|[，,。；;！!？?\n])([ \t]*(?:请)?(?:别|不要|不用|无需)(?:换掉|替换|修改|改动|改变|更换|改写)[^别不勿禁无没，,。；;！!？?\n]{1,28})[，,。；;][ \t]*(?:(?:只要|只给|只发|只输出)正文(?:就好|即可|就行)?|正文(?:就好|即可|就行))(?=[。！! \t]*$)/u, '$1$2')
     .replace(/(^|[，,。；;！!？?\n])([ \t]*)(?:请)?(?:别|不要|不用|无需|不许|禁止|不需要)(?:(?:帮我|替我)(?:直接)?写|(?:帮我|替我)?(?:直接)?(?:代写|续写))(?:我的)?(?:正文|稿子?|手稿)(?=$|[，,。；;！!？?\s])/gu, '$1$2')
-    .replace(/(?:请)?(?:别|不要|不用|无需|不许|禁止|不需要)(?:替我|帮我)?(?:直接)?(?:修改|改动|重写|改写|改|动)(?:我的)?(?:原文|正文|稿子?|手稿)(?:内容)?(?:了|哈|哦)?(?=$|[，,。；;！!？?\s])/gu, '')
+    .replace(/(?:请)?(?:别|不要|不用|无需|不许|禁止|不需要)(?:替我|帮我)?(?:直接)?(?:覆盖|修改|改动|重写|改写|改|动)(?:我的)?(?:原文|原稿|正文|稿子?|手稿)(?:内容)?(?:了|哈|哦)?(?=$|[，,。；;！!？?\s])/gu, '')
 }
 
 // A disclosure limit narrows the data projected into chat. It never

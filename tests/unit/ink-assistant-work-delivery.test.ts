@@ -27,6 +27,15 @@ async function setup(items: NovelPlanArtifact[] = []) {
 }
 
 describe('XiaoMo writes directly to the plan folder', () => {
+  it('按作者要求给已有单份计划入口，不触发保存或委派', async () => {
+    const { f, savePlan } = await setup([original])
+    queueTools(f, [[nativeCall('plan_read', { book, intent: 'read', planId: original.id, link: true })]], '点标题打开。')
+    const reply = await f.say('帮我打开雾港来信的' + original.title)
+    expect(reply.links).toContainEqual({ kind: 'plan', novelId: 'book', planId: original.id, title: original.title })
+    expect(savePlan).not.toHaveBeenCalled()
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
+
   it('accepts a long draft only as a single advertised plan write', () => {
     const call = save({ content: '海'.repeat(5200) })
     const envelope = (calls: typeof call[]) => ({ id: crypto.randomUUID(), usage: { prompt_tokens: 10, completion_tokens: 5200 },

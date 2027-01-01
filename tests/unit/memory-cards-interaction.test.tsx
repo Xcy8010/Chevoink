@@ -13,7 +13,7 @@ import type { AgentStreamEvent } from '../../shared/contracts/agent-events'
 const store = vi.hoisted(() => ({ addComposerReference: vi.fn(), requestToolNavigation: vi.fn(), composerDraft: '',
   activeSessionId: null as string | null, runId: null as string | null, phase: 'idle',
   requestContext: null as (Extract<AgentStreamEvent, { type: 'context.usage' }> & { sessionId: string }) | null,
-  memorySpotlight: null as null | { nonce: number; memoryType: string; title: string; memoryId?: string } }))
+  memorySpotlight: null as null | import('../../src/features/studio/agent/agentStore').MemorySpotlightRequest }))
 vi.mock('../../src/features/studio/agent/agentStore', async importOriginal => ({
   ...await importOriginal<typeof import('../../src/features/studio/agent/agentStore')>(),
   useAgentStore: (select: (s: unknown) => unknown) => select(store),
@@ -250,6 +250,22 @@ it('missing spotlight does not silently navigate to the newest unrelated card', 
   await waitFor(() => expect(screen.getByRole('status').textContent).toContain('未能唯一定位该记忆'))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(fetchStoryMemories).toHaveBeenCalledWith('n', expect.objectContaining({ title: '并不存在的目标卡' }))
+})
+
+it('opens an inferred Ink card only for the receiving account, work and session, using its live type', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(() => document.body)
+  store.memorySpotlight = { nonce: Date.now(), memoryType: '', title: '', memoryId: firstCard.id,
+    scope: { owner: 'u', novelId: 'n', sessionId: 's' } }
+  const panel = render(<AgentMemoryCards novelId="other" sessionId="s" />)
+  panel.rerender(<AgentMemoryCards novelId="n" sessionId="other" />)
+  viewer.id = 'another'
+  panel.rerender(<AgentMemoryCards novelId="n" sessionId="s" />)
+  expect(fetchStoryMemories).not.toHaveBeenCalled()
+  viewer.id = 'u'
+  panel.rerender(<AgentMemoryCards novelId="n" sessionId="s" />)
+  await screen.findByRole('heading', { name: firstCard.title })
+  expect(fetchStoryMemories).toHaveBeenCalledWith('n', expect.objectContaining({ memoryId: firstCard.id, pageSize: 2 }))
+  expect(fetchStoryMemories).toHaveBeenCalledWith('n', expect.objectContaining({ memoryType: firstCard.memoryType }))
 })
 
 it('opens the saved card by ID even when the current name has changed', async () => {

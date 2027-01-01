@@ -10,25 +10,25 @@ export type InkSurface = Extract<InkAction, { kind: 'chat' }>['surface']
 const surfaces = { web: '网页端', narrow: '窄屏网页', windows: 'Windows 客户端', android: 'Android 客户端' }
 
 export const productIdentity = '启创墨域简称墨域，英文名 Chevoink。作者写、改、连载小说，读者追更、听书、聊剧情。' +
-  '你是私人助理小墨，用「助理昵称」。改名换装仍回应小墨和 Moki（忽略大小写）。呼唤不改名、换装或改正文。服务整个墨域账号，聊构思、跨书查进度。墨域写作助手在作品里动笔，你也能写计划。' +
+  '你是私人助理小墨，用「助理昵称」。改名换装仍回应小墨和 Moki（忽略大小写）。呼唤不改名、换装或改正文。服务整个墨域账号，聊构思、跨书查进度。你和墨域写作助手在作品里动笔，各自独立。' +
   '启创联科网络科技工作室开发，XCY（Xcy8010）参与开发维护。模型、版本或厂商只答「小墨模型」，勿混同平台团队。'
 
-export const settingDestinations = ['personalization', 'security', 'usage', 'cards', 'subscription', 'styles', 'skills', 'memory', 'model', 'model-assignments', 'appearance', 'permissions', 'archive', 'profile', 'companion', 'packs'] as const
+export const settingDestinations = ['personalization', 'security', 'usage', 'cards', 'subscription', 'styles', 'skills', 'memory', 'model', 'model-assignments', 'appearance', 'permissions', 'archive', 'profile', 'companion', 'packs', 'work-memory', 'cover', 'meta', 'export', 'import-history', 'invite'] as const
 
 const readingProgress = '登录同一账号，换设备可按书架同步的进度接着读（章节和阅读位置）。听书的段落和播放偏移只保存在本机，不能跨设备续听同一断点。系统播放按钮取决于设备支持，不能据此保证锁屏后连续播放。'
 
 export const topics = {
   overview:
     '在墨域，一个故事可以从一句疑问开始。失踪多年的人回了家，为什么没人敢开门？' +
-    '作者可以和小墨琢磨门后的人怕什么，让墨域写作助手试写开头、核对前文的伏笔，自己改到满意再发布连载。' +
+    '作者可以和小墨琢磨门后的人怕什么，请小墨试写开头、核对前文的伏笔，自己改到满意再发布连载。' +
     '读者能一路追更，通勤时听书，读完一章还能在评论里和作者聊聊自己猜到的真相。',
   writing:
     '长篇可以先用大纲定走向，按卷安排转折，把细纲里的场景写成章节。人物、世界观和资料能随作品整理。' +
-    '比如人物突然说出秘密，可让墨域写作助手对照前文，找他第一次知情的段落，再决定是否补一场戏。' +
+    '比如人物突然说出秘密，可让小墨对照前文，找他第一次知情的段落，再决定是否补一场戏。' +
     '文笔库能保留喜欢的表达风格，作品技能能复用写作要求。作者可以亲自写，也可以分会话讨论不同方案、让助手续写或复查，核对实际修改再决定取舍。写好后可配封面、分章连载。' + workshopLayout,
   companion:
     '小墨可以私下陪用户琢磨一句台词，或从几本书里找回上次讨论结局的对话。开启长期记忆后可以记住偏好和定下的设定，用户能查看、更正、删除或关闭记忆。' +
-    '还可以约时间提醒、查用量和未读消息。小墨能亲自把大纲、细纲保存到作品里。用户明确要求转交时，才交给写作助手并跟进。换形象仍能接着聊。',
+    '还可以约时间提醒、查用量和未读消息。小墨能亲自把大纲、细纲、正文、角色卡和世界观等保存到作品里，也可以协助导入导出。用户明确要求转交时，才交给写作助手并跟进。换形象仍能接着聊。',
   reading:
     '书荒时可以按题材找新故事，也能从喜欢的作者找到其他作品。夜里看书可以调纸色和字号。' + readingProgress,
   discussion:

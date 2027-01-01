@@ -9,10 +9,11 @@ export function useWorkspaceNovelTransition<Owner>({ owner, novelId, save, navig
   latest.current = { owner, novelId, save, navigate, onError }
   const intent = useRef(0), saving = useRef<{ owner: Owner; promise: Promise<void> } | null>(null)
   useEffect(() => () => { intent.current++ }, [])
-  return useCallback(async (target: string | (() => Promise<string>), sessionId?: string, beforeNavigate?: (novelId: string) => void) => {
+  return useCallback(async (target: string | (() => Promise<string>), sessionId?: string, beforeNavigate?: (novelId: string) => void,
+    follow?: () => void) => {
     const revision = ++intent.current, current = latest.current
     // Selecting A while A -> B is saving cancels B, including before any await.
-    if (target === current.novelId && !sessionId) return
+    if (target === current.novelId && !sessionId && !follow) return
     try {
       if (saving.current?.owner !== current.owner) {
         const promise = Promise.resolve().then(() => {
@@ -35,7 +36,8 @@ export function useWorkspaceNovelTransition<Owner>({ owner, novelId, save, navig
         if (revision !== intent.current || latest.current.owner !== current.owner) return
       }
       beforeNavigate?.(destination)
-      latest.current.navigate(destination, sessionId)
+      if (follow) follow()
+      else latest.current.navigate(destination, sessionId)
     } catch (error) {
       if (revision === intent.current && latest.current.owner === current.owner) latest.current.onError(error)
     }

@@ -1,3 +1,5 @@
+import { missionBridge } from './mission-storage.js'
+import { creativeBridge, type CreativeBridge } from './creative-storage.js'
 import { assertGovernanceAllowed } from '../governance-access.js'
 import { isDeepStrictEqual } from 'node:util'
 import { writingAttachmentMeta } from './writing-attachments.js'
@@ -106,6 +108,19 @@ type CommunitySend = typeof import('./community-send.js')
 type AuthorModel = typeof import('./author-model.js')
 type GlobalMemory = typeof import('./global-memory.js')
 export interface StudioBridge {
+  parallelSource?: (owner: string, target: { novelId: string; sessionId?: string }, source: import('./parallel-source.js').ParallelSource) =>
+    Promise<{ data: string; version: string; readTools: string[] }>
+  creative?: CreativeBridge
+  missions?: import('./mission-storage.js').MissionBridge
+  exportChapters?(owner: string, novelId: string, range: import('./prose-storage.js').ExportRange, sessionId?: string): Promise<import('./prose-storage.js').ExportChapters>
+  readProse?(owner: string, novelId: string, orderIndex?: number | string, sessionId?: string, continuity?: 'write' | 'existing'): Promise<import('./prose-storage.js').InkProseView>
+  saveProse?(owner: string, novelId: string, draft: import('./prose-storage.js').InkProseDraft, sessionId?: string): Promise<import('./prose-storage.js').InkStoredProse>
+  workbenchRead?(owner: string, target: Omit<import('./workbench-input.js').WorkbenchWindow, 'stamp'>): Promise<import('./workbench-input.js').Observation>
+  workbenchReview?(owner: string, request: import('./workbench-approval.js').ReviewRequest): Promise<import('./workbench-approval.js').Review>
+  workbenchCommit?(owner: string, action: import('./workbench-approval.js').WorkbenchAction): Promise<import('./workbench-input.js').Saved>
+  workbenchSave?(owner: string, target: import('./workbench-input.js').WorkbenchWindow, command: import('./workbench-input.js').Command): Promise<import('./workbench-input.js').Saved>
+  readSettings?(owner: string, novelId: string, sessionId?: string): Promise<import('./setting-storage.js').InkStoredSetting[]>
+  saveSetting?(owner: string, novelId: string, draft: import('./setting-storage.js').InkSettingDraft, sessionId?: string): Promise<import('./setting-storage.js').InkStoredSetting>
   readPlans?(owner: string, novelId: string, sessionId?: string): Promise<import('./plan-storage.js').InkStoredPlan[]>
   savePlan?(owner: string, novelId: string, draft: import('./plan-storage.js').InkPlanDraft, sessionId?: string): Promise<import('../agent/plan-artifacts.js').NovelPlanArtifact>
   contextRefLabels?: typeof import('../agent/context-refs.js').contextRefLabels
@@ -142,7 +157,7 @@ export interface StudioBridge {
   resumeCandidate?(owner: string, target: InkTarget): ReturnType<typeof import('./resume.js').resumeCandidate>
   lookup(owner: string, title?: string, novelId?: string): Promise<InkTarget[]>
   target(owner: string, novelId: string, sessionId: string): Promise<InkTarget | null>
-  check(owner: string, now: number, requested?: boolean): Promise<CreditDecision | null>
+  check(owner: string, now: number, requested?: boolean, scope?: 'studio' | 'dialogue'): Promise<CreditDecision | null>
   send(owner: string, delivery: Delivery, request: string): Promise<StudioState>
   inspect(owner: string, delivery: Delivery): Promise<StudioState>
   result(owner: string, delivery: Delivery): Promise<InkResult | null>
@@ -156,10 +171,12 @@ export interface StudioBridge {
   tasks(owner: string, focus: TaskQuery): Promise<TaskBrief[]>
 }
 
-export function cardDecision(summary: CreditAccountSummary, now: number, requested = false): CreditDecision | null {
+export function cardDecision(summary: CreditAccountSummary, now: number, requested = false, scope: 'studio' | 'dialogue' = 'studio'): CreditDecision | null {
   if (summary.suspended || summary.globallyPaused && !summary.tester?.pauseExempt) {
     return { reply: { text: '创作区暂时不能接收新任务，本条未提交。' } }
   }
+  // Internal reviewers reserve dialogue capacity, independently of the writing wallet.
+  if (scope === 'dialogue') return null
   const membership = summary.formalMembership
   const spendable = membership?.spendable ?? ((summary.totalRemaining ?? 0) > 0)
   if (spendable && !requested) return null
@@ -319,6 +336,9 @@ export function studioBridge(db: PrismaClient): StudioBridge {
     return run && ['queued', 'running'].includes(run.status) ? 'running' : 'attention'
   }
   return {
+    missions: missionBridge(db),
+    parallelSource: async (...args) => (await import('./parallel-source.js')).readParallelSource(db, ...args),
+    creative: creativeBridge(db),
     contextRefLabels: async (owner, refs) => (await import('../agent/context-refs.js')).contextRefLabels(owner, refs, reader(db)),
     contextRefs: async (owner, text, refs) => (await import('../agent/context-refs.js')).resolveContextRefs(owner, text, refs, reader(db)),
     async access(owner) {
@@ -335,6 +355,15 @@ export function studioBridge(db: PrismaClient): StudioBridge {
     },
     profileAvatar: async (owner, input, at) => (await import('./profile-avatar.js')).profileAvatarAction(reader(db), owner, input, at),
     renamePrivateBook: async (owner, novelId, title, expected) => (await import('./book-rename.js')).renamePrivateBook(reader(db), owner, novelId, title, expected),
+    exportChapters: async (owner, novelId, range, sessionId) => (await import('./prose-storage.js')).exportChapters(db, owner, novelId, range, sessionId),
+    readProse: async (owner, novelId, orderIndex, sessionId, continuity) => (await import('./prose-storage.js')).readProse(db, owner, novelId, orderIndex, sessionId, continuity),
+    saveProse: async (owner, novelId, draft, sessionId) => (await import('./prose-storage.js')).saveProse(db, owner, novelId, draft, sessionId),
+    workbenchRead: async (owner, target) => (await import('./workbench-storage.js')).workbenchRead(db, owner, target),
+    workbenchReview: async (owner, request) => (await import('./workbench-review.js')).reviewWorkbench(db, owner, request),
+    workbenchCommit: async (owner, action) => (await import('./workbench-review.js')).commitWorkbench(db, owner, action),
+    workbenchSave: async (owner, target, command) => (await import('./workbench-storage.js')).workbenchSave(db, owner, target, command),
+    readSettings: async (owner, novelId, sessionId) => (await import('./setting-storage.js')).readSettings(db, owner, novelId, sessionId),
+    saveSetting: async (owner, novelId, draft, sessionId) => (await import('./setting-storage.js')).saveSetting(db, owner, novelId, draft, sessionId),
     readPlans: async (owner, novelId, sessionId) => (await import('./plan-storage.js')).readPlans(db, owner, novelId, sessionId),
     savePlan: async (owner, novelId, draft, sessionId) => (await import('./plan-storage.js')).savePlan(db, owner, novelId, draft, sessionId),
     createBlankBook: async (owner, title, approved, genre) => (await import('./blank-book.js')).createBlankBook(reader(db), owner, title, approved, genre),
@@ -463,12 +492,12 @@ export function studioBridge(db: PrismaClient): StudioBridge {
       const summary = finalCopy(last?.parts)
       return summary ? { summary } : null
     },
-    async check(owner, now, requested) {
+    async check(owner, now, requested, scope) {
       const denied: CreditDecision = { reply: { text: '可以在用量设置中查看或使用重置卡。', component: { kind: 'studio-limit', next: ['usage'] } } }
       const allowed = () => accountToolsAllowed(reader(db), owner, ['account_credits'])
       if (requested && !await allowed()) return denied
       const { getCreditSummary } = await import('../credits.js')
-      const decision = cardDecision(await getCreditSummary(owner, reader(db)), now, requested)
+      const decision = cardDecision(await getCreditSummary(owner, reader(db)), now, requested, scope)
       if (!requested && decision?.reply.component?.kind === 'studio-limit' && !await allowed()) return denied
       return decision
     },

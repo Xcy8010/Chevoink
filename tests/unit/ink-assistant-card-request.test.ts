@@ -3,6 +3,15 @@ import { expect, it } from 'vitest'
 import { cardDecision } from '../../api/lib/ink-assistant/workspace.js'
 import { command, credit, fixture, origin } from './ink-assistant.fixture.js'
 
+it('keeps dialogue reviews independent of the writing wallet while respecting account and platform stops', () => {
+  const c = credit()
+  Object.assign(c.formalMembership!, { spendable: false, walletExhausted: true })
+  expect(cardDecision(c, origin)).not.toBeNull()
+  expect(cardDecision(c, origin, false, 'dialogue')).toBeNull()
+  expect(cardDecision({ ...c, suspended: true }, origin, false, 'dialogue')).not.toBeNull()
+  expect(cardDecision({ ...c, globallyPaused: true }, origin, false, 'dialogue')).not.toBeNull()
+})
+
 function lowCredit(percent = 9) {
   const c = credit()
   Object.assign(c.formalMembership!, { remainingPercent: percent, spendable: true, walletExhausted: false })

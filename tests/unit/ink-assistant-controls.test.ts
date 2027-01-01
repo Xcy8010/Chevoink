@@ -142,7 +142,8 @@ describe('assistant message controls', () => {
     expect(paper.querySelector('[role=status],.jump')).toBeNull()
     render({ ...turn, reply: { text: '', status: true, component: { kind: 'books', url: '', options: [{ id: 'b', title: '书', public: false }] } } })
     expect(paper.querySelector('[role=status] button')?.textContent).toContain('《书》')
-    expect(paper.querySelector('.bubble')).toBeNull()
+    expect(paper.querySelector('.bubble.ink.ink-confirm > .message-options')).toBeTruthy()
+    expect(paper.querySelector('[data-msg]')).toBeNull()
     list.dispose()
   })
 
@@ -304,7 +305,7 @@ it.each([
 ] as const)('embeds server-issued %o controls while preserving bubble and action identity', (item, label, expected) => {
   const { paper, list, act, render, turn } = mount(item as InkComponent)
   const bubble = paper.querySelector<HTMLElement>('.bubble.ink')!
-  const container = item.kind === 'action' ? paper.querySelector<HTMLElement>('.ink-notice')! : bubble
+  const container = item.kind === 'action' ? paper.querySelector<HTMLElement>('.bubble.ink.ink-confirm')! : bubble
   if (item.kind === 'action') {
     expect(container.textContent).toContain(item.detail)
     expect(bubble.textContent).not.toContain(item.detail)
@@ -339,10 +340,11 @@ it('suppresses historical tool lines and cover failures, retaining speech and re
   ]
   list.render(rows)
   expect(paper.textContent).not.toMatch(/归档查询|未更换/)
+  expect(paper.querySelector('.ink-notice')).toBeNull()
   expect(paper.textContent).toContain('已经查好了。')
-  expect(paper.querySelectorAll('.ink-notice')).toHaveLength(1)
-  expect(paper.querySelector('.ink-notice')?.textContent).toContain('预计费用 1 元')
-  expect(paper.querySelector('.ink-notice button')?.textContent).toBe('确认')
+  expect(paper.querySelectorAll('.bubble.ink.ink-confirm')).toHaveLength(1)
+  expect(paper.querySelector('.bubble.ink.ink-confirm')?.textContent).toContain('预计费用 1 元')
+  expect(paper.querySelector('.bubble.ink.ink-confirm button')?.textContent).toBe('确认')
   list.render([{ ...turn, reply: { ...turn.reply, statusText: '记忆 · 已新增\n历史对话 · 未核实\n其他内部记录\n\n预计费用 1 元',
     cardTermsLength: '预计费用 1 元'.length } }])
   expect(paper.textContent).not.toMatch(/记忆|未核实|其他内部记录/)

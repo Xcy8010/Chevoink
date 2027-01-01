@@ -37,6 +37,14 @@ export function describeActivity(row: RecordEntry, active: ReadonlySet<string>):
   const { turn, picture, delivery, phase } = row
   const { component: card } = turn.reply
   if (row.hidden || row.followUp || row.withdrawing || (!turn.message && !turn.attachmentNames?.length && !turn.image && !picture && !delivery) || turn.reply.reaction) return
+  if (row.workStage) {
+    const state = row.workStage === 'reviewing' ? 'running' : ['paused', 'blocked', 'waiting'].includes(row.workStage)
+      ? 'attention' : row.workStage as 'running' | 'done' | 'cancelled'
+    const title = ({ running: '正在核对内容', paused: '已暂停', waiting: '等待你的答复', blocked: '需要核对进度',
+      reviewing: '正在整理回复', cancelled: '已取消', done: '已整理完成' })[row.workStage]
+    return { kind: 'organizing', title: '整理创作资料', summary: title, state,
+      steps: [{ side: 'ack', nonNavigable: true, title, state }] }
+  }
   let kind: ActivityKind
   let state: ActivityState = phase === 'done' ? 'done' : 'running'
   let stage: string | undefined

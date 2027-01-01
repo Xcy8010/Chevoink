@@ -142,7 +142,15 @@ export async function superviseAgentGoal(userId: string, sessionId: string, goal
       const completion = current && run?.status === 'completed' && run.taskRootId
         ? await readDurableGoalCompletionReceipt(tx, run.taskRootId, run.id) : null
       const settled = run?.status === 'completed' && (!run.taskRootId || completion)
-      if (settled && goalDelivered(inspection, completion)) {
+      const delivered = !!settled && goalDelivered(inspection, completion)
+      // Ink reviews only after settlement, never a pending approval, an
+      // unknown usage record, an author stop, or a placed root in recovery.
+      const review = run && !placed && !completion?.needsAnswer && !inspection.needsScopeDecision &&
+        (settled || run.status === 'failed') && !inspection.blockers.some(b => b.code === 'IMPORT_AWAITING_RESULT')
+        ? await (await import('../ink-assistant/mission-state.js')).beforeCompletion(tx, goal, inspection.progressHash, delivered)
+        : 'normal'
+      if (review === 'wait') return null
+      if (delivered && review === 'normal') {
         const receipt = { source: 'domain-evidence', progressHash: inspection.progressHash }
         await tx.agentGoalEvidence.upsert({ where: { goalId_revision_criterionId: { goalId, revision: goal.currentRevision, criterionId: 'author-objective' } },
           create: { goalId, revision: goal.currentRevision, criterionId: 'author-objective', kind: 'objective',

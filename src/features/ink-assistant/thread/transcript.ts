@@ -5,7 +5,7 @@ import { buildAuthHeader } from '@/lib/auth-token'
 import { readApiBlobResponse, readOwnerGuard } from '@/app/read-recovery'
 import { inkMessage } from '@/features/studio/agent/ink-message'
 import { emoji, renderInlineEmoji } from './emoji-panel.js'
-import type { InkAction, InkReply, InkSource, InkTurn } from '../../../../shared/contracts/ink-assistant'
+import type { InkFileLink, InkAction, InkReply, InkSource, InkTurn } from '../../../../shared/contracts/ink-assistant'
 import { cancelChoice, messageOptions, optionRow, quickReplyOptions, typedOption, updateOptionRow, type ProfileChoice } from './message-options'
 import { historyWindow, type Ephemeral } from './history-window'
 import { inkNavigation } from './ink-navigation'
@@ -18,7 +18,8 @@ type Events = {
   repaint?(): void
   retryOne?(id: string): Promise<void>
   act(value: InkAction): boolean | void
-  navigate(to: string, sessionId?: string): void
+  workFile?(node: HTMLElement, link: InkFileLink): () => void
+  navigate(to: string, sessionId?: string): void | boolean
   photo(img: HTMLImageElement, button: HTMLElement): void
   preview?(id: string): string | undefined
   watch?(node: HTMLElement): () => void
@@ -178,7 +179,10 @@ function userPicture(row: Record, id: string, path: string | undefined, provisio
 
 function result(node: HTMLElement, { component: item, links, status }: InkReply, events: Events, disposers: Array<() => void>) {
   if (!item && !links?.length) return
-  const link = inkNavigation(node, links, events.navigate)
+  const link = inkNavigation(node, links?.filter(l => l?.kind !== 'workFile'), events.navigate)
+  for (const file of links ?? []) if (file?.kind === 'workFile' && events.workFile) {
+    disposers.push(events.workFile(node, file))
+  }
   if (!item) return
   switch (item.kind) {
     case 'action': {
@@ -482,7 +486,10 @@ function renderPage(paper: HTMLElement, actions: Actions, events: Events,
         const node = place(key, signature, () => {
           const node = document.createElement('div')
           const cleanups: Array<() => void> = []
-          node.className = welcome ? 'ink-welcome' : notice ? 'ink-notice' : 'bubble ' + who
+          // Consent still belongs to the server offer, never to quoted/copyable model text.
+          const approval = notice && !welcome && !!reply.component &&
+            (reply.component.kind === 'action' || coverState || !!messageOptions(id, reply.component, events, profile).length)
+          node.className = welcome ? 'ink-welcome' : approval ? 'bubble ink ink-confirm' : notice ? 'ink-notice' : 'bubble ' + who
           if (notice) {
             node.setAttribute('role', welcome ? 'group' : 'status')
             if (!suffix) node.dataset.receiptKey = key

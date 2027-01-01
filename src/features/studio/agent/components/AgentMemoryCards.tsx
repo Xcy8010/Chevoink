@@ -15,7 +15,7 @@ import { fetchStoryMemories, fetchStoryMemorySets } from '../agentApi'
 import { isMemoryAccessError, readMemorySnapshot, refreshMemoryAfterWrite } from '../lib/memory-read'
 import MemoryCardEditor, { MemoryCardDeleteDialog } from './MemoryCardEditor'
 import { MemoryMarkdown, MemorySnippet } from './MemoryMarkdown'
-import { useAgentStore } from '../agentStore'
+import { memorySpotlightMatches, useAgentStore } from '../agentStore'
 import { useShellStore } from '@/store/useShellStore'
 import type { StoryMemoryCard, StoryMemorySet } from '../../../../../shared/contracts/index.js'
 import './memory-catalog.css'
@@ -110,7 +110,8 @@ function MemoryShelf({ pocket,userId, novelId, sessionId, active }: ShelfProps &
   }, [toast])
 
   useEffect(() => {
-    if (!userId || snapshot?.denied || !memorySpotlight || memorySpotlight.nonce === spotlightNonce.current) return
+    if (!userId || snapshot?.denied || !memorySpotlight || memorySpotlight.nonce === spotlightNonce.current ||
+        !memorySpotlightMatches(memorySpotlight, userId, novelId, sessionId)) return
     if (Date.now() - memorySpotlight.nonce > 8000 || !section.current || section.current.offsetParent === null) return
     const { memoryType, title, nonce, memoryId } = memorySpotlight
     let cancelled = false
@@ -125,14 +126,14 @@ function MemoryShelf({ pocket,userId, novelId, sessionId, active }: ShelfProps &
       if (result.total === 1 && result.items.length === 1 && (!memoryId || result.items[0].id === memoryId)) {
         spotlightNonce.current = nonce
         trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-        setLocation({ memoryType, card: result.items[0] })
+        setLocation({ memoryType: result.items[0].memoryType, card: result.items[0] })
       } else unavailable()
     }).catch((reason: unknown) => {
       if (!cancelled && isMemoryAccessError(reason)) denyCatalog(reason.message)
       else unavailable()
     })
     return () => { cancelled = true }
-  }, [memorySpotlight, novelId, userId, snapshot?.denied, denyCatalog])
+  }, [memorySpotlight, novelId, userId, sessionId, snapshot?.denied, denyCatalog])
 
   const { rendered: visibleLocation, phase } = useStudioPresence(location)
   const open = (memoryType: string, button: HTMLButtonElement) => {

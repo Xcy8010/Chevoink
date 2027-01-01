@@ -74,6 +74,31 @@ async function armedClick(name: string | RegExp) {
 }
 
 describe('一键导入自动管线', () => {
+  it('小墨的本机原件先核对目标和费用，确认后才追加且不替换在途任务', async () => {
+    const direct = vi.fn().mockResolvedValue(receipt)
+    const { client, props } = dialogProps({ fromInk: true, direct })
+    render(<ImportDialog {...props} />)
+    expect(await screen.findByText('小说.txt')).toBeTruthy()
+    expect(screen.getByText(/识别目录可能调用/)).toBeTruthy()
+    expect(client.preflight).not.toHaveBeenCalled()
+    expect(client.upload).not.toHaveBeenCalled()
+    await armedClick('确认追加导入')
+    await waitFor(() => expect(props.onImported).toHaveBeenCalledWith(receipt))
+    expect(client.preflight).toHaveBeenCalledWith('a', undefined, true)
+    expect(client.create).toHaveBeenCalledWith('a', 'intent', { kind: 'basic' }, false)
+    expect(direct).toHaveBeenCalledTimes(1)
+  })
+
+  it('小墨发现同作品已有预览时保留原任务', async () => {
+    const { client, props } = dialogProps({ fromInk: true, direct: vi.fn() })
+    vi.mocked(client.list).mockResolvedValue([status])
+    render(<ImportDialog {...props} />)
+    expect(await screen.findByText(/这部作品还有未完成的导入/)).toBeTruthy()
+    expect(client.create).not.toHaveBeenCalled()
+    expect(client.cancel).not.toHaveBeenCalled()
+    expect(screen.queryByText('确认追加导入')).toBeNull()
+  })
+
   it('人工控件不允许用 review 掩盖混合的缺失阻断项或 failed 状态', () => {
     const report: NovelImportReportDto = { ...cleanReport,
       items: [{ id: 'i1', kind: 'page', source: 's#1', status: 'native', excludable: true }, { id: 'i2', kind: 'page', source: 's#2', status: 'failed', excludable: true }],

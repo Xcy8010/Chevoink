@@ -82,6 +82,12 @@ describe.runIf(available)('小墨直接读写作品计划', () => {
     const items = await studio.readPlans!(owner, novelId)
     expect(items).toHaveLength(2)
     expect(items).toContainEqual({ ...child, reviewState: 'stale' })
+    const current = items.find(item => item.id === parent.id)!
+    const rewritten = await studio.savePlan!(owner, novelId, {
+      ...detail(current), ...revision(child), content: `核对新大纲的线索：${current.content}`,
+    })
+    expect(rewritten).toMatchObject({ id: child.id, parentPlanHash: current.planHash, reviewState: 'current' })
+    expect(await studio.readPlans!(owner, novelId)).toContainEqual(rewritten)
     await updateNovelPlanArtifact(owner, parent.id, { saved: false })
     await expect(studio.savePlan!(owner, novelId, detail(parent, 4))).rejects.toMatchObject({ code: 'PLAN_PARENT_INVALID' })
   }), 30_000)

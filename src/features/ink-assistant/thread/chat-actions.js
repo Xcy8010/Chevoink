@@ -4,7 +4,7 @@ import {prepareArrival} from './message-motion.ts'
 // Match only the words already in the message. Preserve formatting, code,
 // quoted passages and any other links in this bubble.
 const cut=s=>Array.from(s).slice(0,74).join('')+(Array.from(s).length>74?'…':'')
-export function messageActions({paper,log,thread,input,name,openPhoto,onReaction,onViewport,live}){
+export function messageActions({paper,log,thread,input,name,openPhoto,onReaction,onViewport,live,preview=false}){
  const header=thread.querySelector('header'),footer=thread.querySelector('footer')
  const surface=thread.getRootNode().host
  const byId=new Map(),byBubble=new WeakMap(),replies=new Map(),references=new Map(),quoteTargets=new WeakMap()
@@ -301,6 +301,7 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    byBubble.set(b,r);byId.set(r.id,r)
    replies.get(r.id)?.forEach(linkReply)
    refreshReferences(r.id)
+   if(preview)return r
    const tools=make('span','rx-tools')
    const react=iconButton('SmilePlus','添加表情','rx-icon rx-react')
    react.setAttribute('aria-expanded','false')
@@ -398,10 +399,13 @@ export function messageActions({paper,log,thread,input,name,openPhoto,onReaction
    const quote=e.target.closest('.rx-quote')
    if(quote){
      const parent=byId.get(quoteTargets.get(quote))
-     if(parent?.b.isConnected)begin(parent.b)
+     if(parent?.b.isConnected){
+       if(preview)parent.b.focus()
+       else begin(parent.b)
+     }
      return
    }
-   if(!hit)return
+   if(!hit||preview)return
    const act=e.target.closest('button')
    if(!act)return
    if(act.matches('.rx-react'))present(hit,act,{pin:true,keyboard:e.detail===0,touch:e.pointerType==='touch'})

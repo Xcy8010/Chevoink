@@ -336,7 +336,7 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
     if (files) {
       draft.dismiss()
       if (privateAttachment(message.text)) return warn('附件没有发出。我会把它留在本机草稿里。')
-      if (replyTo && !inline) return warn('请先取消引用，再把附件交给写作会话。')
+      if (replyTo && !inline) return warn('请先取消引用，再发送附件和处理要求。')
     }
     if (thread.send({ ...message, ...(localOriginals && { localOriginals }), document: documentFile, image, replyTo, coverQuestionId })) {
       accepted()

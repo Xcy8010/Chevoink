@@ -152,7 +152,7 @@ it('counts direct writes once after a revision, rejects stale or unrelated evide
   let prompt = '继续按照细纲写后五章的正文'
   const run = { id: 'run', status: 'completed', taskRootId: 'root', taskSpec: buildTaskSpec({ novelId: 'novel', runId: 'run', prompt }) }
   const chapters = Array.from({ length: 5 }, (_, i) => ({ id: 'c' + i, orderIndex: 6 + i, revision: 2, content: '正文' + i, wordCount: 3 }))
-  const operations = chapters.flatMap((chapter, index) => ['chapter_write', index ? 'chapter_edit_range' : 'quality_analyze'].map((action, i) => {
+  const operations = chapters.flatMap((chapter, index) => [index % 2 ? 'chapter_create' : 'chapter_write', index ? 'chapter_edit_range' : 'quality_analyze'].map((action, i) => {
     const result = { toolResult: { display: { kind: 'chapterDiff', chapterId: chapter.id, appliedDirectly: true, revision: i + 1,
       before: i ? '初稿' : '', after: i ? chapter.content : '初稿' } } }
     return { id: action + chapter.id, action, taskRootId: 'root', originRunId: 'run',
@@ -168,14 +168,26 @@ it('counts direct writes once after a revision, rejects stale or unrelated evide
     storyCompilation: { findMany: async () => [] }, agentArtifact: { findMany: async () => [] },
     novelImportJob: { findMany: async () => [] }, novel: { findUniqueOrThrow: async () => ({ coverAssetId: null }) },
     agentGoalEvidence: { findUnique: async () => null }, agentGoalUsage: { count: async () => 0 },
-    agentOperation: { findMany: async ({ where }: { where: {status: unknown} }) => where.status === 'succeeded' ? [...operations, rename] : [] },
-    chapter: { findMany: async () => chapters },
+    agentOperation: { findMany: async ({ where }: { where: { status: unknown; action: { in: string[] } } }) =>
+      where.status === 'succeeded' ? [...operations, rename].filter(op => where.action.in.includes(op.action)) : [] },
+    chapter: { findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
+      chapters.filter(chapter => where.id.in.includes(chapter.id)) },
   } as unknown as Prisma.TransactionClient
   const goal = { id: 'goal', userId: 'user', novelId: 'novel', currentRevision: 1, currentRunId: 'run' } as AgentGoal
   const result = await inspectGoalEvidence(tx, goal)
   expect(result.requirements.requiredChapterCount).toBe(5)
   expect(result.facts.chapters).toHaveLength(5)
   expect(result.blockers).toEqual([])
+  const created = operations[2].effectReceipt
+  const initial = structuredClone(created.result)
+  for (const display of [{ kind: 'chapterRef' }, { after: '' }, { before: '已存在' }]) {
+    created.result = structuredClone(initial)
+    Object.assign(created.result.toolResult.display, display)
+    created.resultHash = runtimeJson(created.result).hash
+    expect((await inspectGoalEvidence(tx, goal)).facts.chapters).toHaveLength(4)
+  }
+  created.result = initial
+  created.resultHash = runtimeJson(initial).hash
   chapters[0].revision++
   operations[3].effectReceipt.resultHash = 'invalid'
   operations[5].effectReceipt.runId = 'unrelated'

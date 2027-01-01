@@ -30,7 +30,7 @@ export default function InkGuide() {
     async function introduce(epoch: number) {
       const { access } = await inkApi.access(signal)
       if (signal.aborted) return
-      if (access === 'unavailable') { setFailure('暂时无法领养小墨，请先检查账号状态。'); return }
+      if (access === 'unavailable') { setFailure('这个账号暂时无法领养小墨，请检查账号状态。'); return }
       if (!draft.current) {
         let progress: TourState | undefined
         try {
@@ -52,18 +52,18 @@ export default function InkGuide() {
       await inkApi.execute(draft.current)
       const view = await inkApi.view(signal)
       if (signal.aborted) return
-      if (!view.profile) { setFailure('这次没能完成领养，名字和形象还在。'); return }
+      if (!view.profile) { setFailure('还没确认领养成功。你选的名字和形象都留着。'); return }
       try { sessionStorage.removeItem(key) } catch { /* optional */ }
       latest.current.setPet({ show: true })
       latest.current.updated(view)
       latest.current.refresh(true)
     }
     void introduce(epoch).catch(() => {
-      if (!signal.aborted) setFailure('暂时没连上，刚才选的内容还在。')
+      if (!signal.aborted) setFailure('暂时没能连上小墨，请稍后再试。')
     })
     return () => ctl.abort()
   }, [epoch, owner, attempt])
   return failure ? <div className="flex h-full items-center justify-center gap-3 text-sm">{failure}
-    <button type="button" className="underline" onClick={() => { setFailure(''); retry(n => n + 1) }}>重试</button>
+    <button type="button" className="underline" onClick={() => { setFailure(''); retry(n => n + 1) }}>再试一次</button>
   </div> : null
 }

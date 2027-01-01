@@ -34,6 +34,7 @@ export type ImportDialogProps = {
   /** 一键入口文件：自动解析后停在预览，最终写入始终由用户确认。 */
   direct?: typeof importDirectly
   autoFile?: File | null
+  fromInk?: boolean
   /** Status handoff: view only until a fresh human confirmation flow is requested. */
   initialJobId?: string
   initialView?: 'history'
@@ -50,7 +51,7 @@ export type ImportDialogProps = {
 
 const button = 'rounded-lg border border-[var(--border-subtle)] px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40'
 const primary = `${button} bg-[var(--surface-contrast)] text-[var(--text-contrast)]`
-type Stage = 'loading' | 'history' | 'workspace' | 'auto' | 'cancel' | 'restore' | 'reparse' | 'chapter'
+type Stage = 'ink-source' | 'loading' | 'history' | 'workspace' | 'auto' | 'cancel' | 'restore' | 'reparse' | 'chapter'
 const previewStatuses = new Set(['ready', 'needs_review', 'awaiting_confirmation'])
 const terminalStatuses = new Set(['succeeded', 'cancelled', 'expired', 'failed'])
 
@@ -188,11 +189,24 @@ function ImportDialogSession(props: ImportDialogProps) {
       await acceptStatus(existing, alive, false)
       return
     }
-    const history = latest.current.direct ? [] : await client.list(novelId)
+    const history = latest.current.direct && !latest.current.fromInk ? [] : await client.list(novelId)
     if (!alive()) return
     setJobs(history.filter(item => item.novelId === novelId))
     if (latest.current.initialView === 'history') { setStage('history'); return }
     if (!capability.enabled) throw new Error('服务器尚未开放一键导入，当前作品未修改。')
+    if (latest.current.fromInk) {
+      if (history.some(item => item.novelId === novelId && !terminalStatuses.has(item.status))) {
+        setError('这部作品还有未完成的导入。请先处理原任务，再从小墨重新选择文件。')
+        setStage('history')
+        return
+      }
+      const source = latest.current.autoFile
+      if (!source || !latest.current.direct) throw new Error('请从小墨重新选择导入原件。')
+      const problem = validateImportFile(source, capability)
+      if (problem) throw new Error(problem)
+      setStage('ink-source')
+      return
+    }
     if (!await latest.current.beforeImport()) throw new Error('当前编辑内容未能保存。请先保存或处理待审变更，草稿仍保留，导入已阻止。')
     if (!alive()) return
     const attachment = latest.current.agentAttachment
@@ -362,13 +376,14 @@ function ImportDialogSession(props: ImportDialogProps) {
     if (!source && !attachment) throw new Error('没有可导入的文件。')
     if (!capabilities?.enabled) throw new Error('导入条件未就绪，请重试。')
     if (job || uncertain) throw new AutoImportFallback('请在预览中继续当前任务，不会重新创建任务。')
+    if (latest.current.fromInk && (!await latest.current.beforeImport() || !alive())) throw new Error('请先保存当前草稿，再导入文件。')
     const check = !intent || Date.parse(intent.expiresAt) <= Date.now() ? await requestPreflight(attachment) : intent
     if (!alive()) return
     setIntent(check)
     setFile(source)
     setAutoStep('正在上传文件…')
     setUncertain(true)
-    const created = await client.create(novelId, check.intentId, latest.current.modelSelection, !attachment?.callId)
+    const created = await client.create(novelId, check.intentId, latest.current.modelSelection, !attachment?.callId && !latest.current.fromInk)
     if (!alive()) return
     if (created.novelId !== novelId) throw new Error('任务作品不匹配。')
     setJob(created); setUncertain(false)
@@ -451,7 +466,7 @@ function ImportDialogSession(props: ImportDialogProps) {
     return () => window.clearTimeout(timer)
   }, [stage, run])
 
-  if (props.direct) return (
+  if (props.direct && stage !== 'ink-source') return (
     <div className="studio-import-status fixed inset-0 z-[120] flex items-center justify-center bg-black/20 p-4">
       <div role={error ? 'alert' : 'status'} className="flex max-w-md items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-5 py-4 text-sm shadow-lg">
         {error ? <>{error}<button type="button" className="shrink-0 font-medium" onClick={props.onClose}>关闭</button></> :
@@ -463,7 +478,15 @@ function ImportDialogSession(props: ImportDialogProps) {
   let body: ReactNode
   let footer: ReactNode
   const back = <button data-import-safe-focus type="button" className={button} disabled={busy === '正在导入所选内容'} onClick={close}>取消</button>
-  if (stage === 'history') {
+  if (stage === 'ink-source') {
+    title = '核对导入原件'
+    body = <div className="space-y-3">
+      <p className="break-all">{props.autoFile?.name}</p>
+      <p>确认后会上传原件，按内容将正文、计划和记忆卡等追加到《{novelTitle}》，保留原有正文。</p>
+      <p>识别目录可能调用当前导入模型，消耗创作额度或产生模型费用。</p>
+    </div>
+    footer = <>{back}<button type="button" className={primary} disabled={!!busy} onClick={() => setStage('auto')}>确认追加导入</button></>
+  } else if (stage === 'history') {
     title = '导入记录与恢复'
     body = <section className="space-y-3" aria-label="可恢复任务">{jobs.length === 0 && <p>当前作品没有导入记录。</p>}{jobs.map(item => <button type="button" key={item.jobId} className={`${button} block w-full break-all text-left`} disabled={!!busy} onClick={() => resume(item)}>{importStatusLabel(item.status)} · 任务 {item.jobId.slice(0, 8)}</button>)}</section>
     footer = <>{back}<button type="button" className={button} disabled={!!busy} onClick={showHistory}>刷新导入记录</button>{capabilities?.enabled && <button type="button" className={primary} disabled={!!busy} onClick={recheck}>准备新的导入</button>}</>

@@ -1,5 +1,7 @@
 import { batchFilename, packAttachmentBatch } from './novel-import/attachment-batch.js'
 import { appendBookInfo, importTitleAllocator } from './novel-import/append.js'
+import { importPlans } from './novel-import/plan-links.js'
+import { MAIN_RUN_FILTER } from './agent/main-run-filter.js'
 import { recordCreationFailure } from './creation-failure.js'
 import { freezeBasicImportSelection } from './novel-import/model-router.js'
 import { randomUUID } from 'node:crypto'
@@ -750,24 +752,19 @@ async function writeNovelImport(scope: NovelImportScope, jobId: string, input: {
     // 计划文件夹：复用该作品最近任务作载体（与手工新建计划同模式），直接导入保留同名计划。
     const plans = preview.plans ?? []
     if (plans.length) {
-      let carrier = await tx.agentRun.findFirst({ where: { userId: scope.userId, novelId: scope.novelId }, orderBy: { createdAt: 'desc' }, select: { id: true } })
+      let carrier = await tx.agentRun.findFirst({ where: { ...MAIN_RUN_FILTER, userId: scope.userId, novelId: scope.novelId,
+        status: 'completed', session: { userId: scope.userId, novelId: scope.novelId, status: 'active', spawnedFromRunId: null } },
+        orderBy: { createdAt: 'desc' }, select: { id: true } })
       if (!carrier) {
         const session = await tx.agentSession.create({ data: { userId: scope.userId, novelId: scope.novelId, title: `${t.novel.title} 写作会话`, status: 'active' }, select: { id: true } })
         carrier = await tx.agentRun.create({ data: { sessionId: session.id, userId: scope.userId, novelId: scope.novelId, mode: 'plan', action: 'planChapter', agentType: 'storyPlanner', status: 'completed', inputSummary: '一键导入写入计划', finishedAt: new Date() }, select: { id: true } })
       }
-      const existingPlans = await tx.agentArtifact.findMany({ where: { artifactType: 'chapterPlan', metadata: { path: ['savedAsPlan'], equals: true }, run: { userId: scope.userId, novelId: scope.novelId } }, select: { id: true, title: true } })
-      const planIdByTitle = new Map(existingPlans.map(plan => [plan.title.trim(), plan.id]))
-      const nextPlanTitle = importTitleAllocator([...planIdByTitle.keys()])
-      let planOrder = existingPlans.length
-      for (const plan of plans) {
-        const baseTitle = plan.title.trim().slice(0, 160) || '导入计划'
-        const title = direct ? nextPlanTitle(baseTitle) : baseTitle
-        const existingId = direct ? undefined : planIdByTitle.get(title)
-        if (existingId) await tx.agentArtifact.update({ where: { id: existingId }, data: { content: plan.content, metadata: { savedAsPlan: true, importSource: true, importJobId: jobId } as Prisma.InputJsonValue } })
-        else {
-          planOrder += 1
-          await tx.agentArtifact.create({ data: { runId: carrier.id, artifactType: 'chapterPlan', title, content: plan.content, metadata: { savedAsPlan: true, importSource: true, importJobId: jobId, planOrder } as Prisma.InputJsonValue } })
-        }
+      const existingPlans = await tx.agentArtifact.findMany({ where: { artifactType: 'chapterPlan', metadata: { path: ['savedAsPlan'], equals: true }, run: { userId: scope.userId, novelId: scope.novelId } }, select: { id: true, title: true, metadata: true } })
+      const active = await tx.chapter.findMany({ where: { novelId: scope.novelId, authorId: scope.userId, archivedAt: null, volume: { archivedAt: null } },
+        select: { id: true, orderIndex: true } })
+      for (const { id, replace, content, title, metadata } of importPlans(jobId, plans, existingPlans, !!direct, preview.volumes, chapters, active)) {
+        if (replace) await tx.agentArtifact.update({ where: { id }, data: { content, metadata } })
+        else await tx.agentArtifact.create({ data: { id, runId: carrier.id, artifactType: 'chapterPlan', title, content, metadata } })
       }
     }
     const info = direct ? appendBookInfo(t.novel, preview.metadata) : undefined

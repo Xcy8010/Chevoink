@@ -6,6 +6,13 @@ import { assignment, conflictsWithName, exceedsTaskHistory, liveResume, matchesR
 import { reviewDraft, evidenceFor, matchesRequest, priorNameReference, validReview, type Review, type Evidence } from './identity-review.js'
 import { checkMemoryEffects, closedResult, currentMemoryState, recordMemoryEffect, stillClosed, withdrawMemory, type MemoryTurn } from './memory-state.js'
 import { suppliedText } from './personal-common.js'
+import { workbenchTools } from './workbench-tools.js'
+import { creativeTools } from './creative-tools.js'
+import { parallelTools } from './parallel-tools.js'
+import { missionTools } from './mission-tools.js'
+import { proseTools } from './prose-tools.js'
+import { settingTools } from './setting-tools.js'
+import { fileTools } from './file-tools.js'
 import { planTools } from './plan-tools.js'
 import { agreementOrder, authorizedOperation, changesData, directContext, directTools, eligibleReminderQuestion } from './direct-review.js'
 import { ianaZone } from './schedule-clock.js'
@@ -42,6 +49,12 @@ import { hasInkEmojiAsset, safeModelEmojiText } from './emoji-copy.js'
 import { inkPresentation } from '../../../shared/ink-markup.js'
 
 export type ToolRuntime = {
+  tariff?: import('./allowance.js').Tariff
+  contentFollowUp?: boolean
+  creative?: import('./creative-tools.js').CreativeWindow
+  workbenchWindow?: import('./workbench-tools.js').WorkbenchWindow
+  proseWindow?: import('./prose-tools.js').ProseWindow
+  settingWindow?: import('./setting-tools.js').SettingWindow
   planWindow?: import('./plan-tools.js').PlanWindow
   isolatedText?: true
   story?: { format: 'outline' | 'plot' | 'revision'; owner: string; turn: string; epoch: number; previous: string[]; body: Message[]; ending?: { actCount: number; finale: string } }
@@ -76,8 +89,10 @@ export type ToolRuntime = {
   repeats?: number
 }
 
-export const toolRegistry: InkTool[] = [...identityTools, ...personalTools, ...actionTools, ...deviceTools, assistantMessage, ...planTools]
+export const toolRegistry: InkTool[] = [...identityTools, ...personalTools, ...actionTools, ...deviceTools, assistantMessage, ...planTools, ...proseTools, ...settingTools, ...fileTools, ...workbenchTools, ...missionTools, ...creativeTools, ...parallelTools]
 const byName = new Map(toolRegistry.map(tool => [tool.definition.function.name, tool]))
+const contentWrites = new Set(['workbench_save', 'changeset_preview', 'plan_save', 'prose_save', 'setting_save'])
+const contentReads = new Set(['project_search', 'workbench_read', 'plan_read', 'prose_read', 'setting_read'])
 const letterName = 'assistant_letter_prepare'
 const groups = [...new Set(toolRegistry.map(t => t.group))]
 const core = ['assistant_profile_get', 'assistant_profile_update', 'assistant_look_update', 'user_address_preference_update']
@@ -88,6 +103,9 @@ function capability(name: string, ctx: ToolContext) {
   if (name === 'cover_preview') return [name, 'confirm', '本轮明确应用指定图片时用 apply=true，核实作品、图片、版本与权限后可直接设置。', '不重新生图']
   if (name === 'style_study') return [name, 'confirm', '核验私人文笔和学习模型',
     '预览按聊天计量。确认学习后，平台模型可能消耗创作额度，自定义模型按服务商计费。', '不保证可撤销']
+  if (name === 'mission_start' || name === 'mission_control') return [name, 'confirm',
+    ctx.studio.missions?.enabled() ? '必须本人确认，限指定作品与会话' : '目标执行暂未开放',
+    '写作计创作区额度，审稿另计小墨额度', '可暂停或取消，不撤销已保存内容']
   if (name === 'studio_task_manage') return [name, taskModes, '核验本人指令和会话权限',
     '按小墨聊天计量。watch、pause 不派发；resume、supplement 确认后可能消耗创作额度。', '不保证可撤销']
   const kind = byName.get(name)?.kind ?? (name === 'ink_find' ? 'read' : 'confirm')
@@ -103,7 +121,7 @@ function capability(name: string, ctx: ToolContext) {
 
 const catalog = inkTool('ink_tools', '目录',
   '封面默认排版查 platform_help 的 writing，补充画面用 image_prepare 的 cover.design。只加载工具，不会执行。空参数列目录，names 传英文工具名，groups 传中文组名。下轮直接调用已加载的函数，勿重复加载。read 查询、write 直接写入、confirm 按工具核实授权；明确生成或应用且权限与费用许可已满足可直接做。' +
-  '伙伴记忆是你自己的长期记忆，含用户的写作偏好和按作品区分的设定。创作偏好、创作区全局记忆仅供另一位写作助手使用。区分用户让谁记住、给谁改设置。' +
+  '仅明确托管时用 mission_start，单次委派仍用原工具。伙伴记忆是你自己的长期记忆，勿与作品卡片混用。正文、剧情记忆、导入导出由你亲自按下列工具名加载办理。创作偏好、创作区全局记忆仅供另一位写作助手使用。区分用户让谁记住、给谁改设置。' +
   groups.map(group => group + ' ' + toolRegistry.filter(t => t.group === group).map(t => t.definition.function.name).join(' ')).join('；'),
   z.strictObject({ groups: z.array(z.enum(['创作', ...groups])).max(3).optional(), names: z.array(z.string().max(64)).max(8).optional() }),
   'read', (ctx, input) => {
@@ -113,11 +131,11 @@ const catalog = inkTool('ink_tools', '目录',
     for (const name of ['ink_find', 'ink_studio']) if (input.names?.includes(name) || input.groups?.includes('创作')) names.push(name)
     const missing = input.names?.filter(name => !names.includes(name)) ?? []
     if (missing.length && !names.length) return { status: 'failed', data: { error: 'unknown_tool', missing,
-      groups: [...groups, '创作'], notice: '这些名称没有注册，不能执行，不要重复猜同一名称。已有目录可直接使用。作品计划用 plan_read、plan_save，只有用户明确指定委派才交办；没有对应能力时如实说明或询问。' } }
+      groups: [...groups, '创作'], notice: '这些名称没有注册，不能执行，不要重复猜同一名称。已有目录可直接使用。按需加载 prose_read 正文、setting_read 作品记忆、plan_read 计划、novel_import 导入、novel_export 导出，只有用户明确指定委派才交办；没有对应能力时如实说明或询问。' } }
     if (runtime && names.length) runtime.loaded = [...new Set([...names, ...(runtime.loaded ?? [])])].slice(0, 16)
     return { data: names.length ? { executed: false, ...(missing.length && { missing }), loaded: names.slice(0, 16).map(n => capability(n, ctx)),
       ...(names.length > 16 && { loadByName: names.slice(16) }) } :
-      [...toolRegistry.map(t => [t.group, t.definition.function.name, t.definition.function.name === 'studio_task_manage' ? taskModes : t.kind]),
+      [...toolRegistry.filter(t => t.definition.function.name !== 'mission_start' || !ctx.studio.missions || ctx.studio.missions.enabled()).map(t => [t.group, t.definition.function.name, t.definition.function.name === 'studio_task_manage' ? taskModes : t.kind]),
         ['创作', 'ink_find', 'read'], ['创作', 'ink_studio', 'confirm']] }
   })
 
@@ -213,7 +231,7 @@ const receiptSubjects: [RegExp, string[]][] = [
   [/字号|行距|字体|主题|全屏|撤销设置/u, ['device_settings_apply']],
   [/封面|插图|图片|图像|画图/u, ['image_prepare', 'cover_preview']],
   [/私信|评论|帖子|回复给/u, ['community_send_preview']],
-  [/小说|作品|书名|章节|正文|会话|角色名|交办|创作任务/u, ['plan_read', 'plan_save', 'ink_studio', 'studio_delegate', 'novel_blank_create', 'novel_rename', 'novel_initialize']],
+  [/小说|作品|书名|章节|正文|会话|角色名|交办|创作任务/u, ['plan_read', 'plan_save', 'prose_read', 'prose_save', 'setting_read', 'setting_save', 'novel_import', 'novel_export', 'ink_studio', 'studio_delegate', 'novel_blank_create', 'novel_rename', 'novel_initialize']],
   [/长期记忆|记忆开关/u, ['assistant_memory_toggle', 'assistant_memory_save', 'assistant_memory_forget']],
 ]
 const subjects: Record<string, string> = {
@@ -560,9 +578,11 @@ export function presentTools(entry: RecordEntry, generated: InkReply, transportF
   if (!effects) return generated
   if (transportFailure) return { ...generated,
     ...(effects.memoryChanged && { memoryChanged: true }),
+    ...(effects.links?.some(link => link.kind === 'plan' || link.kind === 'chapter' || link.kind === 'memory') &&
+      { links: effects.links.filter(link => link.kind === 'plan' || link.kind === 'chapter' || link.kind === 'memory') }),
     ...(!entry.tools?.private && effects.component?.kind === 'action' && entry.actionOffer && { component: effects.component }),
   }
-  if (generated.delivery && (effects.text || effects.component)) return withReceipt({ text: '' }, effects)
+  if (generated.delivery && (effects.text || effects.component || effects.links?.length)) return withReceipt({ text: '' }, effects)
   const narration = entry.tools?.bookNarration
   // Only committed direct book metadata receipts are supplemental. Preserve
   // actual effects and every other notice, not an inferred match between words
@@ -677,7 +697,7 @@ async function run(ctx: ToolContext, call: ToolCall, allowed: Set<string>, permi
     // studioConfirm carries only the offer ID. It cannot bind local files.
     if (ctx.action.localOriginals && raw && typeof raw === 'object' && 'action' in raw && raw.action === 'prepare') {
       return { status: 'failed', data: { error: 'incompatible_context', executed: false,
-        提示: '本轮有本机原件，prepare 只能交办文字。需要转交原件时可用 studio_delegate，由本人确认上传。' } }
+        提示: '导入本机原件用 novel_import。prepare 仅交办文字。只有明确要求转交原件才用 studio_delegate，由本人确认上传。' } }
     }
     const data = await studioLookup(studio, owner, entry, raw, tx.account.profile!.name, now)
     return { data, status: '提示' in data ? 'failed' : '状态' in data ? 'pending' : 'ok' }
@@ -820,7 +840,7 @@ function independentBatch(draft: Draft, calls: ToolCall[]) {
   const name = assistantMessage.definition.function.name
   if (!runtime?.action.text || runtime.review || runtime.privateOnly || runtime.discussionWithdrawn ||
       calls.length > 8 || !calls.some(c => c.function.name !== name) || replyQuestion(calls) ||
-      draft.messages.filter(m => m.tool_calls?.length).length >= 8 || disclosureScope(runtime.action.text) !== 'normal') return false
+      draft.messages.filter(m => m.tool_calls?.length).length >= (runtime.contentFollowUp ? 16 : 8) || disclosureScope(runtime.action.text) !== 'normal') return false
   const allowed = new Set(draft.tools?.map(t => t.function.name))
   const ids = new Set(draft.messages.flatMap(m => m.tool_calls?.map(c => c.id) ?? []))
   for (const call of calls) {
@@ -948,7 +968,8 @@ export async function continueTools(base: ToolBase,
   }
   const { runtime } = draft
   const round = draft.messages.filter(m => m.tool_calls?.length).length + 1
-  if (!runtime?.action.text || round > 8 || !calls.length || calls.length > 8) return null
+  if (!runtime?.action.text || round > (runtime.contentFollowUp ? 16 : 8) || !calls.length || calls.length > 8) return null
+  runtime.tariff = draft.tariff
   if (runtime.deviceBound && (!base.deviceDispatch || base.deviceDispatch.owner !== base.owner ||
       base.deviceDispatch.epoch !== entry.epoch || base.deviceDispatch.turn !== entry.turn.id)) return null
   const scope = disclosureScope(runtime.action.text)
@@ -1150,12 +1171,12 @@ export async function continueTools(base: ToolBase,
       try { redundant = duplicatePreference(name, byName.get(name)?.normalize(JSON.parse(key))) } catch { /* Executor reports invalid input. */ }
     }
     // Parallel calls cannot consume a revision returned by their own batch.
-    const parallelPlanRead = name === 'plan_save' && calls.some(c => c.function.name === 'plan_read' ||
-      c !== call && c.function.name === 'plan_save')
+    const parallelContent = contentWrites.has(name) && calls.some(c => c !== call &&
+      (contentWrites.has(c.function.name) || contentReads.has(c.function.name)))
     const blocked = (sealed || question) && !eligible
     const more = draft.composition?.more
     const result: ToolResult & { reused?: true } = blocked ? invalid('incompatible_context') :
-      parallelPlanRead ? { status: 'failed', data: { executed: false, reason: '先读完返回的版本，按顺序逐份单独保存。' } } :
+      parallelContent ? { status: 'failed', data: { executed: false, reason: '先读完返回的版本，按顺序逐份单独保存。' } } :
       redundant ? { unchanged: true as const, data: { changed: false, reason: '本轮同一长期设定由说明工具维护，以该工具回执为准。' } } :
       cached ? { ...reads.get(key)!, reused: true } : await run(ctx, call, allowed, eligible, more?.call === call.id ? more.texts : undefined)
     const durationMs = Math.round(performance.now() - started)
@@ -1486,7 +1507,14 @@ export async function continueTools(base: ToolBase,
   // A complete original order plus its single, actionable price card
   // already explains the hand-off. Avoid a paid paraphrase of that card.
   // Keep the next round for mixed tasks, partial orders and any failures.
+  if (entry.workStage === 'running' && ledger.steps.some(s => s.name === 'ink_parallel' && s.state === 'ok')) {
+    if (ledger.presentation?.component?.kind === 'passage') delete ledger.presentation.component
+    return null
+  }
   const offer = entry.actionOffer?.action
+  if (offer?.kind === 'mission' && ledger.presentation?.component?.kind === 'action' &&
+      !ledger.additional?.length && !ledger.cards?.length && !entry.studioOffer &&
+      ledger.steps.at(-1)?.state === 'pending') return null
   const completeOrder = offer?.kind === 'submit' && offer.delivery.mode === 'delegate'
     ? offer.delivery.prompt === entry.turn.message : offer?.kind === 'draw' && !offer.purchase && !offer.direction &&
       offer.draw.prompt === entry.turn.message
@@ -1553,7 +1581,17 @@ export async function continueTools(base: ToolBase,
       }
     }
   }
-  const tools = !compose && round < 8 && runtime.repeats < 2 ? nativeTools(runtime.loaded, runtime.privateOnly) : undefined
+  // A successful save can be followed by another read/write pair, e.g.
+  // chapter → character → timeline. Extra rounds can only access manuscript
+  // tools, never extend a general chat, start a job or bypass a confirmation.
+  if (!runtime.review && !runtime.privateOnly && !runtime.discussion && scope === 'normal' &&
+      !entry.actionOffer && !entry.studioOffer && ledger.steps.some(s => s.state === 'ok' && contentWrites.has(s.name))) {
+    runtime.contentFollowUp = true
+  }
+  const availableTools = !compose && round < (runtime.contentFollowUp ? 16 : 8) && runtime.repeats < 2
+    ? nativeTools(runtime.loaded, runtime.privateOnly) : undefined
+  const tools = round < 8 ? availableTools : availableTools?.filter(({ function: { name } }) =>
+    name === 'ink_tools' || name === 'assistant_message_send' || contentReads.has(name) || contentWrites.has(name))
   if (compose && context !== messages && !draft.image && draft.composition?.format === 'text') {
     const eligible = (scope === 'normal' || isolatedText) && !runtime.privateOnly && !runtime.discussionWithdrawn &&
       tx.account.latestAuthorTurn === entry.turn.id

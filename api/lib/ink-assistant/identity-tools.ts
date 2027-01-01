@@ -352,7 +352,17 @@ export const identityTools: InkTool[] = [
   }),
   inkTool('platform_help', '平台', '查公开资料。产品介绍 overview，写作与封面排版 writing，读听体验 reading，找同好 discussion，小墨能做什么 companion。操作指南按需查 author 创作、reader 阅读、community 社区、partner 伙伴设置、settings 账号用量规则、clients 多端、files 格式限制、team 团队与源码。', z.strictObject({
     topic: z.enum(Object.keys(topics) as [keyof typeof topics, ...(keyof typeof topics)[]]),
-  }), 'read', ({ action }, { topic }) => ({ data: platformFacts(topic, action.surface) })),
+  }), 'read', async ({ action, studio }, { topic }) => {
+    const info = platformFacts(topic, action.surface)
+    if (!studio.missions || !['companion', 'author'].includes(topic)) return { data: info }
+    const { toolRegistry } = await import('./tool-loop.js')
+    const goals = studio.missions?.enabled()
+    const capabilities = toolRegistry.filter(t => t.group !== '创作托管' || goals)
+      .map(t => t.definition.function.name + '(' + t.kind + ')')
+    return { data: info + '\n本版本小墨的工具目录（具体权限和额度以当前调用为准）' + capabilities.join('、') +
+      (goals ? '。作者明确授权并确认后可持续托管，编排、跟进与验收。' : '。当前环境不开放持续托管。') +
+      '写作助手目录另用 ink_studio catalog 核对。模型、用量及可用权限须查实时结果，不能依据旧消息。' }
+  }),
   inkTool('assistant_memory_toggle', '伙伴记忆', '本人明确要求时开关小墨长期记忆，开关不删除记录。关闭后不可检索或保存，不能为了删除而开启。仅本轮关闭前另已核实的单项删除可按回执调用 assistant_memory_forget。', z.strictObject({
     enabled: z.boolean(),
   }), 'write', (ctx, { enabled }) => {
@@ -388,7 +398,7 @@ export const identityTools: InkTool[] = [
     return { data: notes.map(note => ({ id: note.id, label: note.label, value: note.value, updated: note.updated, scope: note.scope.kind,
       ...(isCommunicationPreference(note) && { preference: 'communication' }) })) }
   }),
-  inkTool('assistant_memory_save', '伙伴记忆', '只记本人明确要求的事实或偏好。小墨与写作助手偏好分开，不双写。明确长期交流规则（包含情景语气）填写 preference=communication 和当前完整原话 source，各独立事项使用准确标签；更正沿用原标签，新值替换旧值。普通临时聊天、角色经历、引文和推测不能保存。作品设定须填作品全名。', z.strictObject({
+  inkTool('assistant_memory_save', '伙伴记忆', '只记本人明确要求的事实或偏好。小墨与写作助手偏好分开，不双写。明确长期交流规则（包含情景语气）填写 preference=communication 和当前完整原话 source，各独立事项使用准确标签；更正沿用原标签，新值替换旧值。普通临时聊天、角色经历、引文和推测不能保存。若只要求你个人记住作品设定须填作品全名。作品中的角色卡、世界观及剧情更新用 setting_read、setting_save。', z.strictObject({
     book: book.describe('作品原名，不含外层书名号'), label: text.max(48).describe('主体和事项明确的单一标签，不含书名或新值'),
     value: z.string().trim().min(1).max(640).describe('本轮用户原话中的连续片段，只取该标签对应的新值，不拼接、不改写、不补说明'),
     preference: z.literal('communication').optional(), source: decisionSource,

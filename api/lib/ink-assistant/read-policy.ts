@@ -7,8 +7,10 @@ import type { RecordEntry } from './store.js'
 export const catalogTools = [
   'account_novels', 'chapter_read', 'chapter_list_summaries', 'memory_search', 'plan_read',
   'research_report_read', 'task_context_list', 'task_context_read', 'read_file',
+  'volume_list', 'structure_outline', 'structure_validate', 'entity_resolve', 'impact_analyze', 'directive_list',
+  'story_charter_get', 'character_voice_get', 'experience_anchor_get',
   'project_search', 'novel_get_context', 'memory_review_list', 'chapter_bridge_get', 'view_image',
-  'skill_catalog', 'skill_load', 'style_profile_get', 'research_dossier_get', 'quality_report_get',
+  'platform_novel_search', 'platform_novel_read', 'skill_catalog', 'skill_load', 'style_profile_get', 'research_dossier_get', 'first_three_prototype_get', 'chapter_review_batch', 'quality_analyze', 'quality_report_get',
 ] as const
 
 export function queryReadTools(query: LibraryQuery) {

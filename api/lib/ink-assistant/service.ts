@@ -12,6 +12,11 @@ import { communicationCapacityMessage, communicationChangeFits, deliveredReminde
 import { customInstructionsStamp, customInstructionsUndo, setCustomInstructions } from './custom-instructions.js'
 import { continueLookup, replayableSearch } from './lookup-tools.js'
 import { createHash, randomUUID } from 'node:crypto'
+import { missionDetail, type MissionAction } from './mission-tools.js'
+import { parseVerdict } from './mission-state.js'
+import { claimWork, currentWork, finishWork, workStatus, type WorkJob } from './parallel-watch.js'
+import { pollMission, watchMission } from './mission-watch.js'
+import { DataAccessError as MissionError } from '../prisma.js'
 import { isDeepStrictEqual } from 'node:util'
 import { privateUsage } from './private-usage.js'
 import { continueTools, knownDiscovery, nativeTools, presentTools, verifiedReply, foregroundStages, publishForeground } from './tool-loop.js'
@@ -101,6 +106,7 @@ const fingerprint = (command: InkCommand) => hash([command.epoch, command.action
 type Chat = { kind: 'chat'; draft: Draft; request: string; previous?: string }
 type Next = { draft: Draft; calls: NonNullable<ModelReceipt['calls']>; job?: Chat | Extract<Job, { kind: 'draw' }> }
 type Job =
+  | { kind: 'mission'; action: Exclude<MissionAction, { operation: 'start' }> }
   | Chat
   | { kind: 'draw'; picture: Picture; plan?: PictureJob['plan'] }
   | { kind: 'submit' | 'withdraw'; delivery: Delivery; parent?: string }
@@ -436,6 +442,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         delete account.activeDevice
         delete account.coverQuestionId
         delete account.pictureGrants
+        delete account.work
         delete account.latestAuthorTurn
         // The unresolved request keeps only its ID and fingerprint.
         // Its text, previews and every ability to apply are gone.
@@ -448,6 +455,11 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         delete account.pendingInsight
         delete account.observedEvidence
         account.observationsAfter = now()
+        for (const ref of account.missions ?? []) {
+          if (ref.pending && studio.missions) {
+            await studio.missions.block(owner, ref)
+          }
+        }
         account.epoch++
         account.memoryRevision = ++account.version
         for (const agreement of kept) {
@@ -641,6 +653,47 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           await consume(saved ? previousName === effect.name ? 'unchanged' : 'ok' : undefined)
           return persist(tx, entry, { text: saved ? '助理名称已更新为「' + account.profile.name + '」。' :
             previousName === effect.name && account.profile.name === effect.name ? '当前助理名称为「' + account.profile.name + '」。' : '助理名称修改未完成。' })
+        }
+        if (effect.kind === 'workbench') {
+          if (!decisionBinding(owner, entry, origin, source, visible, requested.offerId)) return refuse()
+          const reply = await (await import('./workbench-approval.js')).confirmWorkbench({ tx, entry, owner, studio, now: now() }, effect, origin, offer)
+          if (!reply) return refuse()
+          await consume('ok')
+          return persist(tx, entry, reply)
+        }
+        if (effect.kind === 'mission') {
+          const api = studio.missions
+          if (!api || effect.owner !== owner || effect.origin !== origin.turn.id || offer.detail !== missionDetail(effect) ||
+              !decisionBinding(owner, entry, origin, source, visible, requested.offerId) ||
+              !await studio.accountAllowed(owner, ['account_novels', 'task_context_list'])) return refuse()
+          if (effect.operation !== 'start') {
+            if (effect.answer && effect.answer !== origin.turn.message) return refuse()
+            const actual = await api.status(owner, effect.target)
+            if (!actual || actual.version !== effect.version || actual.goalId !== effect.goalId) return refuse()
+            await consume('ok')
+            entry.scope = effect.target.novelId
+            const { novelId, sessionId } = effect.target
+            entry.dependencies = [{ novelId, sessionId }]
+            entry.missionControl = { goalId: effect.goalId, novelId, sessionId, operation: effect.operation }
+            return persist(tx, entry, verifying, { kind: 'mission', action: effect })
+          }
+          if (account.work?.some(w => w.novelId === effect.target.novelId)) return refuse({ text: '这部作品还有审阅工作，请先确认进度。' })
+          if (effect.objective !== origin.turn.message || !api.enabled() || origin.outcome === 'cancelled') return refuse()
+          const limit = await studio.check(owner, now())
+          if (limit) return rejected(limit.reply)
+          try {
+            const snapshot = await api.start(owner, account.epoch, command.id, effect)
+            await consume('ok')
+            watchMission(tx, snapshot, now())
+            const { novelId, sessionId } = snapshot
+            entry.scope = novelId
+            entry.dependencies = [{ novelId, sessionId }]
+            return persist(tx, entry, { text: '《' + effect.target.novelTitle + '》已开始托管。我会跟进并核对交付。', plain: true,
+              links: [{ kind: 'session', novelId, sessionId, title: '查看托管进度' }] })
+          } catch (error) {
+            if (!(error instanceof MissionError)) throw error
+            return refuse({ text: '托管未启动，请核对会话、权限和执行限制。' })
+          }
         }
         if (effect.kind === 'withdraw') {
           const item = await tx.entry(effect.deliveryId)
@@ -1173,6 +1226,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       if ((entry.contextRefs || entry.referenceSources || entry.dependencies || entry.communityRead || entry.communitySources || entry.memoryAccess || entry.globalMemory || entry.globalMemoryPrivate) && !await readableSource(studio, owner, entry)) return false
       if (entry.readTools?.length && !await studio.accountAllowed(owner, entry.readTools)) return false
       if (job.kind === 'chat') {
+        if (entry.parallel && !await currentWork(tx, studio, owner, entry)) return false
+        if (entry.missionReview && !await studio.missions?.current(owner, entry.missionReview)) return false
         if (entry.coverMessageOf && !await appliedSource(tx, owner, studio, entry.coverMessageOf)) return false
         if (!job.draft.runtime?.privateOnly && await studio.access(owner)) return false
         const discussion = job.draft.runtime?.discussion
@@ -1289,7 +1344,34 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           entry.phase === 'pending' && hold.phase === 'dispatched' &&
           hold.dispatchedAt !== undefined && !hold.disputed && proof.refundedQuota === undefined && !entry.trace.error
       }
+      if (entry.parallel) {
+        const answer = !hold.disputed && !proof.refundedQuota && !entry.outputLimit ? entry.accepted : undefined
+        await finishWork(tx, studio, owner, entry, now(), answer)
+        delete entry.accepted
+        entry.phase = 'done'
+        await tx.save(entry)
+        return entry.turn.reply
+      }
       const valid = await validContext(owner, entry, account, debit.hold.version)
+      if (entry.missionReview) {
+        const verdict = valid && !hold.disputed && !proof.refundedQuota && !entry.outputLimit
+          ? parseVerdict(entry.accepted ?? '') : undefined
+        const next = await studio.missions?.finish(owner, entry.missionReview, verdict, account.epoch)
+        if (next) {
+          account.missions = account.missions?.filter(p => p.goalId !== entry.missionReview!.goalId)
+          watchMission(tx, next, now())
+          const notice = randomUUID()
+          await publish(tx, { epoch: account.epoch, version: account.version, phase: 'done', noArchive: true, scope: next.novelId,
+            fingerprint: 'mission:' + notice, trace: startTrace('result', now()),
+            dependencies: [{ novelId: next.novelId, sessionId: next.sessionId }], readTools: ['task_context_list', 'account_novels'],
+            turn: { id: notice, at: new Date(now()).toISOString(), reply: { text: '原任务未能启动写作，已按授权交接到新会话。', plain: true,
+              links: [{ kind: 'session', novelId: next.novelId, sessionId: next.sessionId, title: '查看交接进度' }] } } }, now())
+        }
+        delete entry.accepted
+        entry.phase = 'done'
+        await tx.save(entry)
+        return entry.turn.reply
+      }
       if (entry.coverMessageOf) {
         await finishCoverResponse(tx, owner, studio, entry, valid && !proof.refundedQuota && !hold.disputed, now())
         return entry.turn.reply
@@ -1469,8 +1551,9 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         if (detail) entry.turn.reply.statusText = [entry.turn.reply.statusText, detail].filter(Boolean).join('\n\n')
         entry.turn.reply.component = { kind: 'studio', label: offerLabel(entry.studioOffer) }
       }
+      if (entry.contentSaved) entry.turn.reply.contentSaved = entry.contentSaved
       if (entry.planSaved) entry.turn.reply.planSaved = entry.planSaved
-      if (entry.destinations?.length && text) entry.turn.reply.links = entry.destinations
+      if (entry.destinations?.length && text) entry.turn.reply.links = [...entry.turn.reply.links ?? [], ...entry.destinations]
       if (entry.settingsChanged) entry.turn.reply = { ...entry.turn.reply, settingsChanged: entry.settingsChanged }
       // The delivered question must stay last. An automatic reference would
       // create a second inbox turn and displace the answer's parent.
@@ -1581,7 +1664,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
             hold.dispatchedAt !== undefined && !hold.disputed && (receipt.calls?.length || receipt.answer.trim())) {
           entry.turn.modelReadAt ??= new Date(slot.proof.receivedAt).toISOString()
         }
-        entry.accepted = next?.draft.runtime?.review || receipt.calls?.length ? '' : dialogueCopy(receipt.answer, figures)
+        entry.accepted = next?.draft.runtime?.review || receipt.calls?.length ? '' : entry.missionReview || entry.parallel ? receipt.answer : dialogueCopy(receipt.answer, figures)
         if (entry.observation) prepared = { check: entry.observation, answer: entry.accepted }
         const textOnly = !next && !receipt.answer && emptyReason(receipt) === 'incomplete' &&
           entry.trace?.kind === 'chat' && entry.turn.message && !entry.turn.attachmentNames?.length && !entry.turn.image &&
@@ -1619,7 +1702,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       if (tx.account.drawing?.request === request) await settleDrawing(tx, request, !unknown, false, now())
       if (!entry) return outdated
       if (entry.chatRetry && entry.chatRetry.attempt !== request) return replay(owner, entry)
-      if (entry.phase !== 'pending' && !(entry.phase === 'unknown' && (entry.redemption || entry.pause) && !unknown)) return replay(owner, entry)
+      if (entry.phase !== 'pending' && !(entry.phase === 'unknown' && (entry.redemption || entry.pause || entry.missionControl) && !unknown)) return replay(owner, entry)
       if (!unknown && entry.withdrawing) {
         const original = await tx.entry(entry.withdrawing)
         if (original?.phase === 'cancel-pending') {
@@ -1628,6 +1711,16 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         }
       }
       entry.phase = unknown ? 'unknown' : 'done'
+      if (entry.parallel) {
+        await finishWork(tx, studio, owner, entry, now(), undefined, unknown)
+        await tx.save(entry)
+        return entry.turn.reply
+      }
+      if (entry.missionReview) {
+        if (!unknown) await studio.missions?.finish(owner, entry.missionReview)
+        await tx.save(entry)
+        return entry.turn.reply
+      }
       if (entry.trace && unknown && row?.hold.disputed) {
         firstResponse(entry, row.hold.disputed.receivedAt)
         entry.trace.error = 'conflict'
@@ -1652,9 +1745,9 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         ? presentTools(entry, answer, true) : answer
       // A failed closing response cannot undo a committed plan. Preserve
       // delivery/metering evidence and revalidate the private refresh hint.
-      if (entry.planSaved && !entry.hidden && entry.epoch === tx.account.epoch && entry.version === tx.account.version &&
+      if ((entry.planSaved || entry.contentSaved) && !entry.hidden && entry.epoch === tx.account.epoch && entry.version === tx.account.version &&
           !await studio.access(owner) && await readableSource(studio, owner, entry)) {
-        entry.turn.reply = { ...entry.turn.reply, planSaved: entry.planSaved }
+        entry.turn.reply = { ...entry.turn.reply, ...(entry.planSaved && { planSaved: entry.planSaved }), ...(entry.contentSaved && { contentSaved: entry.contentSaved }) }
       }
       await publish(tx, entry, now())
       return entry.turn.reply
@@ -1911,6 +2004,11 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         if (entry && entry.epoch === tx.account.epoch && entry.phase === 'pending') {
           entry.phase = unsent ? 'done' : 'unknown'
           if (entry.trace) entry.trace.error = unsent ? 'interrupted' : 'timeout'
+          if (entry.parallel) {
+            await finishWork(tx, studio, owner, entry, now(), undefined, !unsent)
+            await tx.save(entry)
+            continue
+          }
           const reply = unsent ? notSent : verifying
           entry.turn.reply = entry.settingsChanged ? { ...reply, settingsChanged: entry.settingsChanged } : reply
           await publish(tx, entry, now())
@@ -2038,6 +2136,16 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       if (job.kind === 'submit' || job.kind === 'redeem' || job.kind === 'pause') {
         const denied = await studio.access(owner)
         if (denied) return await mark(owner, command.id, denied, false, 'denied')
+      }
+      if (job.kind === 'mission' && studio.missions) {
+        attempted = true
+        const goal = await studio.missions.control(owner, command.id, job.action).catch(error => {
+          if (error instanceof MissionError && error.status < 500) return
+          throw error
+        })
+        if (!goal) return await mark(owner, command.id, outdated)
+        return await mark(owner, command.id, { text: ({ pause: '已暂停托管。', resume: '已恢复托管。', cancel: '已取消托管。' })[job.action.operation],
+          links: [{ kind: 'session', title: '查看进度', novelId: goal.novelId, sessionId: goal.sessionId }] })
       }
       if (job.kind === 'pause' && studio.pauseRun) {
         attempted = true
@@ -2193,6 +2301,11 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       if (state.state === 'pending') return replay(owner, entry)
       return (await receivePicture(owner, request, entry.picture, state)).reply
     }
+    if (entry.missionControl && studio.missions) {
+      const key = entry.missionControl
+      const accepted = await safeRead(() => studio.missions!.receipt(owner, request, key))
+      return accepted ? mark(owner, request, { text: ({ pause: '已提交暂停托管请求。', resume: '已提交恢复托管请求。', cancel: '已提交取消托管请求。' })[key.operation] }) : entry.turn.reply
+    }
     if (entry.pause) {
       const { target, runId } = entry.pause
       const result = await studio.taskState(owner, target.novelId, target.sessionId, runId)
@@ -2317,7 +2430,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       const waiting = profile && !before && await pendingReplacement(tx, studio, owner)
       const cancellable = !before && session && entries.find((row, i) =>
         turns[i].pending && reservedHere(row, session, at))
-      return { profile, epoch, version, turns, history, inbox, ...(waiting && { pendingReplacement: waiting }), assistantMemoryDisabled: !!tx.account.assistantMemoryDisabled, ...(agreements && { agreements }), ...(coverQuestionId && { coverQuestionId }),
+      const working = !before && profile && tx.account.work?.length && !await studio.access(owner) ? workStatus(tx.account, at) : undefined
+      return { profile, epoch, version, turns, history, inbox, ...(working && { working }), ...(waiting && { pendingReplacement: waiting }), assistantMemoryDisabled: !!tx.account.assistantMemoryDisabled, ...(agreements && { agreements }), ...(coverQuestionId && { coverQuestionId }),
         ...(cancellable && { cancellableDevice: cancellable.turn.id }),
         ...(!before && { latestUserTurnId, profileTicket: syncTicket(tx.account, 'profile', at) }),
         ...(deliveries.length && { deliveries }),
@@ -2499,12 +2613,67 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     })
   }
 
+  async function advanceMission(owner: string) {
+    const task = await store.control(owner, async tx => {
+      const ref = tx.account.missions?.find(m => m.next <= now())
+      if (ref) return pollMission(tx, studio, model, policy, owner, now(), ref, minimumChat)
+    })
+    if (!task || !task.draft) return task?.notice
+    const { draft, id, epoch } = task
+    let posted = false
+    try {
+      const send = await model.prepare(executionDraft(draft, now(), { surface: 'cloud' }))
+      if (!send || !await safeToSend(owner, { id, epoch }, { kind: 'chat', draft, request: id }, send)) {
+        await mark(owner, id, notSent)
+        return
+      }
+      posted = true
+      const result = await send(onResponse(store, owner, id))
+      await safeRead(() => reconcileModel(owner, id, result))
+    } catch (error) {
+      if (error instanceof ProviderRefusal) posted = false
+      await mark(owner, id, posted ? verifying : notSent, posted)
+    }
+  }
+
+  let inflight = 0
+  async function runWork(owner: string, task: WorkJob) {
+    const { id, epoch, draft } = task
+    let sent = false
+    try {
+      const send = await model.prepare(executionDraft(draft, now(), { surface: 'cloud' }))
+      if (!send || !await safeToSend(owner, { id, epoch }, { kind: 'chat', draft, request: id }, send)) {
+        await mark(owner, id, notSent)
+        return
+      }
+      sent = true
+      const result = await send(onResponse(store, owner, id))
+      await reconcileModel(owner, id, result)
+    } catch (error) {
+      if (error instanceof ProviderRefusal) sent = false
+      await mark(owner, id, sent ? verifying : notSent, sent)
+    } finally { inflight-- }
+  }
+  async function advanceWork(owner: string, background: boolean) {
+    if (inflight >= 5) return
+    const slots = 5 - inflight
+    inflight += slots
+    let batch: WorkJob[] = []
+    try {
+      batch = await store.control(owner, tx => claimWork(tx, studio, model, policy, owner, now(), slots))
+    } finally { inflight -= slots - batch.length }
+    const pending = Promise.allSettled(batch.map(task => runWork(owner, task)))
+    if (!background) await pending
+  }
+
   type ReviewSlot = 'milestones' | 'insights'
   async function due(schedule?: (owner: string, id: string) => void, capacity = () => true,
     workers?: { free(kind: ReviewSlot): boolean; start(kind: ReviewSlot, job: () => Promise<void>): void }): Promise<{ owner: string; turnId: string }[]> {
     const moment = now()
     const owners = await store.due(moment, 50)
     let remaining = 8
+    const missions: string[] = []
+    const parallelOwners: string[] = []
     const milestones: MilestoneClaim[] = []
     const claimed: { owner: string; id: string; lease: number }[] = []
     const arrivals: { owner: string; turnId: string }[] = []
@@ -2512,6 +2681,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       const results = await store.control(owner, async tx => {
         const { account } = tx
         const fired: { owner: string; turnId: string }[] = []
+        if (account.work?.some(g => g.state === 'running' && g.due <= moment)) parallelOwners.push(owner)
+        if (account.missions?.some(m => m.next <= moment) && (!workers || workers.free('insights'))) missions.push(owner)
         pruneContact(account, owner, moment)
         if (account.letterDrafts?.some(d => d.deadline <= moment)) {
           for (const draft of account.letterDrafts.filter(d => d.deadline <= moment)) {
@@ -2626,6 +2797,9 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       if ('queued' in results && results.queued) schedule?.(owner, results.queued)
       if (results.id && results.lease) claimed.push({ owner, id: results.id, lease: results.lease })
     }
+    for (const owner of parallelOwners) {
+      await advanceWork(owner, !!workers).catch(() => { console.warn('[ink] 等待核对创作进度') })
+    }
     const fulfill = async () => {
       for (const claim of milestones) {
         const turnId = await checkMilestone(claim).catch(() => { console.warn('[ink] 暂时无法核对约定进度，稍后重查') })
@@ -2633,6 +2807,10 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       }
     }
     const deliver = async () => {
+      for (const owner of missions) {
+        const turnId = await advanceMission(owner).catch(() => { console.warn('[ink] 托管进度等待复核') })
+        if (turnId && !workers) arrivals.push({ owner, turnId })
+      }
       for (const { owner, id, lease } of claimed) {
         const turnId = await readInsight(owner, id, lease)
           .then(prepared => store.control(owner, tx => deliverInsight(tx, owner, now(), id, lease, prepared)))
@@ -2642,7 +2820,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     }
     if (workers) {
       if (milestones.length) workers.start('milestones', fulfill)
-      if (claimed.length) workers.start('insights', deliver)
+      if (claimed.length || missions.length) workers.start('insights', deliver)
     } else {
       await fulfill()
       await deliver()

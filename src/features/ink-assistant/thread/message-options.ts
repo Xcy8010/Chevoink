@@ -61,7 +61,7 @@ export function messageOptions(id: string, item: InkComponent | undefined, event
       if (item.askTitle) return cancel
       const choices = item.options.filter(book => item.options.every(other => other === book || other.title !== book.title))
       return [...choices.map(book => ({
-        icon: 'BookOpen' as const, label: '设为《' + book.title + '》封面' + (book.public ? '（已公开）' : ''),
+        icon: 'BookOpen' as const, label: '设为' + (book.public ? '公开作品' : '') + '《' + book.title + '》封面',
         select: () => events.act({ kind: 'apply-cover', offerId: id, novelId: book.id, confirm: '设为作品封面' }),
       })), ...cancel]
     }
@@ -122,7 +122,7 @@ export function optionRow(key: string, choices: Choice[]) {
 // Preserve the row and its buttons through admission and server echoes.
 // A different set of actions still needs a new layout and click targets.
 export function updateOptionRow(row: HTMLElement, choices: Choice[]) {
-  const buttons = row.querySelectorAll<HTMLButtonElement>(':scope > button')
+  const buttons = Array.from(row.children).filter((child): child is HTMLButtonElement => child instanceof HTMLButtonElement)
   if (buttons.length !== choices.length || choices.some(({ icon }, i) => buttons[i].dataset.icon !== icon)) return false
   choices.forEach(({ label, select, disabled, once, checked }, index) => {
     const button = buttons[index]

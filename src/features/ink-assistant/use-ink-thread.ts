@@ -1,4 +1,4 @@
-import { admission, threadWork, userTurn } from './thread/timeline'
+import { admission, admissionMs, backgroundWork, threadWork, userTurn } from './thread/timeline'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ToastContext } from '@/components/ui/toast-context'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -131,7 +131,7 @@ function useAdmissionFrame(composing: string | undefined, live?: InkTurn) {
   useLayoutEffect(() => {
     if (composing) { setOutgoing(composing); return }
     if (!pending) { setOutgoing(undefined); return }
-    const timer = window.setTimeout(() => setOutgoing(undefined), 360)
+    const timer = window.setTimeout(() => setOutgoing(undefined), admissionMs)
     return () => clearTimeout(timer)
   }, [composing, pending])
   return live?.modelHandedAt ? pending : undefined
@@ -183,7 +183,9 @@ export function useInkThread(parked = false) {
       // Back up the event feed during the short admission/handoff gap.
       if (unseen && !turns?.some(t => t.id === local.arrival?.id) ||
           turns?.some(t => t.pending && userTurn(t) && !t.modelHandedAt && !t.modelReadAt && !t.drawing)) return 1800
-      return awaitingEcho && q.state.status === 'error' || unseen || turns?.some(t => t.pending) ? 6000 : false
+      // Recover a missed completion wake-up without adding a second timer.
+      return awaitingEcho && q.state.status === 'error' || unseen || turns?.some(t => t.pending) ||
+        backgroundWork(q.state.data?.working) ? 6000 : false
     },
     gcTime: 120_000,
   })
@@ -271,7 +273,9 @@ export function useInkThread(parked = false) {
     coverQuestionId: view.coverQuestionId, pendingReplacement: view.pendingReplacement,
   }
   const pending = [...turns].reverse().find(t => t.pending)
-  const { work, workTitle } = pending && ephemeral.has(pending.id) ? { work: '', workTitle: undefined } : threadWork(view?.turns ?? [], pending, considering || !!typing)
+  const working = !parked && !offline && !query.isError && view?.profile && view.version >= identity.version ? view.working : undefined
+  const { work, workTitle } = pending && ephemeral.has(pending.id) ? { work: '', workTitle: undefined }
+    : threadWork(view?.turns ?? [], pending, considering || !!typing, working)
   const cancellingDevice = useRef<string>()
   const [deviceBusy, setDeviceBusy] = useState<string>()
   const cancelDevice = view?.cancellableDevice ? async () => {

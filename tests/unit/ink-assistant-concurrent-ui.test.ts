@@ -17,6 +17,7 @@ import { useMessageSequence } from '@/features/ink-assistant/thread/use-message-
 import { prepareArrival } from '@/features/ink-assistant/thread/message-motion'
 import { transcript } from '@/features/ink-assistant/thread/transcript'
 import { chatFlow } from '@/features/ink-assistant/thread/chat-flow.js'
+import { activityConversation, activityItems } from '@/features/ink-assistant/thread/activity-item'
 import type { InkCommand, InkReply, InkSource, InkTurn, InkView } from '../../shared/contracts/ink-assistant'
 import { inkCommand } from '../../shared/contracts/ink-assistant'
 
@@ -85,6 +86,11 @@ function session() {
     client.setQueryData(key('writer', 1), page)
     await waitFor(() => expect(current.view?.inbox.received).toBe(page.inbox.received))
   }
+  async function work(working: InkView['working'], ...turns: InkTurn[]) {
+    page = { ...page, version: page.version + 1, working, turns: [first, ...turns] }
+    client.setQueryData(key('writer', 1), page)
+    await waitFor(() => expect(current.view?.version).toBe(page.version))
+  }
   function change(owner = 'writer', epoch = 1) {
     if (owner !== 'writer' || epoch !== 1) {
       page = head(epoch)
@@ -100,7 +106,7 @@ function session() {
       chapter: { id: 'ch-' + sessionId, savedAt: 123, start: 4, end: 9 } }
     ui.rerender(createElement(Host, { owner: 'writer', epoch: 1, full }))
   }
-  return { requests, type, send, input, echo, publish, change, visit, refresh, client, read,
+  return { requests, type, send, input, echo, publish, work, change, visit, refresh, client, read,
     target: (source?: InkSource) => { replyTo = source },
     current: () => current, messages: () => current.turns.map(t => t.message).filter(Boolean) }
 }
@@ -130,6 +136,86 @@ afterEach(() => {
 })
 
 describe('independent assistant messages', () => {
+  it.each([true, false])('keeps concurrent work in the existing header while chatting, phone=%s', async phone => {
+    const ui = session(), view = paper()
+    const sheet = document.createElement('section')
+    if (phone) sheet.dataset.inkPhone = 'true'
+    view.thread.className = 'thread'
+    view.thread.querySelector('header')!.innerHTML = '<span class="work-status"></span>'
+    sheet.append(view.thread)
+    const flow = chatFlow({ sheet, log: view.page.parentElement!, paper: view.page })
+    const label = sheet.querySelector('.work-status')!
+    const root: InkTurn = { id: 'work-origin', at, modelReadAt: at, message: '帮我核对前文。', reply: { text: '' },
+      activity: { kind: 'checking', state: 'running', title: '核对章节', summary: '正在核对内容', steps: [] } }
+    const draw = () => {
+      const thread = ui.current()
+      view.draw(thread)
+      flow.work(thread.work, thread.workTitle)
+      return label.textContent
+    }
+    try {
+      for (const [stage, text] of [['planning', '正在梳理思路'], ['checking', '正在核对内容'], ['checking', '正在核对内容']] as const) {
+        await ui.work(stage, root)
+        expect(draw()).toBe(text)
+        expect(label.classList.contains('agent-processing-shimmer')).toBe(true)
+        expect(ui.current().pending).toBeUndefined()
+        expect(ui.current().considering).toBe(false)
+        expect(ui.current().view?.inbox.received).toBe(1)
+        expect(view.page.querySelector('.waiting')).toBeNull()
+        expect(view.page.querySelectorAll('.bubble.user')).toHaveLength(1)
+        expect(view.page.textContent).not.toContain(text)
+      }
+      ui.send('顺便问一下。')
+      expect(draw()).toBe('')
+      const admitted = { ...ui.echo(0), acknowledgement: undefined }
+      await ui.work('checking', root, admitted)
+      expect(draw()).toBe('')
+      expect(view.page.querySelector('.ink-receipt')?.textContent).toContain('已送达')
+      expect(view.page.querySelector('.waiting')).toBeNull()
+      const read = { ...admitted, modelReadAt: at }
+      await ui.work('assembling', root, read)
+      expect(draw()).toBe('正在思考')
+      expect(view.page.querySelector('.ink-receipt')?.textContent).toContain('已读')
+      expect(view.page.querySelectorAll('.waiting i')).toHaveLength(3)
+      const answered = { ...read, pending: false, reply: { text: '我在。' } }
+      await ui.work('assembling', root, answered)
+      await act(async () => ui.requests[0].done(answered.reply))
+      expect(draw()).toBe('正在整理回复')
+      expect(view.page.querySelector('.waiting')).toBeNull()
+      const result = { id: 'delivery', at, modelMessageOf: root.id, reply: { text: '两处日期一致。' } }
+      await ui.work(undefined, { ...root, answeredBy: result.id, activity: { ...root.activity!, state: 'done' } }, answered, result)
+      expect(draw()).toBe('')
+      expect(label.classList.contains('agent-processing-shimmer')).toBe(false)
+      expect(view.page.querySelector('.waiting')).toBeNull()
+      expect(view.page.textContent?.split(result.reply.text)).toHaveLength(2)
+      const { turns } = ui.current()
+      expect(activityItems(turns, new Map(turns.map(t => [t.id, t])))).toHaveLength(1)
+      expect(activityConversation(turns, root.id)?.turns.map(t => t.id)).toEqual([root.id, result.id])
+      await ui.work('internal-task-42' as InkView['working'], root)
+      expect(draw()).toBe('')
+      await ui.work('checking', root)
+      expect(draw()).toBe('正在核对内容')
+      ui.change('other', 2)
+      expect(draw()).toBe('')
+    } finally { flow.dispose(); view.close() }
+  })
+
+  it('clears background status on the fallback refresh when the completion event was missed, then stops polling', async () => {
+    vi.useFakeTimers()
+    const ui = session()
+    ui.read.mockResolvedValue({ ...head(), version: 3 })
+    await act(async () => {
+      ui.client.setQueryData<InkView>(['ink', 'writer', 'thread', 1], { ...head(), version: 2, working: 'checking' })
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(ui.current().workTitle).toBe('正在核对内容')
+    await act(async () => { await vi.advanceTimersByTimeAsync(6010) })
+    expect(ui.current().work).toBe('')
+    expect(ui.read).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(18000) })
+    expect(ui.read).toHaveBeenCalledTimes(1)
+  })
+
   it('refreshes the plan folder for a current outbox receipt without rendering a status or replaying old plans', async () => {
     const ui = session(), view = paper()
     const live = listenInkStudio(ui.client, 'writer')

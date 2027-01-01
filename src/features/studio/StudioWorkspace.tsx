@@ -14,8 +14,10 @@ import { createPortal } from 'react-dom'
 import { defaultWorkConversation, useDesktopConversationHost, WorkConversationContext } from './components/work-conversation-context'
 import { useInk } from '@/features/ink-assistant/ink-context'
 import { dismissInkInspector } from '@/features/ink-assistant/thread/use-activity-panel'
-import { studioDestination } from '@/features/ink-assistant/ink-destinations'
-import { observeInkPlanWrites, reconcileInkStudio } from '@/features/ink-assistant/ink-studio-sync'
+import { inkDocument, studioDestination, type InkDocument } from '@/features/ink-assistant/ink-destinations'
+import { inkWorkspaceLink, resolveInkDocument } from './lib/ink-document-navigation'
+import { takeInkImport } from '@/features/ink-assistant/ink-import'
+import { observeInkContentWrites, observeInkPlanWrites, reconcileInkStudio } from '@/features/ink-assistant/ink-studio-sync'
 import { newerBookTitle, newerTaskTitles } from '@/features/ink-assistant/ink-studio-titles'
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -103,7 +105,7 @@ import { fetchAgentSessions, updateAgentSessionSettings } from './agent/agentApi
 import { refreshMemoryAfterWrite } from './agent/lib/memory-read'
 import { AgentActivityBar } from './agent/components/AgentActivityBar'
 import ContextDetailDialog from './agent/components/ContextDetailDialog'
-import { discardAgentSessionHistory, isPlanFolderWriteTool, WORKSPACE_WRITE_TOOLS, useAgentStore, type ComposerReference } from './agent/agentStore'
+import { discardAgentSessionHistory, isPlanFolderWriteTool, memorySpotlightMatches, WORKSPACE_WRITE_TOOLS, useAgentStore, type ComposerReference } from './agent/agentStore'
 import { selectAgentActivityRunActive, selectAgentGoalView } from './agent/goal-selectors'
 import { getMessageText } from './agent/lib/panel-helpers'
 import { PanelResizeHandle } from './panel-resize'
@@ -243,7 +245,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
   const [chapters, setChapters] = useState<StudioPayload['chapters']>([])
   const [volumes, setVolumes] = useState<StudioPayload['volumes']>([])
   const importCapabilities = useImportCapabilities(activeNovelId, taskUiUserId)
-  const [importRequest, setImportRequest] = useState<{ novelId: string; userId: string; attachment?: ImportAgentAttachment; jobId?: string; view?: 'history'; autoFile?: File; direct?: boolean; selection?: NovelImportModelSelection } | null>(null)
+  const [importRequest, setImportRequest] = useState<{ novelId: string; userId: string; attachment?: ImportAgentAttachment; jobId?: string; view?: 'history'; autoFile?: File; fromInk?: boolean; direct?: boolean; selection?: NovelImportModelSelection } | null>(null)
   const [importModel, setImportModel] = useState<{ novelId: string; selection: NovelImportModelSelection | null } | null>(null)
   const handleImportModelSelection = useCallback((ownerNovelId: string, selection: NovelImportModelSelection | null) => {
     setImportModel({ novelId: ownerNovelId, selection })
@@ -265,6 +267,20 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
   }
   useEffect(() => {
     if (!importHistoryAvailable || !taskUiUserId) return
+    const token = searchParams.get('inkImport')
+    if (token) {
+      const handoff = takeInkImport(token, taskUiUserId, activeNovelId)
+      const next = new URLSearchParams(searchParams)
+      next.delete('inkImport')
+      setSearchParams(next, { replace: true })
+      if (!handoff) return
+      if (!importAvailable || importRequest || handoff.title !== currentNovel?.title) {
+        toast.error('导入不可用、已有导入在处理或目标作品已变化，请核对后重新选择文件。')
+        return
+      }
+      setImportRequest({ novelId: activeNovelId, userId: taskUiUserId, autoFile: handoff.file, fromInk: true })
+      return
+    }
     const attachment = importAvailable ? readImportHandoff(searchParams) : null
     const jobId = readImportJobId(searchParams)
     if (attachment || jobId) {
@@ -273,7 +289,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       next.delete('importJobId')
       setSearchParams(next, { replace: true })
     }
-  }, [activeNovelId, importAvailable, importHistoryAvailable, taskUiUserId, searchParams, setSearchParams])
+  }, [activeNovelId, importAvailable, importHistoryAvailable, taskUiUserId, searchParams, setSearchParams, currentNovel?.title, importRequest, toast])
   useEffect(() => {
     setImportRequest((request) => request?.novelId === activeNovelId && request.userId === taskUiUserId ? request : null)
   }, [activeNovelId, taskUiUserId])
@@ -1111,8 +1127,10 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
         setAgentTaskWindows(mergedTasks)
         return
       }
-      const nextTaskWindow = selectInitialTask(mergedTasks, snapshot?.activeTaskId ?? initialTaskWindow?.id,
+        const restoredTask = selectInitialTask(mergedTasks, snapshot?.activeTaskId ?? initialTaskWindow?.id,
           freshTaskWindow?.id ?? requestedSessionId)
+        const nextTaskWindow = inkDocument(searchParams) && !requestedSessionId && !restoredTask?.sessionId
+          ? mergedTasks.find(task => task.sessionId) ?? restoredTask : restoredTask
 
         if (!nextTaskWindow && requestedSessionId && !requestNewTask) throw new Error('目标任务暂不可用，请重试。不会自动切换到其它任务。')
 
@@ -1626,6 +1644,18 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       if (throwOnError) throw error
     }
   }, [activeNovelId, queryClient, syncStudioPayload])
+
+  useEffect(() => {
+    if (!taskUiUserId) return
+    return observeInkContentWrites(queryClient, { owner: taskUiUserId, novelId: activeNovelId, refresh(ids) {
+      if (!ids.size || workspaceOwnerRef.current.novelId !== activeNovelId ||
+          useShellStore.getState().sessionUser?.id !== taskUiUserId) return
+      for (const id of ids) {
+        if (id !== selectedChapterIdStateRef.current || !bufferedEditor.current()) agentChangedChapterIdsRef.current.add(id)
+      }
+      void refreshWorkspaceAfterAgentWrite()
+    } })
+  }, [taskUiUserId, activeNovelId, queryClient, refreshWorkspaceAfterAgentWrite])
 
   const refreshTree = useCallback(async () => {
     const owner = workspaceOwnerRef.current
@@ -2330,7 +2360,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
 
   // 记忆沉淀卡点击：把记忆面板切到可见位置，由当前可见的记忆中心实例开覆层闪卡
   useEffect(() => {
-    if (!memorySpotlight) return
+    if (!memorySpotlight || !memorySpotlightMatches(memorySpotlight, taskUiUserId, activeNovelId, agentSessionId)) return
     if (Date.now() - memorySpotlight.nonce > 8000 || requestStudioPhoneVerification()) return
     if (window.innerWidth < 1024) {
       setMobileView('context')
@@ -2343,7 +2373,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       setWorkInspectorTab('context')
       setWorkRightOpen(true)
     }
-  }, [memorySpotlight, setMobileView, workspacePerspective, setIdeSidebarTab, setIdeTreeOpen, setWorkInspectorTab, setWorkRightOpen])
+  }, [memorySpotlight, taskUiUserId, activeNovelId, agentSessionId, setMobileView, workspacePerspective, setIdeSidebarTab, setIdeTreeOpen, setWorkInspectorTab, setWorkRightOpen])
 
   // 当前计划文档命中审查态时，正文区呈现绿(新增)/红(删除) diff（与章节审查一致，fix1）
   const activePlanPendingReview = useMemo(() => {
@@ -4396,14 +4426,16 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       preventScrollReset: true })
   }
 
-  function pushWorkspaceVisit(task: AgentTaskWindowState | null, perspective: WorkspaceVisit['perspective']) {
+  function pushWorkspaceVisit(task: AgentTaskWindowState | null, perspective: WorkspaceVisit['perspective'], document?: InkDocument) {
     const prior = makeVisit(activeAgentTaskWindow, workspacePerspective)
     const target = makeVisit(task, perspective)
-    if (!ink?.full && target.taskId === prior.taskId && target.perspective === prior.perspective) return
+    if (!document && !ink?.full && target.taskId === prior.taskId && target.perspective === prior.perspective) return
     rememberWorkspaceVisit(prior)
     const params = new URLSearchParams(searchParams)
     params.delete('session')
     params.delete('assistant')
+    for (const key of ['chapter', 'plan', 'memory']) params.delete(key)
+    if (document) params.set(document.kind, document.id)
     navigate({ pathname: inkHostNovelId ? '/studio/novel/' + activeNovelId : location.pathname, search: params.toString(), hash: location.hash },
       { state: { ...location.state, workspaceVisit: target, studioSurface: undefined }, preventScrollReset: true })
   }
@@ -4439,6 +4471,10 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       agentStateNovelId !== activeNovelId || agentSessionsResolving || searchParams.has('session')) return
     const params = new URLSearchParams(searchParams)
     params.delete('settings')
+    if (destination.surface === 'import-history') {
+      if (!importHistoryAvailable || !taskUiUserId || importRequest) return
+      setImportRequest({ novelId: activeNovelId, userId: taskUiUserId, view: 'history' })
+    }
     if (destination.panel) {
       if (destination.panel === 'work-memory') {
         if (!requestStudioPhoneVerification()) openInspector('context', !desktopLayout)
@@ -4448,9 +4484,10 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       }
     }
     setSearchParams(params, { replace: true, state: { ...location.state, workspaceVisit: makeVisit(activeAgentTaskWindow, workspacePerspective),
-      studioSurface: destination.section ? { kind: 'settings', ...destination, depth: 1 } : undefined }, preventScrollReset: true })
+      studioSurface: destination.section ? { kind: 'settings', ...destination, depth: 1 } :
+        destination.surface && destination.surface !== 'import-history' ? { kind: destination.surface } : undefined }, preventScrollReset: true })
   }, [searchParams, setSearchParams, currentNovel, activeAgentTaskWindow, location.state, workspacePerspective, makeVisit,
-    activeNovelId, studioQuery.isPlaceholderData, agentStateNovelId, agentSessionsResolving, desktopLayout, queryClient, openInspector])
+    activeNovelId, studioQuery.isPlaceholderData, agentStateNovelId, agentSessionsResolving, desktopLayout, queryClient, openInspector, importHistoryAvailable, taskUiUserId, importRequest])
 
   function allowInspectorTab(tab: string) {
     return (tab !== 'memory' && tab !== 'context') || !requestStudioPhoneVerification()
@@ -4473,14 +4510,14 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
   }
 
   async function handleSelectAgentTaskWindow(taskWindowId: string, {
-    restore = false, blankTask = false, perspective = workspacePerspective,
-  }: { restore?: boolean; blankTask?: boolean; perspective?: WorkspaceVisit['perspective'] } = {}) {
+    restore = false, blankTask = false, perspective = workspacePerspective, document,
+  }: { restore?: boolean; blankTask?: boolean; perspective?: WorkspaceVisit['perspective']; document?: InkDocument } = {}) {
     if (taskWindowId === activeAgentTaskWindowId || taskWindowId === agentSessionId
       || activeAgentTaskWindow?.localDraftId === taskWindowId) {
       if (restore) {
         ++taskSelectionRevision.current
         setSessionResolutionError(null)
-      } else pushWorkspaceVisit(activeAgentTaskWindow, perspective)
+      } else pushWorkspaceVisit(activeAgentTaskWindow, perspective, document)
       return
     }
 
@@ -4507,7 +4544,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
         if (!selectionIsCurrent()) return
         if (!blankTask && !session) throw new Error('目标任务暂不可用。')
         const materializedTaskWindow = session ? buildAgentTaskWindowFromSession(session) : createLocalAgentTaskWindow({ id: taskWindowId })
-        if (!restore) pushWorkspaceVisit(materializedTaskWindow, perspective)
+        if (!restore) pushWorkspaceVisit(materializedTaskWindow, perspective, document)
         setAgentTaskWindows((current) => [
           materializedTaskWindow,
           ...current.filter((taskWindow) => taskWindow.id !== materializedTaskWindow.id),
@@ -4522,7 +4559,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       return
     }
 
-    if (!restore) pushWorkspaceVisit(existing, perspective)
+    if (!restore) pushWorkspaceVisit(existing, perspective, document)
     await loadAgentTaskWindow(taskWindowId, existing)
   }
 
@@ -4550,27 +4587,51 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key, taskScopeOwner])
 
+  const [checkedDocument, setCheckedDocument] = useState<{ key: string; failed: boolean }>()
   useEffect(() => {
-    if (!activeAgentTaskWindow || agentStateNovelId !== activeNovelId || agentSessionsResolving || sessionResolutionError || searchParams.has('session')) return
-    const linkedChapter = searchParams.get('chapter')
-    if (linkedChapter && !ink?.full) {
-      // A passage can come from a different book. Resolve it only against the
-      // hydrated work, then use the same draft-safe selection as the chapter tree.
-      if (!workPanelReady || studioQuery.isPlaceholderData) return
-      const available = chapters.some(chapter => chapter.id === linkedChapter)
-      if (!available && studioQuery.isFetching) return
-      const perspective = available && !desktopLayout ? 'ide' : workspacePerspective
+    if (!workPanelReady || agentSessionsResolving || searchParams.has('session') || ink?.full || sessionResolutionError) return
+    const link = inkDocument(searchParams)
+    if (!link || link.kind === 'memory' ||
+        link.kind === 'chapter' && chaptersStateRef.current.some(item => item.id === link.id)) return
+    // A newly created chapter or plan can be opened before the write notice
+    // reaches this device. Use the regular draft-preserving refresh paths.
+    let current = true
+    const check = link.kind === 'plan' ? loadPlanLinks() : refreshWorkspaceAfterAgentWrite(true).then(() => true)
+    void check.catch(() => false).then(ok => {
+      if (current) setCheckedDocument({ key: location.key, failed: ok === false })
+    })
+    return () => { current = false }
+  }, [workPanelReady, agentSessionsResolving, sessionResolutionError, searchParams, ink?.full, location.key, loadPlanLinks, refreshWorkspaceAfterAgentWrite])
+
+  useEffect(() => {
+    if (agentStateNovelId !== activeNovelId || agentSessionsResolving || sessionResolutionError || searchParams.has('session')) return
+    const linked = inkDocument(searchParams)
+    if (linked && !ink?.full) {
+      if (!workPanelReady || studioQuery.isPlaceholderData || !taskUiUserId) return
+      const checked = checkedDocument?.key === location.key
+      const available = checked && checkedDocument.failed ? undefined : resolveInkDocument(linked, chapters, serverPlanFiles)
+      if (!checked && (linked.kind === 'plan' || !available)) return
+      if (!available && linked.kind === 'chapter' && studioQuery.isFetching) return
+      const perspective = available && !desktopLayout && linked.kind !== 'memory' ? 'ide' : workspacePerspective
       const next = new URLSearchParams(searchParams)
-      next.delete('chapter')
+      next.delete(linked.kind)
       setSearchParams(next, { replace: true, preventScrollReset: true, state: {
         ...location.state, workspaceVisit: makeVisit(activeAgentTaskWindow, perspective),
       } })
       if (!available) {
-        toast.info('这章暂时打不开，请在作品目录里查看。')
+        toast.info(linked.kind === 'plan' ? '这份计划暂时打不开，请在计划文件夹里查看。' : '这章暂时打不开，请在作品目录里查看。')
+        return
+      }
+      if (linked.kind === 'memory') {
+        if (!requestStudioPhoneVerification()) {
+          openInspector('context', !desktopLayout)
+          useAgentStore.getState().requestMemorySpotlight('', '', linked.id, { owner: taskUiUserId, novelId: activeNovelId, sessionId: agentSessionId })
+        }
         return
       }
       setViewerReceipt(undefined)
-      selectChapterFromToolRef.current(linkedChapter, { showInWork: perspective === 'work' })
+      if (available.kind === 'plan') selectPlanFromToolRef.current(available.id)
+      else selectChapterFromToolRef.current(available.id, { showInWork: perspective === 'work' })
       if (perspective === 'work') {
         setWorkInspectorTab('work')
         setWorkRightOpen(true)
@@ -4581,6 +4642,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       }
       return
     }
+    if (!activeAgentTaskWindow) return
     if (searchParams.get('panel') === 'operations') {
       const next = new URLSearchParams(searchParams)
       next.delete('panel')
@@ -4597,7 +4659,8 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key, searchParams, activeAgentTaskWindow, activeAgentTaskWindowId, agentTaskWindows, workspacePerspective, activeNovelId, agentStateNovelId, taskScopeOwner, agentSessionsResolving, sessionResolutionError,
-    workPanelReady, studioQuery.isPlaceholderData, studioQuery.isFetching, chapters, desktopLayout, ink?.full])
+    workPanelReady, studioQuery.isPlaceholderData, studioQuery.isFetching, chapters, desktopLayout, ink?.full,
+    taskUiUserId, agentSessionId, checkedDocument, serverPlanFiles, openInspector])
 
   async function handleRenameAgentTaskWindow(taskWindowId: string, nextTitle: string) {
     const normalizedTitle = nextTitle.trim().slice(0, 160)
@@ -5242,6 +5305,23 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
     if (agentRunState.active && (!sameWork || (sessionId && sessionId !== agentSessionId))) {
       toast.info('当前任务正在生成，请稍后再切换。')
       return 'blocked'
+    }
+    const link = inkWorkspaceLink(path, activeNovelId, agentSessionId, agentTaskWindows)
+    if (link) {
+      if (switchingWork || workspaceDialogBusy || agentStateNovelId !== activeNovelId || sameWork && agentSessionsResolving) {
+        toast.info('创作区正在切换，请稍后再试。')
+        return 'blocked'
+      }
+      // Reuse the editor's chapter, plan and settings save barrier even for
+      // same-work jumps. A late save must not redirect a newer visit.
+      const visit = location
+      void switchWorkspaceNovel(link.work, sessionId, undefined, () => {
+        if (surfaceLocation.current !== visit) return
+        if (link.kind === 'route') navigate(link.path)
+        else if (link.sessionId) void selectAgentTaskWindowFromToolRef.current(link.sessionId, { document: link.document })
+        else pushWorkspaceVisit(activeAgentTaskWindow, workspacePerspective, link.document)
+      })
+      return 'selected'
     }
     if (!sameWork || !sessionId) return
     // Session query parameters hydrate a new workspace only. In a mounted
@@ -6087,6 +6167,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
             direct={activeImport.direct || activeImport.autoFile ? importDirectly : undefined}
             agentAttachment={activeImport.attachment}
             autoFile={activeImport.autoFile ?? null}
+            fromInk={activeImport.fromInk}
             initialJobId={activeImport.jobId}
             initialView={activeImport.view}
             beforeImport={async () => {

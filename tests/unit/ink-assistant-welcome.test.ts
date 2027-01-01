@@ -33,6 +33,7 @@ beforeEach(() => {
 afterEach(() => {
   controller?.abort()
   Object.assign(HTMLDialogElement.prototype, { showModal, close })
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -211,35 +212,109 @@ describe('first meeting', () => {
     }
   })
 
-  it('resumes the active detail and the response to the third scene without bringing back a tool card', async () => {
-    const initial = start()
-    expect(initial.shell.querySelector('h2')?.textContent).toBe('你好，我是小墨')
-    for (let step = 1; step <= 3; step++) {
-      initial.click('next')
-      expect(initial.shell.querySelector('.im-count')?.textContent).toBe(step + ' / 5')
-      expect(initial.shell.querySelector('.im-item,.tool-card')).toBeNull()
-      expect(initial.shell.querySelector('.im-bubble .im-jump')).not.toBeNull()
-    }
-    initial.click('clue')
-    initial.click('open-detail')
+  const demo = (shell: Element) => shell.querySelector('.im-content > div')!.shadowRoot!
+
+  it.each([
+    [2, 0, '看文笔', '语言和节奏'], [2, 1, '看情节', '把结局留给你'],
+    [3, 0, '看看每本写到哪儿了', '保存时间'], [3, 1, '找回之前聊过的想法', '对应的作品'],
+    [4, 0, '评论和回复', '原帖'], [4, 1, '私信', '对方的昵称'],
+  ] as const)('embeds ordinary choices in bubble %i and persists selection %i locally', async (step, index, label, answer) => {
+    vi.useFakeTimers()
+    const network = vi.fn()
+    vi.stubGlobal('fetch', network)
+    const initial = start({ step, name: '小墨', skin: 0 })
+    const chat = demo(initial.shell)
+    expect(chat.querySelector('.ink-receipt')?.textContent).toContain('已送达')
+    vi.advanceTimersByTime(360)
+    expect(chat.querySelector('.ink-receipt')?.textContent).toContain('已读')
+    vi.advanceTimersByTime(720)
+    expect(chat.querySelectorAll('.waiting > i')).toHaveLength(3)
+    vi.advanceTimersByTime(420)
+    const row = chat.querySelector('.bubble.ink.has-options > .message-options')!
+    const choices = row.querySelectorAll('button')
+    expect(choices).toHaveLength(2)
+    expect(choices[index].textContent).toBe(label)
+    expect(row.querySelector('svg')).toBeNull()
+    choices[index].click()
+    choices[1-index].click()
+    expect(chat.querySelector('.paper')?.textContent).not.toContain(answer)
+    vi.advanceTimersByTime(720)
+    expect(chat.querySelectorAll('.waiting')).toHaveLength(1)
+    expect(chat.querySelectorAll('.waiting > i')).toHaveLength(3)
+    vi.advanceTimersByTime(420)
+    expect(chat.querySelector('.waiting')).toBeNull()
+    expect(chat.querySelector('.message-options')).toBe(row)
+    expect(chat.querySelector('[aria-pressed="true"]')).toBe(choices[index])
+    expect(Array.from(choices).every(option => option.disabled)).toBe(true)
+    expect(chat.querySelectorAll('.bubble.user')).toHaveLength(1)
+    expect(chat.querySelector('.thread')?.textContent).toContain(answer)
     controller.abort()
     await expect(initial.result).resolves.toEqual({ suspended: true })
-    expect(document.querySelector('#ink-meeting')).toBeNull()
     const resumed = start(initial.saved())
-    expect(resumed.shell.querySelector('.im-detail')?.textContent).toContain('周五全天停航')
-    resumed.click('return-chat')
-    expect(resumed.shell.querySelector('.im-thread')?.textContent).toContain('读者才会好奇')
-    expect(resumed.shell.querySelector('[data-a="clue"]')).toBeNull()
-    resumed.click('next')
-    resumed.click('change-hour')
-    resumed.click('next')
-    expect(resumed.shell.querySelector('.im-bubble .im-jump')?.textContent).toBe('查看核对结果')
-    resumed.click('prev')
-    expect(resumed.shell.textContent).toContain('改到今晚九点')
-    resumed.click('next')
-    resumed.click('next')
-    resumed.click('plans')
-    await expect(resumed.result).resolves.toMatchObject({ plans: true, progress: { step: 6, changedTime: true } })
+    expect(demo(resumed.shell).querySelector('[aria-pressed="true"]')?.textContent).toBe(label)
+    expect(demo(resumed.shell).querySelector('.thread')?.textContent).toContain(answer)
+    // The only permitted reads in an example are the same local emoji tiles as live chat.
+    for (const [resource] of network.mock.calls) {
+      expect(String(resource)).toMatch(/\/thread\/emoji\/pack-\d+\.json$/u)
+    }
+  })
+
+  it('uses real reply references, reactions and inline emoji without opening a chat', () => {
+    vi.useFakeTimers()
+    const { shell } = start({ step: 1, name: '小墨', skin: 0 })
+    const chat = demo(shell)
+    vi.advanceTimersByTime(1500)
+    expect(chat.querySelectorAll('.bubble.ink')).toHaveLength(1)
+    expect(chat.querySelector('.waiting')).toBeNull()
+    vi.advanceTimersByTime(920)
+    expect(chat.querySelectorAll('.waiting')).toHaveLength(1)
+    vi.advanceTimersByTime(420)
+    expect(chat.querySelectorAll('.bubble.ink')).toHaveLength(2)
+    const parent = chat.querySelector('.bubble.user')!
+    expect(parent.querySelector('.rx-badges > .rx-badge.theirs .rx-emoji')?.textContent).toBe('👌')
+    const quote = chat.querySelector<HTMLButtonElement>('.rx-quote-ink')!
+    expect(quote.textContent).toBe(parent.querySelector('.content')?.textContent)
+    expect(chat.querySelector('.bubble.ink .rx-emoji.inline')?.textContent).toBe('🤐')
+    expect(chat.querySelector('.rx-quote-ink + .bubble.ink')?.textContent).toContain('长期记忆')
+    quote.click()
+    expect(chat).toHaveProperty('activeElement', parent)
+  })
+
+  it('ignores outdated choices from earlier introductions', () => {
+    vi.useFakeTimers()
+    const old = JSON.parse('{"step":3,"name":"小墨","skin":0,"clue":true,"detail":true,"changedTime":true}')
+    const { shell } = start(old)
+    const chat = demo(shell)
+    vi.advanceTimersByTime(1500)
+    expect(chat.querySelector('.im-detail,.im-jump,[aria-pressed="true"]')).toBeNull()
+    expect(chat.querySelectorAll('.bubble.ink button:enabled')).toHaveLength(2)
+  })
+
+  it('introduces account-wide capabilities without fictional plots, labels or separate options', async () => {
+    vi.useFakeTimers()
+    const { shell, click, result } = start()
+    expect(shell.querySelector('h2')?.textContent).toBe('嗨，我是小墨')
+    expect(shell.textContent).toContain('启创墨域全平台的智能助手')
+    for (const heading of ['认识你，也记得你', '陪你挑书', '一起打理多部作品', '帮你看社区消息', '把创作任务交给我']) {
+      click('next')
+      expect(shell.querySelector('h2')?.textContent).toBe(heading)
+      vi.advanceTimersByTime(3000)
+      const paper = demo(shell).querySelector('.paper')!
+      expect(paper.textContent).not.toMatch(/启创(?!墨域)/u)
+      if (heading === '帮你看社区消息') expect(paper.textContent).toContain('几天没上启创墨域')
+      if (heading === '把创作任务交给我') {
+        expect(paper.querySelector('.bubble.user')?.textContent).toContain('写进作品')
+        expect(paper.querySelectorAll('.bubble.ink')).toHaveLength(2)
+        expect(paper.textContent).toMatch(/角色卡.*细纲.*复查.*「计划」.*正文.*作品记忆/u)
+      }
+      expect(demo(shell).querySelector('.ink-notice,.paper > .message-options')).toBeNull()
+      expect(demo(shell).querySelector('.paper')?.textContent).not.toMatch(/试读|《|磁带|林汐|故事|演示|不扣额度|（/)
+      expect(shell.textContent).not.toMatch(/试读|《|磁带|林汐|故事|上一幕|下一幕|演示|不扣额度|（/)
+    }
+    click('next')
+    expect(shell.textContent).toContain('仅发放一次')
+    click('plans')
+    await expect(result).resolves.toMatchObject({ plans: true, progress: { step: 6 } })
   })
 
   it.each([true, false])('asks for a name before an appearance, with a free choice only when needed (paid %s)', async paid => {

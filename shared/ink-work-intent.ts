@@ -49,9 +49,18 @@ function paused(s: string) {
 
 // Veto only. Declining a handoff does not decline saving in the author's
 // own plan folder. Never use this as evidence to select a book or operation.
-export function planWriteOnHold(text: string) {
+export function planWriteOnHold(text: string, replacesOriginal = true) {
   const s = compact(text)
-  return paused(s) || /(?:不要|不用|不许|不必|不需要|禁止|无需|勿|别|先不|暂不|不)(?:再|直接|现在|立即|帮我|给我|自动|实际){0,3}(?:保存|写入|存入|写进|落库|覆盖|改动原稿)/u.test(s)
+  if (paused(s)) return true
+  // A scoped restriction in a compound request belongs to the model's
+  // per-object instructions. Only a standalone stop applies across objects.
+  const clauses = s.split(/[,。.!?;]+/u).filter(Boolean)
+  return clauses.some(clause => {
+    const veto = /(?:不要|不用|不许|不必|不需要|禁止|无需|勿|别|先不|暂不|不)(?:再|直接|现在|立即|帮我|给我|自动|实际){0,3}(保存|写入|存入|写进|落库|覆盖|改动原稿)/u.exec(clause)
+    if (!veto) return false
+    if (veto[1] === '覆盖' || veto[1] === '改动原稿') return replacesOriginal
+    return clauses.length === 1 || clause === veto[0]
+  })
 }
 
 export function workOnHold(text: string) {

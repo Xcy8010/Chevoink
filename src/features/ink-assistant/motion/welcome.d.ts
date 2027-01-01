@@ -1,5 +1,6 @@
-export type TourState = {
-  step: number; name: string; skin: number; changedTime?: boolean; clue?: boolean; detail?: boolean
+import type { IntroState } from './welcome-intro'
+export type TourState = IntroState & {
+  step: number; name: string; skin: number
 }
 export function welcome(options: {
   name: string; skin: number; paid: boolean; desktop: boolean; signal: AbortSignal

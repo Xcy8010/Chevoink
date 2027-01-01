@@ -7,6 +7,7 @@ const NUMBER = '[0-9０-９零〇一二两三四五六七八九十百千万壹�
 const VOLUME = new RegExp(`^第\\s*${NUMBER}\\s*[卷部篇](?:[ \\t\\u3000:：·、—-]+[^。！？!?；;]{0,100})?$`)
 const CHAPTER = new RegExp(`^第\\s*${NUMBER}\\s*[章回节](?:[ \\t\\u3000:：·、—-]+[^。！？!?；;]{0,100}|[《〈][^。！？!?；;]{0,100}[》〉])?$`)
 const SPECIAL = /^(?:序章|序言|前言|楔子|引子|尾声|终章|后记|番外)(?:[ \t\u3000:：·、—-]+[^。！？!?；;]{0,100})?$/
+const DOCUMENT_SECTION = new RegExp(`^(?:(?:故事|主线|全书|作品|剧情)?大纲|第\\s*${NUMBER}\\s*[章回节](?:细纲|章纲)|(?:细纲|章纲)(?:[ ·：:、—-]*第\\s*${NUMBER}\\s*[章回节])?|(?:人物卡|角色卡|记忆卡|世界观设定|人物设定)(?:[:：][^。！？!?；;]{1,80})?)$`)
 
 export function headingKind(title: string): 'volume' | 'chapter' | undefined {
   if (title.length > 120) return undefined
@@ -66,7 +67,7 @@ export function textHeadings(text: string): Heading[] {
   const headings: Heading[] = []
   for (const match of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     const title = match[0].trim()
-    const kind = headingKind(title)
+    const kind = headingKind(title) ?? (DOCUMENT_SECTION.test(title) ? 'chapter' : undefined)
     if (kind) {
       headings.push({ start: match.index, end: match.index + match[0].length, title, kind })
       limit(headings.length <= NOVEL_IMPORT_LIMITS.chapters + NOVEL_IMPORT_LIMITS.volumes, '卷章标题数超过安全限制。')

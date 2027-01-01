@@ -44,14 +44,16 @@ async function receipt(tx: GoalTx, userId: string, requestId: string, hash: stri
 
 /** Persist the queue intent with the goal. No network/model call occurs in admission. */
 export async function createAgentGoal(userId: string, target: { sessionId: string } | { novelId: string }, input: CreateAgentGoalRequest,
-  authorSource?: { authenticatedHttp: true; clientPlacementProtocol?: ClientPlacementProtocol }) {
+  authorSource?: { authenticatedHttp: true; clientPlacementProtocol?: ClientPlacementProtocol }
+    | { confirmedInk: GoalTx; authenticatedHttp?: never; clientPlacementProtocol?: never }) {
   requireGoalEnabled()
   const body = createAgentGoalSchema.parse(input)
-  await assertGovernanceAllowed(userId, 'agent')
-  if (body.limits && Object.keys(body.limits).length && !authorSource?.authenticatedHttp) return goalError('GOAL_LIMIT_AUTHORITY_REQUIRED', '执行限制需要作者明确设置。')
-  await assertManagedAttachmentsAccess(body.options.attachments, userId)
+  const journal = authorSource && 'confirmedInk' in authorSource ? authorSource.confirmedInk : undefined
+  await assertGovernanceAllowed(userId, 'agent', journal)
+  if (body.limits && Object.keys(body.limits).length && !authorSource?.authenticatedHttp && !journal) return goalError('GOAL_LIMIT_AUTHORITY_REQUIRED', '执行限制需要作者明确设置。')
+  await assertManagedAttachmentsAccess(body.options.attachments, userId, journal)
   const hash = runtimeJson({ operation: 'create', target, body }).hash
-  return runtimeTransaction(async tx => {
+  const create = async (tx: GoalTx) => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-admission:${userId}`}, 0))::text`
     // Replay before creating a session: a lost first response must not leave an empty second window.
     const previous = await replay(tx, userId, body.requestId, hash)
@@ -96,7 +98,7 @@ export async function createAgentGoal(userId: string, target: { sessionId: strin
       ? { ...(placementEligible ? { version: 3, placementProtocolVersion: 1, ...(agentReviewReadback ? { agentReviewReadback: 1 } : {}) } : { version: 2 }),
         origin: 'http', continuityReportProtocol: 5, writingCoordinationProtocol: 2,
         envelope: { operation: 'create', target, body } } : undefined
-    const request = runtimeJson({ ...body.options, ...(nativeAdmission ? { nativeAdmission } : {}), executionControl: serializeExecutionControl(control), ...(control.origin === 'user'
+    const request = runtimeJson({ ...body.options, ...(journal && { inkSupervision: 1 }), ...(nativeAdmission ? { nativeAdmission } : {}), executionControl: serializeExecutionControl(control), ...(control.origin === 'user'
       ? { executionControlProof: { version: 1, revision: 1, envelope: { operation: 'create', target, body } } } : {}) }).value
     const tokenLimit = BigInt(body.limits?.tokenLimit ?? COMPATIBILITY_TOKEN_LIMIT)
     const activeTimeLimitMs = BigInt(body.limits?.activeTimeLimitMs ?? 1)
@@ -108,7 +110,8 @@ export async function createAgentGoal(userId: string, target: { sessionId: strin
       evidence: { create: { revision: 1, criterionId: 'author-objective', description: body.objective, kind: 'objective', receipt: {} } },
     } })
     return receipt(tx, userId, body.requestId, hash, await writeGoalEvent(tx, goal, 'goal.created', control))
-  })
+  }
+  return journal ? create(journal) : runtimeTransaction(create)
 }
 
 /** Isolation is durable before abort is signalled. Accounting/receipts may still reconcile afterwards. */
@@ -175,6 +178,9 @@ export async function updateAgentGoal(userId: string, sessionId: string, goalId:
     assertGoalVersion(goal, body.expectedStateVersion, body.expectedRevision)
     const activation = await readGoalActivationReceipt(tx, goal)
     if (activation && !activation.receipt.baselineBound) return goalError('GOAL_RECONCILIATION_REQUIRED', '原任务尚未完成结算，请稍后修改目标。')
+    if (!terminal(goal) && await (await import('../ink-assistant/mission-state.js')).missionState(tx, goal)) {
+      return goalError('GOAL_CONFLICT', '托管范围已由本人确认。修改目标请先结束托管，再确认新的要求。')
+    }
     if (terminal(goal) || goal.pendingRevision) return goalError('GOAL_CONFLICT', '当前目标不能修改。')
     const revision = goal.currentRevision + 1
     const now = await databaseNow(tx)
@@ -197,12 +203,13 @@ export async function updateAgentGoal(userId: string, sessionId: string, goalId:
 }
 
 export async function actOnAgentGoal(userId: string, sessionId: string, goalId: string, input: ActOnAgentGoalRequest,
-  authorSource?: { authenticatedHttp: true }) {
+  authorSource?: { authenticatedHttp: true } | { confirmedInkAnswer: string; authenticatedHttp?: never }) {
   const body = actOnAgentGoalSchema.parse(input)
   if (body.budgetChange && Object.keys(body.budgetChange).length && !authorSource?.authenticatedHttp) return goalError('GOAL_LIMIT_AUTHORITY_REQUIRED', '执行限制需要作者明确设置。')
   if (body.action === 'resume') requireGoalEnabled()
   if (body.action === 'resume') await assertGovernanceAllowed(userId, 'agent')
-  const hash = runtimeJson({ operation: 'action', sessionId, goalId, body }).hash
+  const answer = authorSource && 'confirmedInkAnswer' in authorSource ? authorSource.confirmedInkAnswer : undefined
+  const hash = runtimeJson({ operation: 'action', sessionId, goalId, body, ...(answer && { answer }) }).hash
   // Authenticate and validate the author's version before reconciling. Usage
   // receipts increment stateVersion themselves, but cannot invalidate this resume.
   const resumeFence = body.action === 'resume' ? await runtimeTransaction(async tx => {
@@ -308,6 +315,14 @@ export async function actOnAgentGoal(userId: string, sessionId: string, goalId: 
         runtimeProtocolVersion: 1, taskRootId: { not: null }, taskRoot: { executionState: { is: null },
           events: { some: { type: 'execution.bootstrap.admitted' } } } } }) : null
       if (pendingBootstrap && body.model) return goalError('GOAL_ACTIVATION_SCOPE_IMMUTABLE', '继续原初始化不能替换已冻结的模型。')
+      if (body.model?.modelTier && await (await import('../ink-assistant/mission-state.js')).replaceMissionModel(tx, goal)) {
+        if (!body.model.customModelId) delete options.customModelId
+        if (!body.model.reasoningEffort) delete options.reasoningEffort
+      }
+      if ((answer || goal.reasonCode === 'INK_NEEDS_AUTHOR') &&
+          !await (await import('../ink-assistant/mission-state.js')).answerMission(tx, goal, answer)) {
+        return goalError('GOAL_CONFLICT', '请在小墨对话中答复待确认的问题并确认恢复。')
+      }
       const changed = await changeGoal(tx, goal, { status: 'active', phase: pendingBootstrap ? 'executing' : 'queued', epoch: { increment: 1 }, executionOptions: options as Prisma.InputJsonValue,
         nextEligibleAt: pendingBootstrap ? null : now, ...(pendingBootstrap ? { activeSince: isDeviceExecutionPlacement(placed?.root) ? null : now } : {}),
         reasonCode: null, blockCount: 0, blockFingerprint: null }, 'state.changed', limitChange ? control : undefined)
@@ -339,6 +354,9 @@ export async function actOnAgentGoal(userId: string, sessionId: string, goalId: 
         }
       }
       return { snapshot: await receipt(tx, userId, body.requestId, hash, snapshot), runIds: [], ...(pendingBootstrap && !isDeviceExecutionPlacement(placed?.root) ? { bootstrapRunId: pendingBootstrap.id } : {}) }
+    }
+    if (body.action === 'pause' && goal.reasonCode === 'INK_NEEDS_AUTHOR') {
+      return { snapshot: await receipt(tx, userId, body.requestId, hash, await goalSnapshot(tx, goal)), runIds: [] }
     }
     await closeGoalActivity(tx, goal, now)
     const cancel = body.action === 'cancel'

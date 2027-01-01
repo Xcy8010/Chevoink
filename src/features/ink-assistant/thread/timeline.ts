@@ -25,6 +25,7 @@ function acceptsReceipt(turn: InkTurn) {
 
 // Inspect the unprojected live page before local pacing can mask a failure,
 // create a pending state or append an optimistic row with a reused retry id.
+export const admissionMs = 360
 export function admission(view: Pick<InkView, 'turns' | 'latestUserTurnId'>) {
   const latest = view.latestUserTurnId === undefined ? lastUser(view.turns) : view.latestUserTurnId
   const turn = latest && view.turns.find(row => row.id === latest)
@@ -70,14 +71,26 @@ export function statusOnlyTask(reply?: InkTurn['reply']) {
   if (!result?.summary && !result?.covers?.length && !result?.sources?.length) return task
 }
 
-// A delegated job updates its card in place. Only the current live page can
-// supply this lower-priority status, never a cached history page or a timer.
-export function threadWork(live: InkTurn[], pending: InkTurn | undefined, considering: boolean) {
+// A single live aggregate reuses the header's existing animation. It carries
+// no server-provided copy and never enters the transcript's typing clock.
+export function backgroundWork(working?: InkView['working']) {
+  switch (working) {
+    case 'planning': return { work: 'organizing', workTitle: '正在梳理思路' }
+    case 'checking': return { work: 'checking', workTitle: '正在核对内容' }
+    case 'assembling': return { work: 'information', workTitle: '正在整理回复' }
+  }
+}
+
+// Only the current live page can supply lower-priority statuses, never a
+// historical page. The foreground turn always keeps its own read timing.
+export function threadWork(live: InkTurn[], pending: InkTurn | undefined, considering: boolean, working?: InkView['working']) {
   if (pending) {
     const work = foregroundWork(pending)
     return { work, workTitle: work && work === pending.activity?.kind ? pending.activity.workTitle : undefined }
   }
   if (considering) return { work: 'thinking' }
+  const background = backgroundWork(working)
+  if (background) return background
   for (let i = live.length - 1; i >= 0; i--) {
     const row = live[i]
     const card = row.reply.component

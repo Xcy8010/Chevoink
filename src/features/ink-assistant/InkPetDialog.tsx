@@ -13,11 +13,11 @@ function Adoption({ onDismiss, onAdopt }: Options) {
   }, [])
   return <dialog ref={dialog} id="adopt" aria-labelledby="adopt-title" aria-describedby="adopt-copy" onCancel={onDismiss}>
     <img src={still} alt="" draggable="false"/>
-    <h2 id="adopt-title">你还没有小墨</h2>
-    <p id="adopt-copy">领养小墨后，就能让它在屏幕上陪你写作。</p>
+    <h2 id="adopt-title">认识小墨</h2>
+    <p id="adopt-copy">小墨是启创墨域全平台的智能助手。领养后，点一下小墨，就能问功能、找好书、管理作品或查看消息。</p>
     <div className="adopt-actions">
-      <button type="button" id="adopt-later" onClick={onDismiss}>稍后再说</button>
-      <button type="button" id="adopt-go" onClick={onAdopt}>立即前往</button>
+      <button type="button" id="adopt-later" onClick={onDismiss}>下次再聊</button>
+      <button type="button" id="adopt-go" onClick={onAdopt}>了解小墨</button>
     </div>
   </dialog>
 }

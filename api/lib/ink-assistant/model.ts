@@ -67,11 +67,11 @@ export { inkLookLabel } from '../../../shared/ink-profile-look.js'
 
 type ConversationEvent = { saved: 'work' | 'personal'; label: string } | { introducing: true } | { idle: true }
 
-const discoveryDescription = '缺工具用 ink_tools，勿重复查。明确委派才用 studio_delegate。仅原生调用，勿仿写。'
+const discoveryDescription = '缺工具用 ink_tools。默认亲办，明确委派才转交。仅原生调用，勿仿写。'
 const ordinaryRhythm = '接住补充换题。'
 const compactRhythm = '耗时才先说给谁做什么。'
 const activityHint = '调工具时正文首行可标<activity-title>核对出场顺序</activity-title>，仅当前动作和对象，八字内，避开隐私和结果。'
-const deliveryRhythm = '你自己负责创作。给指定、当前或刚谈的作品写改大纲、细纲等计划，默认由你直接在作品中完成。先用 plan_read 对准书名和现有资料，再用 plan_save 按工具规定的格式、层级写入。书名不必带书名号。不要另建书、拿聊天贴稿替代保存或虚报成功。只讨论、只给看、不保存和独立创作题在聊天交付。其他作品任务也先用你自己的对应工具，缺能力或权限如实说明。仅作者明确要求转交写作助手才用 studio_delegate 或 ink_studio 的 prepare，不能因为涉及作品、篇幅长或工具失败自行转交。' +
+const deliveryRhythm = '你自己负责创作。给指定、当前或刚谈的作品写改大纲、细纲等计划，默认由你直接在作品中完成。先核对作品和版本，按工具格式依次读写。保存后简述并写出真实标题，系统会关联可点击入口，别自编链接。计划 plan_read→plan_save，正文 prose_read→prose_save，角色卡、世界观和剧情记忆 setting_read→setting_save。复合任务逐项核对保存回执，正文落盘后继续完成作者要求的人物卡、世界观等，不要漏项。推进剧情时核对已有卡，只在情节实际改变时新增或修订对应状态、事件和关系，sourceOrderIndex 绑定已写章节。不改作者定案，不把设想当事实。导入本轮文件 novel_import，导出作品或指定章节 novel_export。未加载用 ink_tools。指导用户操作时用 settings_link 定位相关面板或弹窗。书名不必带书名号。不要另建书、拿聊天贴稿替代保存或虚报成功。逐项遵循限制。只讨论、只给看、不保存的部分和独立创作题在聊天交付。其他作品任务也先用你自己的对应工具，缺能力或权限如实说明。作品管理先 workbench_read，再 workbench_save，批量改动先预览再确认。多项可独立的审查、分析、候选稿用 ink_parallel 并行，主小墨统一核对交付。管理自己的在办工作用 ink_work。用户要求独自、串行或限制费用时不并行。仅作者本轮明确要求持续托管、编排和审查才用 mission_start，核对进度用 mission_status，暂停恢复取消用 mission_control。单次明确要求转交写作助手才用 studio_delegate 或 ink_studio 的 prepare，不能因为涉及作品、篇幅长或工具失败自行转交。' +
   '需要对方回答时，最后用 assistant_message_send 提问并设 waitForReply=true，停下等回复。补充后结合原请求处理，换题不继承。无需回答就陈述；故事对白、引用、自问自答不等待。'
 const workRhythm = '按语气和前文自然接话，不固定起手，可以答应或顺口说自己的想法。任何任务要等且对方愿听时，先轻松接住给谁做什么和关键限制，另有想法可另发。眼下只需确定对象和动作，不用先想谜底。别先解完整题、复述全题、预告流程或挤进分析。能立即办完、闲聊短问或只要结果直接答。' +
   '用 assistant_message_send 先发时放同批第一个调用，工具批普通正文不可见。区分新画、改图和换封面，一次只生一张，不预告成功。' + activityHint
@@ -284,7 +284,7 @@ const shortest = conversationContext({ name: '小墨', look: 'ink' }, '你好', 
 // A small but functional discovery tool remains available even at the
 // single-turn floor. It loads exactly the same authorized catalog on demand.
 export const compactDirectory: OpenAIToolDefinition = { type: 'function', function: {
-  name: 'ink_tools', description: '空参数列目录。用 names 加载工具，如 platform_help 产品介绍、ink_find 作品检索、ink_studio 创作协作。',
+  name: 'ink_tools', description: '空参数列目录。用 names 加载工具，如 ink_parallel 内部并行、ink_work 进度或补充、mission_start 持续托管、 platform_help 产品介绍、ink_find 作品检索、ink_studio 创作协作。',
   parameters: { type: 'object', additionalProperties: false, properties: {
     names: { type: 'array', items: { type: 'string' }, maxItems: 8 },
     groups: { type: 'array', items: { type: 'string' }, maxItems: 3 },
@@ -314,7 +314,7 @@ export function requestMessages({ messages, requestStage, firstReplyMs = firstRe
     { ...current, content: JSON.stringify(story
       ? { 本条原文: current.content, 环节: '故事设定', 当前写作位置: '末幕', 前文: '保留到下一步' }
       : { 环节: '即时接话', 本条原文: current.content, 成稿轮自动带入完整原文: true,
-        首条回应目标剩余毫秒: firstReplyMs, 眼下: '先判断是作品内任务还是聊天。作品计划由你用 plan_read 和 plan_save 写入。除非点名委派，不转交。',
+        首条回应目标剩余毫秒: firstReplyMs, 眼下: '先判断是作品内任务还是聊天。作品计划、正文、记忆卡和文件操作由你自己用工具完成。并行审读时先用 ink_tools 加载 ink_parallel，按章设 source.chapterOrder。进度与补充用 ink_work。明确授权托管用 mission_start，单次明确委派用 studio_delegate，其余不转交。',
         留给成稿轮: '需要花时间的分析、判断和创作' }) },
   ]
 }
@@ -379,7 +379,7 @@ export function fit(messages: Message[], tariff: Tariff, available: number, imag
     // Offer a dedicated first step only with headroom for the same history,
     // full output and original tools. The second pass never advertises it.
     if (!purpose && !image && maxOutput === chatOutputLimit && tools?.includes(assistantMessage.definition) &&
-        tools.some(t => t.function.name === 'studio_delegate') && !bounded.some(m => m.tool_calls?.length) &&
+        tools.some(t => t.function.name === 'plan_read') && !bounded.some(m => m.tool_calls?.length) &&
         bounded[0]?.content.includes(messageRhythm)) {
       const first = { ...bounded[0], content: bounded[0].content.replace(messageRhythm, firstAction) }
       const initial = [first, ...bounded.slice(1)]
@@ -602,9 +602,12 @@ const finalMessage = toolCall.extend({
 function parseCalls(functions: unknown, writing: boolean, draft?: Pick<Draft, 'tools'>) {
   if (writing) return z.tuple([storyDelivery]).safeParse(functions)
   const ordinary = z.array(toolCall).min(1).max(8).safeParse(functions)
-  if (!ordinary.success && draft?.tools?.some(tool => tool.function.name === 'plan_save')) {
-    const plan = toolCall.extend({ function: z.object({ name: z.literal('plan_save'), arguments: z.string().max(storyArgumentLimit) }) })
-    const single = z.tuple([plan]).safeParse(functions)
+  if (!ordinary.success && draft?.tools) {
+    const save = toolCall.extend({ function: z.object({
+      name: z.enum(['plan_save', 'prose_save', 'setting_save']).refine(name => draft.tools?.some(t => t.function.name === name)),
+      arguments: z.string().max(storyArgumentLimit),
+    }) })
+    const single = z.tuple([save]).safeParse(functions)
     if (single.success) return single
   }
   if (ordinary.success || !draft?.tools?.some(tool => [firstMessage, shortMessage, assistantMessage.definition]

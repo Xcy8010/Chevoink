@@ -153,11 +153,11 @@ export function openingCalls(draft: Draft, calls: ToolCall[]): { draft: Draft; c
 }
 
 const quickReply = z.string().trim().min(1).max(80).refine(text => !/[\p{Cc}\p{Cf}]/u.test(text))
-const compositionHelp = '聊天长分析、示例或试写要继续成稿，可单发 text 并选 compose=true。作品内计划用 plan_read、plan_save。'
+const compositionHelp = '聊天长分析、示例或试写要继续成稿，可单发 text 并选 compose=true。写入作品用 plan_read、prose_read、setting_read 及对应保存工具。'
 export const assistantMessage = inkTool('assistant_message_send', '对话',
   '向本人发独立消息。查阅、统计、附件、检索、委派、绘图等需要等待时，可在批首先回应需求，再同批用工具。简短接话，另有具体想法可同批另发，别把开场说成长篇。跟着用户指定的细节走，有自己的判断就自然说。新画、改图和换封面按原意分清，生成不等于应用；未交办不说已交办。只补新事实或阻塞，改口接新目标。能立即办完或只要结果免开场。' + compositionHelp +
   '只表态别调工具，直接答一个图库表情贴原气泡，如默契👌、小进展🎉。有话就接细节，正文夹表情是行内。明确要独立表情包才用消息单发。嫌像客服就接回具体话头，说错“你们”改称呼，别揽没犯的错。真生气不玩梗，想安静就收住。' +
-  '有调用时普通正文不可见。进展不填 finish，整轮交付完才在纯消息末条填 finish=true；已发不复读。长文、代码、表格、编号不拆。引用用真实 replyToTurnId。问用户时末条填 waitForReply=true，停止其他调用。quickReplies 也会等待，仅发文字，不授权。',
+  '有调用时普通正文不可见。进展不填 finish，整轮交付完才在纯消息末条填 finish=true；已发不复读。长文、代码、表格、编号不拆。引用用真实 replyToTurnId。问用户时末条填 waitForReply=true，停止其他调用。quickReplies 也会等待，仅发文字，不授权。每项只写用户能直接回答的短句，不加编号、括号旁注或重复说明。',
   z.strictObject({
     waitForReply: z.boolean().optional().describe(waitForReply.description),
     compose: z.boolean().optional().describe('先接住需求，再继续长答。此时不填 finish 或 quickReplies。'),

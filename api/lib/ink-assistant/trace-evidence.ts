@@ -11,6 +11,8 @@ export type DecisionCommit = NonNullable<InkRunTrace['decision']>['commit']
 const producers: Record<ActionOffer['action']['kind'], string[]> = {
   renameBook: ['novel_rename'], quiet: ['assistant_silence'], contact: ['assistant_contact_policy'], letter: ['assistant_letter_prepare'], historyDocument: ['ink_find'],
   profile: ['assistant_profile_update'], publicProfile: ['account_profile_update'],
+  workbench: ['workbench_confirm'],
+  mission: ['mission_start', 'mission_control'],
   submit: ['studio_delegate', 'studio_target_choose', 'studio_task_manage', 'novel_initialize', 'web_search'],
   pause: ['studio_task_manage'], withdraw: ['studio_withdraw'], draw: ['image_prepare'], restore: ['archive_restore_preview'],
 }
@@ -34,7 +36,7 @@ export function binding(owner: string, entry: RecordEntry, origin: RecordEntry, 
   const step = origin.tools?.steps[index]
   const action = offer.action
   if (step?.state !== 'pending' || step.source !== 'model' || !producers[action.kind]?.includes(step.name) ||
-      (action.kind === 'quiet' || action.kind === 'contact' || action.kind === 'letter' || action.kind === 'historyDocument' || action.kind === 'renameBook') && (action.owner !== owner || action.origin !== originId) ||
+      (action.kind === 'quiet' || action.kind === 'contact' || action.kind === 'letter' || action.kind === 'historyDocument' || action.kind === 'renameBook' || action.kind === 'mission' || action.kind === 'workbench') && (action.owner !== owner || action.origin !== originId) ||
       action.kind === 'publicProfile' && (action.owner !== owner || action.origin !== originId) ||
       action.kind === 'restore' && (action.owner !== owner || action.originId !== originId)) return
   return { originId, offerId, index, step }

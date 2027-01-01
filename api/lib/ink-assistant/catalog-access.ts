@@ -9,7 +9,7 @@ export const visible = (userId: string) => ({
   userId, status: 'active' as const, spawnedFromRunId: null, novel: owned(userId),
 })
 export type Source =
-  | { asset: 'material' | 'memory'; id: string; novelId: string; savedAt: number }
+  | { asset: 'material' | 'memory'; id: string; novelId: string; savedAt: number; setting?: true }
   | { asset: 'message' | 'files'; id: string; novelId: string; thread: string; digest: string }
   | { asset: 'task-history'; id: string; novelId: string; thread: string; digest: string; document?: string }
 export type Dependency = Source | { novelId: string } & ({ sessionId: string } | { chapterId: string; savedAt: number } | { book: true })
@@ -17,6 +17,7 @@ export type Dependency = Source | { novelId: string } & ({ sessionId: string } |
 export function sourceKey(ref: Dependency) {
   if ('asset' in ref) return JSON.stringify([ref.asset, ref.novelId, ref.id,
     ...('thread' in ref ? [ref.thread, ref.digest] : [ref.savedAt]),
+    ...(ref.asset === 'memory' && ref.setting ? ['setting'] : []),
     ...(ref.asset === 'task-history' && ref.document ? [ref.document] : [])])
   if ('book' in ref) return 'b:' + ref.novelId
   if ('sessionId' in ref) return 's:' + ref.sessionId
@@ -38,11 +39,21 @@ export function materialScope(owner: string, novelId?: string, kind?: LibraryQue
 }
 
 export async function memoryScope(db: Db, owner: string, novelId: string): Promise<Prisma.ProjectMemoryEntryWhereInput> {
+  return currentMemories(db, owner, novelId, { status: 'confirmed' })
+}
+
+async function currentMemories(db: Db, owner: string, novelId: string, status: Prisma.ProjectMemoryEntryWhereInput) {
   const { currentStoryMemoryWhere } = await import('../agent/story-memory.js')
   return { AND: [
-    { novelId, novel: owned(owner), reviewStatus: { notIn: ['pending', 'rejected'] }, status: 'confirmed' },
+    { novelId, novel: owned(owner), reviewStatus: { notIn: ['pending', 'rejected'] }, ...status },
     await currentStoryMemoryWhere(db, novelId),
-  ] }
+  ] } satisfies Prisma.ProjectMemoryEntryWhereInput
+}
+
+// Studio's card editor includes generated cards. Keep the catalog's
+// confirmed-only projection and its earlier receipts separate.
+export function inkSettingScope(db: Db, owner: string, novelId: string) {
+  return currentMemories(db, owner, novelId, { status: { in: ['confirmed', 'inferred'] } })
 }
 
 export async function filesFor(db: Db, userId: string, novelId: string, sessionId: string) {
@@ -69,13 +80,17 @@ export async function readableAssets(db: Db, owner: string, sources: Source[], s
       keys.add(sourceKey({ asset: 'material', id, novelId: run.novelId, savedAt: updatedAt.getTime() }))
     }
   }
-  const memories = sources.filter(s => s.asset === 'memory')
-  for (const novelId of new Set(memories.map(m => m.novelId))) {
-    const rows = await db.projectMemoryEntry.findMany({
-      where: { ...await memoryScope(db, owner, novelId), id: { in: memories.filter(m => m.novelId === novelId).map(m => m.id) } },
-      select: { id: true, updatedAt: true },
-    })
-    for (const { id, updatedAt } of rows) keys.add(sourceKey({ asset: 'memory', id, novelId, savedAt: updatedAt.getTime() }))
+  for (const setting of [undefined, true] as const) {
+    const memories = sources.filter(s => s.asset === 'memory' && s.setting === setting)
+    for (const novelId of new Set(memories.map(m => m.novelId))) {
+      const scope = setting ? inkSettingScope : memoryScope
+      const ids = memories.filter(m => m.novelId === novelId).map(m => m.id)
+      const rows = await db.projectMemoryEntry.findMany({
+        where: { ...await scope(db, owner, novelId), id: { in: ids } },
+        select: { id: true, updatedAt: true },
+      })
+      for (const { id, updatedAt } of rows) keys.add(sourceKey({ asset: 'memory', setting, id, novelId, savedAt: updatedAt.getTime() }))
+    }
   }
   const messages = sources.filter(s => s.asset === 'message')
   if (messages.length) {

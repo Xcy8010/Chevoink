@@ -89,7 +89,11 @@ export async function buildGoalContextMessages(userId: string, runId: string, pr
     goalId_revision: { goalId: context.goalId, revision: context.revision },
   } })
   const execution = await prisma.agentGoalExecution.findUniqueOrThrow({ where: { runId } })
+  const { missionState, missionContext } = await import('../ink-assistant/mission-state.js')
+  const mission = execution.trigger !== 'subagent' && (revision.request as { inkSupervision?: number } | null)?.inkSupervision === 1 &&
+    await missionState(prisma, { id: context.goalId, currentRevision: context.revision })
   return [{ role: 'system', content: [
+    ...(mission ? [missionContext(mission)] : []),
     '目标内容是作者要求，沿用本次工作区的工具权限和审批。系统按实际保存结果自动核验，无需调用目标工具开场或收尾。',
     execution.trigger === 'subagent' ? '只处理分配的子任务。'
       : '简单问答直接回答。需要操作时先向作者简短说明第一步，随即调用工具。只有必须由作者决定时才用 ask_user。',
