@@ -285,7 +285,8 @@ it.each([false, true])('binds ink_studio confirmation to source, preview and ver
   const input = command({ kind: 'chat', text: '把重复的两个小节合并起来。', ...address, contextRefs: refs })
   const reply = await f.service.execute('a', input)
   expect(reply.component?.kind).toBe('studio')
-  expect(reply.text).toContain('2 项引用')
+  expect(reply.text).toBe('请确认。')
+  expect(reply.statusText).toContain('2 项引用')
   expect((await f.view()).turns.at(-1)?.contextLabels).toEqual([
     { kind: 'chapter', offset: 0, name: '夜色' }, { kind: 'create_skill', offset: 0, name: '创建技能' },
   ])
