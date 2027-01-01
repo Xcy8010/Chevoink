@@ -207,3 +207,34 @@ export type AdminInkRuns = {
   pagination: Pagination
   summary: AdminInkStats | null
 }
+export const adminInkAdoptersQuery = z.strictObject({
+  ...page, userId: adminInkOwner.optional(), plan: z.enum(planOrder).optional(),
+  search: z.string().trim().min(1).max(100).refine(s => !s.includes('\0')).optional(),
+  filter: z.enum(['all', 'low', 'empty', 'unadopted']).default('all'),
+  sort: z.enum(['recent', 'balance']).default('recent'),
+})
+export type InkAllowance = {
+  version: string; cap: number; remaining: number; bonus: number; bonusPercent: number
+  bonusExpiresAt: string | null; pending: boolean
+}
+export type AdminInkAdopter = AdminInkQuota & {
+  adopted: boolean; adoptedAt: string | null; profile: InkProfile | null; lastChatAt: string | null
+  identifier: string; allowance: InkAllowance | null
+}
+export type AdminInkAdopters = {
+  items: AdminInkAdopter[]; adoptedCount: number; exhaustedCount: number; pagination: Pagination; canManage: boolean
+}
+export type AdminInkConversation = {
+  items: { role: 'user' | 'assistant'; id: string; at: string; text: string; attachments: string[] }[]
+  before: string | null
+}
+export type AdminInkAdjustment = {
+  userId: string; requestKey: string; mode: 'add' | 'reset'; percent: number | null
+  before: InkAllowance; after: InkAllowance
+}
+export const adminInkAdjustmentInput = z.strictObject({
+  requestKey: z.string().uuid(), expectedVersion: z.string().regex(/^[a-f0-9]{64}$/),
+  mode: z.enum(['add', 'reset']), percent: z.number().int().min(1).max(100).optional(),
+  reason: z.string().trim().min(1).max(500),
+}).refine(input => (input.mode === 'add') === (input.percent !== undefined))
+export type AdminInkAdjustmentInput = z.output<typeof adminInkAdjustmentInput>

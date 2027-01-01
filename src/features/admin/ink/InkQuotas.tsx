@@ -7,7 +7,7 @@ import type { AdminUserTimeFilters } from '../../../../shared/contracts/admin-us
 import { AdminCard, AdminPanelState } from '../AdminLayout'
 import { InkRead } from './InkRead'
 import { InkQuotaFacts } from './InkUser'
-import { metric, profileLink, quotaStates, recovery, time } from './display'
+import { inkAccountLink, metric, profileLink, quotaStates, recovery, time } from './display'
 
 export function InkQuotaFilter({ value, change }: { value: string; change: (state: string) => void }) {
   return <label className="admin-ink-state-filter">小墨状态
@@ -20,7 +20,7 @@ export function InkQuotaFilter({ value, change }: { value: string; change: (stat
 
 export function QuotaCell({ quota, loading }: { quota?: AdminInkQuota; loading: boolean }) {
   return <div className="admin-ink-column">
-    {quota ? <Link to={profileLink(quota.user.id)}>
+    {quota ? <Link to={inkAccountLink(quota.user.id)}>
       <span>创作区当日剩余 {metric(quota.studioRemainingPercent, '%')}</span>
       <span>小墨剩余 {metric(quota.inkRemainingPercent, '%')} · {quotaStates[quota.state]}</span>
       <span className="admin-ink-caption">恢复 {recovery(quota)}</span>
@@ -53,6 +53,7 @@ export function FilteredQuotas({ filters, setPage, clear }: {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Link className="admin-ink-action" to={profileLink(quota.user.id)}>{quota.user.nickname} · {quota.user.id}</Link>
                 {quota.suspended && <span>已暂停</span>}
+                <Link className="admin-ink-action" to={inkAccountLink(quota.user.id)}>管理小墨额度</Link>
                 <Link className="admin-ink-action" to={'/admin/credits?search=' + encodeURIComponent(quota.user.id)}>管理账户额度</Link>
               </div>
               <InkQuotaFacts quota={quota} />

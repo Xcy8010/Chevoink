@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
-import { adminInkOwner, adminInkQuotasQuery, adminInkRunsQuery } from '../../shared/contracts/admin-ink.js'
+import { adminInkAdoptersQuery, adminInkAdjustmentInput, adminInkOwner, adminInkQuotasQuery, adminInkRunsQuery } from '../../shared/contracts/admin-ink.js'
 import { getRequestIp, requireAdmin } from '../lib/admin-auth.js'
 import { requireAppReleaseCapability } from '../lib/app-releases.js'
 import { recordAdminAuditLog } from '../lib/data-access.js'
@@ -11,13 +11,16 @@ import { sendRouteError } from '../lib/route-error.js'
 import { readInkQuotas } from '../lib/admin-ink/quotas.js'
 import { readInkRun, readInkRuns } from '../lib/admin-ink/runs.js'
 import { readInkUser } from '../lib/admin-ink/stats.js'
-import type { Reader } from '../lib/admin-ink/sql.js'
+import { adjustInkAllowance, readInkAdjustments } from '../lib/admin-ink/adjustments.js'
+import { readAdopters } from '../lib/admin-ink/adopters.js'
+import { readConversation } from '../lib/admin-ink/conversations.js'
+import type { Prisma } from '@prisma/client'
 
 const router = Router()
 const invalid = '小墨管理查询条件无效。'
 const empty = z.strictObject({})
 
-function snapshot<T>(read: (db: Reader, now: Date) => Promise<T>) {
+function snapshot<T>(read: (db: Prisma.TransactionClient, now: Date) => Promise<T>) {
   return prisma.$transaction(async tx => {
     await tx.$executeRaw`SET TRANSACTION READ ONLY`
     await tx.$executeRaw`SET LOCAL statement_timeout = '4000ms'`
@@ -25,13 +28,13 @@ function snapshot<T>(read: (db: Reader, now: Date) => Promise<T>) {
   }, { isolationLevel: 'RepeatableRead', timeout: 8500 })
 }
 
-function adminRead(work: (req: Request, adminId: string) => Promise<unknown>) {
+function adminRead(work: (req: Request, adminId: string, superAdmin: boolean) => Promise<unknown>) {
   return async (req: Request, res: Response): Promise<void> => {
     res.set('Cache-Control', 'private, no-store')
     const requestId = createRequestId()
     try {
       const actor = await requireAdmin(req)
-      res.json(buildSuccess(requestId, await work(req, actor.id)))
+      res.json(buildSuccess(requestId, await work(req, actor.id, actor.isSuperAdmin === true)))
     } catch (error) {
       // Route errors must not log raw SQL, provider details or journal values.
       sendRouteError(res, requestId, error instanceof DataAccessError ? error :
@@ -39,6 +42,39 @@ function adminRead(work: (req: Request, adminId: string) => Promise<unknown>) {
     }
   }
 }
+
+function restricted(manage: boolean) {
+  if (!manage) throw new DataAccessError(403, 'SUPER_ADMIN_REQUIRED', '该操作仅限超级管理员。')
+}
+
+router.get('/adopters', adminRead(async (req, _, manage) => {
+  const q = parseBody(adminInkAdoptersQuery, req.query, invalid)
+  return snapshot((db, now) => readAdopters(db, q, now, manage))
+}))
+
+router.get('/users/:userId/conversations', adminRead(async (req, adminId, manage) => {
+  restricted(manage)
+  const owner = parseBody(adminInkOwner, req.params.userId, invalid)
+  const q = parseBody(z.strictObject({ date: z.iso.date().optional(), before: z.string().uuid().optional() }), req.query, invalid)
+  await recordAdminAuditLog({ adminId, action: 'ink.conversation.read', targetType: 'ink_account',
+    targetId: owner, detail: { date: q.date ?? null, older: !!q.before }, ip: getRequestIp(req) })
+  return snapshot((db, now) => readConversation(db, adminId, owner, q, now))
+}))
+
+router.get('/users/:userId/adjustments', adminRead(async (req, adminId, manage) => {
+  restricted(manage)
+  const owner = parseBody(adminInkOwner, req.params.userId, invalid)
+  const query = parseBody(z.strictObject({ requestKey: z.string().uuid().optional() }), req.query, invalid)
+  return readInkAdjustments(adminId, owner, query.requestKey)
+}))
+
+router.post('/users/:userId/adjustments', adminRead(async (req, adminId, manage) => {
+  restricted(manage)
+  const owner = parseBody(adminInkOwner, req.params.userId, invalid)
+  parseBody(empty, req.query, invalid)
+  const body = parseBody(adminInkAdjustmentInput, req.body, '请核对调整额度和原因。')
+  return adjustInkAllowance(adminId, owner, body, getRequestIp(req))
+}))
 
 router.get('/runs', adminRead(async (req, adminId) => {
   const q = parseBody(adminInkRunsQuery, req.query, invalid)

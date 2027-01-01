@@ -488,7 +488,7 @@ describe('live transcript delivery', () => {
         undefined, false, false, { head, live: !options.baseline, paused: !!options.paused, hidden: options.hidden, scope, full })
     }
     function expectFrame(messages: string[], typing = false) {
-      expect(Array.from(paper.querySelectorAll('.bubble.ink:not(.waiting)'), n => n.textContent)).toEqual(messages)
+      expect(Array.from(paper.querySelectorAll('.bubble.ink:not(.waiting):not(.ink-confirm)'), n => n.textContent)).toEqual(messages)
       expect(paper.querySelectorAll('.waiting i')).toHaveLength(typing ? 3 : 0)
     }
     return { list, paper, paint, expectFrame, prepend(rows: InkTurn[]) { history = rows; paint() } }
@@ -598,12 +598,15 @@ describe('live transcript delivery', () => {
         offer('配套授权', parent.id), offer('单独授权', 'other')])
       expectFrame(['开头'])
       expect(paper.textContent).not.toContain('配套授权')
-      expect(paper.textContent).toContain('单独授权')
+      const approvals = () => Array.from(paper.querySelectorAll('.bubble.ink.ink-confirm'), node => node.textContent)
+      expect(approvals()).toEqual(['单独授权确认取消'])
       vi.advanceTimersByTime(920)
       expectFrame(['开头'], true)
+      expect(approvals()).toEqual(['单独授权确认取消'])
       expect(list.line('配套授权:ink')).toBeUndefined()
       vi.advanceTimersByTime(420)
       expectFrame(['开头', '介绍'])
+      expect(approvals()).toEqual(['配套授权确认取消', '单独授权确认取消'])
       expect(list.line('配套授权:ink')?.querySelector('button')?.textContent).toContain('确认')
       expect(vi.getTimerCount()).toBe(0)
     } finally { list.dispose(); vi.useRealTimers() }

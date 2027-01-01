@@ -1,4 +1,5 @@
 import AdminFilters from '../components/AdminFilters'
+import { inkAccountLink } from '../ink/display'
 import { AdminMultiFilter } from '../components/AdminMultiFilter'
 import { planOrder, plans } from '../../../../shared/membership'
 import { MembershipTag } from '../components/PlanFilter'
@@ -148,6 +149,7 @@ export default function AdminUsersPage() {
                     <div className="wb-when">{formatDateTime(user.lastActiveAt)}<small>注册于 {formatDateTime(user.createdAt)}</small></div>
                     <div className="wb-more"><AdminActions subject={user.nickname}>
                       <Link to={'/admin/credits?search='+encodeURIComponent(user.id)}>查看额度</Link>
+                      <Link to={inkAccountLink(user.id)}>小墨管理</Link>
                       {renderUserActions(user)}
                     </AdminActions></div>
                   </li>)}

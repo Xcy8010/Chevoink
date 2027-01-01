@@ -29,6 +29,9 @@ export function cost(card: Tariff, receipt: Metering): number {
 type Debit = { value: number; until: number }
 export type Hold = {
   // Continuations share the visible turn, never a provider request or a receipt.
+  // Frozen at admission. A late receipt still uses the original gift,
+  // even if it expires while the provider is working.
+  bonusReserved?: number
   turnId?: string
   request: string; epoch: number; version: number; started: number; plan: Plan; pool: 'paid' | 'free' | 'proactive'
   ceiling: number; cap: number; tariff: Tariff; minimum?: number
@@ -47,6 +50,8 @@ export type ReceiptSlot = {
   proof?: { continuing?: boolean; completedEmpty?: true; request: string; receipt: string; usage: Metering; receivedAt: number; refundedQuota?: number }
 }
 export type Budget = {
+  bonus?: Debit & { percent: number }
+  adjustmentRevision?: number
   paid: Debit[]; trialUsed: number; proactive: Debit[]; hold?: Hold
   // Existing accounts keep the primary slot. Each overlapping command
   // owns its own proof and reserved ceiling, even across an API restart.
@@ -96,6 +101,14 @@ export function release(budget: Budget, request: string) {
 }
 
 export const emptyBudget = (): Budget => ({ paid: [], trialUsed: 0, proactive: [] })
+// Gift grants have one fixed window. An administrator cannot replace that
+// window until all outstanding receipts (including disputes) have settled.
+export function availableBonus(budget: Budget, now: number) {
+  if (!budget.bonus || budget.bonus.until <= now) return 0
+  const held = reservations({ budget }).reduce((sum, { hold }) => sum + (hold.bonusReserved ?? 0), 0)
+  return Math.max(0, budget.bonus.value - held)
+}
+
 export function allowance(budget: Budget, plan: Plan, policy: Policy, now: number, proactive = false, minimum = 1) {
   const pool = proactive ? 'proactive' : plan === 'free' ? 'free' : 'paid'
   // Free can receive existing results and reminders, but never funds a
@@ -106,22 +119,26 @@ export function allowance(budget: Budget, plan: Plan, policy: Policy, now: numbe
   const used = pool === 'free' ? budget.trialUsed : entries.reduce((sum, d) => sum + d.value, 0)
   // Evidence outlives the spend window. A trial never rolls over, while
   // a paid or platform request belongs to the day it was dispatched.
-  let free = cap - used
+  const bonus = proactive ? 0 : availableBonus(budget, now)
+  let base = cap - used
   for (const { hold } of reservations({ budget })) {
     if (hold.pool !== pool) continue
     const until = (hold.dispatchedAt ?? hold.started) + day
     if (pool !== 'free' && until <= now) continue
-    free -= hold.ceiling
-    if (pool !== 'free') entries.push({ value: hold.ceiling, until })
+    const value = hold.ceiling - (hold.bonusReserved ?? 0)
+    base -= value
+    if (pool !== 'free' && value) entries.push({ value, until })
   }
   entries.sort((a, b) => a.until - b.until)
-  let remaining = free
+  const free = Math.max(0, base) + bonus
+  let remaining = base
   let next: number | undefined
   for (const entry of entries) {
     remaining += entry.value
-    if (remaining >= minimum) { next = entry.until; break }
+    if (Math.max(0, remaining) + (entry.until < (budget.bonus?.until ?? 0) ? bonus : 0) >= minimum) { next = entry.until; break }
   }
-  const awaitingReceipt = free < minimum && cap - used >= minimum
+  const withoutHolds = !proactive && budget.bonus && budget.bonus.until > now ? budget.bonus.value : 0
+  const awaitingReceipt = free < minimum && Math.max(0, cap - used) + withoutHolds >= minimum
   return { pool, cap, free: free >= minimum ? free : 0, next, awaitingReceipt } as const
 }
 
@@ -132,6 +149,9 @@ export function reserve(budget: Budget, hold: Hold, policy: Policy) {
   if (reservations({ budget }).some(item => item.hold.request === hold.request) || hold.cap !== available.cap || hold.pool !== available.pool
     || !Number.isSafeInteger(hold.ceiling) || hold.ceiling <= 0 || hold.ceiling > available.free) return false
   const prepared: Hold = { ...structuredClone(hold), phase: 'prepared' }
+  const bonus = hold.pool === 'proactive' ? 0 : Math.min(hold.ceiling, availableBonus(budget, hold.started))
+  if (bonus) prepared.bonusReserved = bonus
+  else delete prepared.bonusReserved
   if (!budget.hold) budget.hold = prepared
   else {
     const parallel = budget.parallel ??= []
@@ -145,8 +165,14 @@ export function settle(budget: Budget, request: string, metered: Metering, now: 
   if (!hold) throw Error('Unmatched assistant receipt')
   const price = cost(hold.tariff, metered)
   if (price > hold.ceiling) throw Error('Assistant receipt outside reservation')
-  if (hold.pool === 'free') budget.trialUsed += price
-  else {
+  const gifted = Math.min(hold.bonusReserved ?? 0, price)
+  if (gifted) {
+    if (!budget.bonus || budget.bonus.value < gifted) throw Error('Unmatched assistant gift reservation')
+    budget.bonus.value -= gifted
+  }
+  const debit = price - gifted
+  if (hold.pool === 'free') budget.trialUsed += debit
+  else if (debit) {
     // A late receipt settles in its original window. Only debits alive
     // when this request was made belong to a possible exhaustion lock.
     // In particular, later spend at an upgraded tier retains its own date.
@@ -164,11 +190,11 @@ export function settle(budget: Budget, request: string, metered: Metering, now: 
       if (start + day > now) retainAfter = Math.min(retainAfter, start)
     }
     const prior = entries.filter(d => d.until > at && d.until <= until)
-    const spent = prior.reduce((sum, d) => sum + d.value, price)
+    const spent = prior.reduce((sum, d) => sum + d.value, debit)
     if (until <= now) budget[hold.pool] = entries.filter(d => d.until > retainAfter)
     else if (hold.cap - spent < (hold.minimum ?? 1)) {
       budget[hold.pool] = [...entries.filter(d => d.until > until || d.until > retainAfter && d.until <= at), { value: spent, until }]
-    } else budget[hold.pool] = [...entries.filter(d => d.until > retainAfter), { value: price, until }]
+    } else budget[hold.pool] = [...entries.filter(d => d.until > retainAfter), { value: debit, until }]
   }
   release(budget, request)
   return { price, hold }

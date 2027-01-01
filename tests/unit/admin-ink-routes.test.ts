@@ -5,7 +5,7 @@ import { adminInkTabs } from '../../shared/contracts/admin-ink.js'
 import { DataAccessError } from '../../api/lib/prisma.js'
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(), gate: vi.fn(), audit: vi.fn(), transaction: vi.fn(), execute: vi.fn(),
+  conversation: vi.fn(), auth: vi.fn(), gate: vi.fn(), audit: vi.fn(), transaction: vi.fn(), execute: vi.fn(),
   list: vi.fn(), detail: vi.fn(), quotas: vi.fn(), user: vi.fn(),
 }))
 vi.mock('../../api/lib/prisma.js', async original => ({
@@ -17,6 +17,7 @@ vi.mock('../../api/lib/data-access.js', () => ({ recordAdminAuditLog: mocks.audi
 vi.mock('../../api/lib/admin-ink/runs.js', () => ({ readInkRuns: mocks.list, readInkRun: mocks.detail }))
 vi.mock('../../api/lib/admin-ink/quotas.js', () => ({ readInkQuotas: mocks.quotas }))
 vi.mock('../../api/lib/admin-ink/stats.js', () => ({ readInkUser: mocks.user }))
+vi.mock('../../api/lib/admin-ink/conversations.js', () => ({ readConversation: mocks.conversation }))
 import router from '../../api/routes/admin-ink.js'
 
 const app = express().use('/api/admin/ink', router)
@@ -27,6 +28,29 @@ beforeEach(() => {
   mocks.auth.mockResolvedValue({ id: 'synthetic-admin' })
   mocks.transaction.mockImplementation(work => work({ $executeRaw: mocks.execute }))
   for (const fn of [mocks.list, mocks.detail, mocks.quotas, mocks.user]) fn.mockResolvedValue({ ok: true })
+})
+
+it('requires elevated access for conversations and adjustments and audits before reading any chat', async () => {
+  const path = 'users/owner/conversations'
+  expect((await get(path)).status).toBe(403)
+  expect((await get('users/owner/adjustments')).status).toBe(403)
+  expect((await request(app).post('/api/admin/ink/users/owner/adjustments')).status).toBe(403)
+  mocks.auth.mockResolvedValue({ id: 'admin', isSuperAdmin: true })
+  expect((await get(path + '?date=2026-02-30')).status).toBe(400)
+  expect((await get(path + '?includeHidden=true')).status).toBe(400)
+  expect(mocks.audit).not.toHaveBeenCalled()
+  mocks.audit.mockRejectedValueOnce(new Error('unavailable'))
+  expect((await get(path)).status).toBe(503)
+  expect(mocks.transaction).not.toHaveBeenCalled()
+  expect(mocks.conversation).not.toHaveBeenCalled()
+  mocks.conversation.mockResolvedValue({ messages: [] })
+  const response = await get(path + '?date=2026-12-30')
+  expect(response.status).toBe(200)
+  expect(response.headers['cache-control']).toContain('no-store')
+  expect(mocks.audit).toHaveBeenLastCalledWith(expect.objectContaining({
+    adminId: 'admin', action: 'ink.conversation.read', targetId: 'owner', detail: { date: '2026-12-30', older: false },
+  }))
+  expect(mocks.conversation).toHaveBeenCalledWith(expect.anything(), 'admin', 'owner', { date: '2026-12-30' }, expect.any(Date))
 })
 
 it('authenticates every route before even malformed filters, audit or data access', async () => {

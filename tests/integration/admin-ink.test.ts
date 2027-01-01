@@ -13,25 +13,30 @@ const now = new Date('2026-12-28T12:00:00.000Z')
 const at = new Date(+now - 1000).toISOString()
 const profile = { name: 'Nova', look: 'fish' }
 
-it('only counts an owned active credit offer once, then requires the same redemption receipt', async () => {
+async function seedOffer(tx: Prisma.TransactionClient) {
+  const rev = { epoch: 0, version: 1 }
+  const id = randomUUID()
+  const tail = randomUUID()
+  const offer = { cardId: 'owned', cycle: '2026-12-28T01:00:00.000Z', deadline: +now + 60000 }
+  const reply = { component: { kind: 'studio-limit', next: ['confirm-card', 'wait'] } }
+  await tx.$executeRaw`UPDATE ink_assistant_accounts SET data=data || ${JSON.stringify(rev)}::jsonb WHERE owner='a'`
+  await tx.$executeRaw`UPDATE credit_system_settings SET formal_membership_at='2026-12-01'`
+  await tx.$executeRaw`INSERT INTO credit_accounts(user_id,membership_plan,subscription_ends_at,agent_credit_reset_cards_enabled,
+    bonus_balance_milli,pack_balance_milli) VALUES ('a','plus','2027-01-01',true,0,0)`
+  await tx.$executeRaw`INSERT INTO membership_windows VALUES ('a','plus',10000,10000,
+    '2026-12-28 01:00','2026-12-29','2026-12-28 01:00',NULL)`
+  await tx.$executeRaw`INSERT INTO credit_reset_cards VALUES ('b','owned',NULL,NULL,'2027-01-01','2026-12-01')`
+  await writeTurn(tx, 'a', id, { ...rev, offer, answeredBy: tail, turn: { at, id, reply },
+    trace: { v: 1, kind: 'draw', choice: 'preview' } })
+  await writeTurn(tx, 'a', tail, { ...rev, followUp: true, turn: { at, id: tail, resultOf: id, replyTo: { turnId: id, side: 'user' }, reply } })
+  const page = { userId: 'a', page: 1, pageSize: 1, tab: 'stats' as const }
+  const open = async (clock = now) => (await readInkRuns(tx, { ...page, status: 'awaiting' }, clock)).items.map(r => r.id)
+  return { rev, id, offer, page, open }
+}
+
+it('only counts an owned unexpired offer once, in its original exhausted cycle', async () => {
   await journal(async tx => {
-    const rev = { epoch: 0, version: 1 }
-    const id = randomUUID()
-    const tail = randomUUID()
-    const offer = { cardId: 'owned', cycle: '2026-12-28T01:00:00.000Z', deadline: +now + 60000 }
-    const reply = { component: { kind: 'studio-limit', next: ['confirm-card', 'wait'] } }
-    await tx.$executeRaw`UPDATE ink_assistant_accounts SET data=data || ${JSON.stringify(rev)}::jsonb WHERE owner='a'`
-    await tx.$executeRaw`UPDATE credit_system_settings SET formal_membership_at='2026-12-01'`
-    await tx.$executeRaw`INSERT INTO credit_accounts(user_id,membership_plan,subscription_ends_at,agent_credit_reset_cards_enabled,
-      bonus_balance_milli,pack_balance_milli) VALUES ('a','plus','2027-01-01',true,0,0)`
-    await tx.$executeRaw`INSERT INTO membership_windows VALUES ('a','plus',10000,10000,
-      '2026-12-28 01:00','2026-12-29','2026-12-28 01:00',NULL)`
-    await tx.$executeRaw`INSERT INTO credit_reset_cards VALUES ('b','owned',NULL,NULL,'2027-01-01','2026-12-01')`
-    await writeTurn(tx, 'a', id, { ...rev, offer, answeredBy: tail, turn: { at, id, reply },
-      trace: { v: 1, kind: 'draw', choice: 'preview' } })
-    await writeTurn(tx, 'a', tail, { ...rev, followUp: true, turn: { at, id: tail, resultOf: id, replyTo: { turnId: id, side: 'user' }, reply } })
-    const page = { userId: 'a', page: 1, pageSize: 1, tab: 'stats' as const }
-    const open = async (clock = now) => (await readInkRuns(tx, { ...page, status: 'awaiting' }, clock)).items.map(r => r.id)
+    const { id, offer, open } = await seedOffer(tx)
     expect(await open()).toEqual([])
     await tx.$executeRaw`UPDATE credit_reset_cards SET user_id='a'`
     expect(await open()).toEqual([id])
@@ -40,10 +45,24 @@ it('only counts an owned active credit offer once, then requires the same redemp
     expect(await open()).toEqual([])
     await tx.$executeRaw`UPDATE membership_windows SET used_milli=10000,cycle_started_at='2026-12-28 02:00'`
     expect(await open()).toEqual([])
-    await tx.$executeRaw`UPDATE membership_windows SET cycle_started_at='2026-12-28 01:00'`
+  })
+})
+
+it('honours the current tool permission even for an existing offer', async () => {
+  await journal(async tx => {
+    const { id, open } = await seedOffer(tx)
+    await tx.$executeRaw`UPDATE credit_reset_cards SET user_id='a'`
     await tx.$executeRaw`INSERT INTO agent_personalizations VALUES ('a','[{"toolName":"account_credits","permission":"ask"}]')`
     expect(await open()).toEqual([])
     await tx.$executeRaw`UPDATE agent_personalizations SET tool_rules='[]'`
+    expect(await open()).toEqual([id])
+  })
+})
+
+it('requires the same redemption receipt and excludes unverified actions from the success rate', async () => {
+  await journal(async tx => {
+    const { id, offer, rev, open, page } = await seedOffer(tx)
+    await tx.$executeRaw`UPDATE credit_reset_cards SET user_id='a'`
     expect(await open()).toEqual([id])
     const request = randomUUID()
     const redemption = { ...offer, usedBy: request }
@@ -56,15 +75,31 @@ it('only counts an owned active credit offer once, then requires the same redemp
     expect(await status()).toBe('unknown')
     await tx.$executeRaw`UPDATE credit_reset_cards SET used_at='2026-12-28 11:59:59',use_key=${'agent:' + request}`
     expect(await status()).toBe('done')
-    for (const kind of ['redeem', 'withdraw', 'draw', 'apply-cover', 'cover', 'search', 'delegate', 'actionConfirm']) {
-      const old = randomUUID()
-      await writeTurn(tx, 'a', old, { ...rev, trace: { v: 1, kind },
-        ...(kind === 'actionConfirm' && { pause: { runId: 'old' } }), turn: { at, id: old, reply: { text: '已成功' } } })
-      expect(await readInkRun(tx, 'a', old, now)).toMatchObject({ status: 'unknown', error: null })
-    }
+    await seedUnverifiedActions(tx)
     expect((await readInkRuns(tx, { ...page, kind: 'redeem' }, now)).summary).toMatchObject({ outcomeSamples: 1, successRate: 100 })
     const errors = await readInkRuns(tx, { ...page, tab: 'errors' }, now)
     expect((await readInkUser(tx, 'a', now)).errorCount).toBe(errors.pagination.total)
+  })
+})
+
+async function seedUnverifiedActions(tx: Prisma.TransactionClient) {
+  const rev = { epoch: 0, version: 1 }
+  const ids: string[] = []
+  for (const kind of ['redeem', 'withdraw', 'draw', 'apply-cover', 'cover', 'search', 'delegate', 'actionConfirm']) {
+    const old = randomUUID()
+    await writeTurn(tx, 'a', old, { ...rev, trace: { v: 1, kind },
+      ...(kind === 'actionConfirm' && { pause: { runId: 'old' } }), turn: { at, id: old, reply: { text: '已成功' } } })
+    ids.push(old)
+  }
+  return ids
+}
+
+it('never treats a historical reply without an action receipt as success', async () => {
+  await journal(async tx => {
+    await tx.$executeRaw`UPDATE ink_assistant_accounts SET data=data || '{"epoch":0,"version":1}'::jsonb WHERE owner='a'`
+    for (const old of await seedUnverifiedActions(tx)) {
+      expect(await readInkRun(tx, 'a', old, now)).toMatchObject({ status: 'unknown', error: null })
+    }
   })
 })
 

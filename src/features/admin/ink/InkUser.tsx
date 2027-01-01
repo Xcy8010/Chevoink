@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom'
 import type { AdminInkQuota, AdminInkUser } from '../../../../shared/contracts/admin-ink'
 import { adminInkOwner } from '../../../../shared/contracts/admin-ink'
 import { AdminCard, StatusPill } from '../AdminLayout'
-import { metric, quotaStates, recovery, runsLink, time } from './display'
+import { inkAccountLink, inkChatLink, metric, quotaStates, recovery, runsLink, time } from './display'
+import { useAdminSession } from '../admin-shared'
 import { Facts, InkRead } from './InkRead'
 
 export function InkQuotaFacts({ quota }: { quota: AdminInkQuota }) {
@@ -17,6 +18,7 @@ export function InkQuotaFacts({ quota }: { quota: AdminInkQuota }) {
 }
 
 function Summary({ data }: { data: AdminInkUser }) {
+  const { admin } = useAdminSession()
   const { coverage, profile, user } = data
   return <>
     <h2 className="mb-2 flex flex-wrap items-center gap-3 font-semibold">
@@ -42,6 +44,8 @@ function Summary({ data }: { data: AdminInkUser }) {
       数据截至 {time(data.snapshotAt)} 北京时间
     </div>
     <nav className="admin-user-links" aria-label="小墨记录">
+      <Link to={inkAccountLink(user.id)}>管理小墨额度</Link>
+      {admin?.isSuperAdmin && data.adopted && <Link to={inkChatLink(user.id)}>看对话</Link>}
       <Link to={runsLink(user.id)}>查看全部可见运行记录</Link>
       <Link to={runsLink(user.id, 'errors')}>查看异常记录</Link>
     </nav>

@@ -6,7 +6,10 @@ import {
   adminInkKinds, adminInkOwner, adminInkRetentionDays, adminInkRunsQuery, adminInkStatuses, adminInkTabs,
   type AdminInkRun, type AdminInkRuns,
 } from '../../../../shared/contracts/admin-ink'
-import { AdminCard, AdminPageHeader, AdminPager, AdminPanelState } from '../AdminLayout'
+import { AdminCard, AdminPageHeader, AdminPager, AdminPanelState, AdminSectionTabs } from '../AdminLayout'
+import { InkDirectory } from '../ink/InkDirectory'
+import { InkConversation } from '../ink/InkConversation'
+import { useAdminSession } from '../admin-shared'
 import { InkRead } from '../ink/InkRead'
 import { RunDetail, RunRow } from '../ink/InkRun'
 import { InkSummary } from '../ink/InkSummary'
@@ -71,9 +74,36 @@ function Filters({ params, apply }: { params: URLSearchParams; apply: (next: URL
   </form>
 }
 
+const sections = [
+  { id: 'adopters', label: '领养用户' }, { id: 'chats', label: '对话记录' }, { id: 'runs', label: '运行与统计' },
+] as const
+
 export default function AdminInkRunsPage() {
+  const { admin } = useAdminSession()
+  const [params, setParams] = useSearchParams()
+  // Existing run links (including old ?userId=... links) keep their scope.
+  const legacy = !params.has('view') && [...params.keys()].some(key =>
+    ['tab', 'userId', 'owner', 'runId', 'kind', 'status', 'since', 'until', 'from', 'to'].includes(key))
+  const chat = params.get('chat')
+  const view = legacy ? 'runs' : chat !== null ? 'chats' : params.get('view') ?? 'adopters'
+  const list = changed(params, { chat: '' })
+  return <div>
+    <AdminPageHeader title="小墨管理" />
+    <AdminSectionTabs tabs={sections} label="小墨管理" value={view}
+      onChange={next => {
+        if (chat !== null && next === (list.get('view') ?? 'adopters')) setParams(list)
+        else if (next !== view || chat !== null) setParams(next === 'runs' ? { tab: 'runs' } : { view: next })
+      }} />
+    {legacy ? <TechnicalRuns /> : chat !== null ? <InkConversation key={admin?.id + '/' + chat} userId={chat} back={'?' + list} /> :
+      view === 'adopters' || view === 'chats' ? <InkDirectory key={admin?.id + '/' + params} chats={view === 'chats'} /> :
+        <p role="alert">页面链接无效。</p>}
+  </div>
+}
+
+function TechnicalRuns() {
   const [params, setParams] = useSearchParams()
   const list = changed(params, { owner: '', runId: '' })
+  if (!list.size) list.set('tab', 'runs')
   const filters = readFilters(list)
   const run = params.get('runId')
   const owner = params.get('owner') ?? params.get('userId')
@@ -91,7 +121,6 @@ export default function AdminInkRunsPage() {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(filters ?? {})) query.set(key, String(value))
   return <div className="space-y-3">
-    <AdminPageHeader title="小墨运行管理" />
     <nav className="admin-ink-tabs" aria-label="小墨运行管理">
       {adminInkTabs.map(tab => <Link key={tab} aria-current={filters?.tab === tab ? 'page' : undefined}
         to={'?' + changed(list, { tab, page: '' })}>{tabs[tab]}</Link>)}

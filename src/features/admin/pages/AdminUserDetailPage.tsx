@@ -59,7 +59,7 @@ export default function AdminUserDetailPage() {
 
   return (
     <div>
-      <Link to={returnTo?.startsWith('/admin/users') ? returnTo : '/admin/users'} className="mb-4 inline-flex items-center gap-1 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+      <Link to={returnTo && /^\/admin\/(?:users|ink-runs)(?:\?|$)/u.test(returnTo) ? returnTo : '/admin/users'} className="mb-4 inline-flex items-center gap-1 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
         <ArrowLeft size={15} />
         返回用户列表
       </Link>

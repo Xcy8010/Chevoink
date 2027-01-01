@@ -57,3 +57,11 @@ export function runsLink(userId: string, tab: AdminInkTab = 'runs') {
 export function profileLink(userId: string) {
   return '/admin/users/' + encodeURIComponent(userId) + '?tab=ink'
 }
+
+export function inkAccountLink(userId: string) {
+  return '/admin/ink-runs?' + new URLSearchParams({ view: 'adopters', userId })
+}
+
+export function inkChatLink(userId: string) {
+  return '/admin/ink-runs?' + new URLSearchParams({ view: 'chats', chat: userId })
+}

@@ -7,8 +7,8 @@ import { day, inkPolicy, paidCaps } from '../ink-assistant/allowance.js'
 import { minimumChat } from '../ink-assistant/model.js'
 import { arrayOf, displayName, holds, integer, pagination, type Reader } from './sql.js'
 
-type QuotaRow = Pick<AdminInkQuota, 'plan' | 'state' | 'suspended'> & {
-  total: number; id: string; nickname: string
+export type QuotaRow = Pick<AdminInkQuota, 'plan' | 'state' | 'suspended'> & {
+  bonus?: number; total: number; id: string; nickname: string
   studio: number | null; spent: number | null; cap: number | null
   used: number | null; held: number | null; next: number | null; pending: number; disputed: number
 }
@@ -19,13 +19,13 @@ function percent(amount: number, cap: number) {
 
 export function quotaRow(row: QuotaRow, beta: boolean): AdminInkQuota {
   const cap = row.state === 'unadopted' || row.state === 'unknown' ? null : row.cap
-  const balance = row.used !== null && row.held !== null && cap ? cap - row.used - row.held : null
+  const balance = row.used !== null && row.held !== null && cap ? Math.max(0, cap - row.used - row.held) + (row.bonus ?? 0) : null
   return {
     user: { id: row.id, nickname: displayName(row.nickname) }, plan: row.plan,
     planLabel: beta && row.plan === 'free' ? '公测版' : membershipLabel(row.plan), suspended: row.suspended,
     studioRemainingPercent: row.studio === null || row.spent === null ? null :
       row.studio > 0 ? percent(row.studio - row.spent, row.studio) : 0,
-    inkRemainingPercent: cap && balance !== null ? percent(balance, cap) : null,
+    inkRemainingPercent: cap && balance !== null ? balance / cap * 100 : null,
     inkUsedPercent: cap && row.used !== null ? percent(row.used, cap) : null,
     inkHeldPercent: cap && row.held !== null ? percent(row.held, cap) : null,
     recoversAt: cap && row.plan !== 'free' && row.next ? new Date(row.next).toISOString() : null,
@@ -35,7 +35,7 @@ export function quotaRow(row: QuotaRow, beta: boolean): AdminInkQuota {
 
 // Mirror the current daily membership window without creating the global
 // policy, a wallet, or a window. Bonus and pack balances have no daily cap.
-async function studioProjection(db: Reader, now: Date) {
+export async function studioProjection(db: Reader, now: Date) {
   const [setting] = await db.$queryRaw<{
     formalMembershipAt: Date | null; publicBetaEnabled: boolean; dailyAllowanceMilli: number; globallyPaused: boolean
   }[]>`SELECT formal_membership_at AS "formalMembershipAt", public_beta_enabled AS "publicBetaEnabled",
@@ -64,11 +64,12 @@ async function studioProjection(db: Reader, now: Date) {
 // Only live paid debits and matching reservations reduce this window. A
 // dispute can remain unresolved after expiry or plan change without using
 // the new pool. Platform inferences never occupy a personal slot.
-function balances(now: number) {
+export function balances(now: number) {
   const until = Prisma.sql`(coalesce(${integer(Prisma.sql`h->>'dispatchedAt'`)},${integer(Prisma.sql`h->>'started'`)}) + ${day}::bigint)`
   return Prisma.sql`LEFT JOIN LATERAL (
     WITH claims AS (
-      SELECT h->>'pool' AS pool, ${integer(Prisma.sql`h->>'ceiling'`)} AS amount, ${until} AS expires,
+      SELECT h->>'pool' AS pool, ${integer(Prisma.sql`h->>'ceiling'`)} - coalesce(${integer(Prisma.sql`h->>'bonusReserved'`)},0) AS amount,
+        coalesce(${integer(Prisma.sql`h->>'bonusReserved'`)},0) AS gift, ${until} AS expires,
         jsonb_typeof(h->'disputed')='object' AS disputed
       FROM jsonb_array_elements(${holds(Prisma.sql`b.budget`)}) h WHERE h->>'pool' IN ('paid','free')
     ), events AS (
@@ -84,7 +85,9 @@ function balances(now: number) {
         WHEN b.membership_plan='free' THEN ${integer(Prisma.sql`b.budget->>'trialUsed'`)}
         WHEN jsonb_typeof(b.budget->'paid')='array' THEN coalesce(sum(amount) FILTER (WHERE NOT held),0) END AS used,
       coalesce(sum(amount) FILTER (WHERE held),0) AS held FROM live)
-    SELECT used::float8, held::float8, (SELECT count(*)::int FROM claims) AS pending,
+    SELECT used::float8, held::float8, (CASE WHEN ${integer(Prisma.sql`b.budget#>>'{bonus,until}'`)} > ${now}
+      THEN greatest(0,${integer(Prisma.sql`b.budget#>>'{bonus,value}'`)}-coalesce((SELECT sum(gift) FROM claims),0))
+      ELSE 0 END)::float8 AS bonus, (SELECT count(*)::int FROM claims) AS pending,
       (SELECT count(*)::int FROM claims WHERE disputed) AS disputed,
       (SELECT min(expires)::float8 FROM (
         SELECT expires, sum(amount) OVER (ORDER BY expires) AS restored FROM live
@@ -93,15 +96,17 @@ function balances(now: number) {
   ) amounts ON true`
 }
 
+export const inkCapSql = Prisma.sql`CASE membership_plan WHEN 'free' THEN ${inkPolicy.trial}::int
+  ${Prisma.join(Object.entries(paidCaps).map(([key, value]) =>
+    Prisma.sql`WHEN ${key}::"MembershipPlan" THEN ${value}::int`), ' ')} END`
+
 export async function readInkQuotas(db: Reader, q: AdminInkQuotasQuery, now: Date, owners?: string[]): Promise<AdminInkQuotas> {
   const studio = await studioProjection(db, now)
   const filters = adminCreditAccountFilters(q.search, q.plan, q, now)
   if (q.userId) filters.push(Prisma.sql`id=${q.userId}`)
   if (owners) filters.push(owners.length ? Prisma.sql`id IN (${Prisma.join(owners)})` : Prisma.sql`false`)
   const where = filters.length ? Prisma.sql`WHERE ${Prisma.join(filters, ' AND ')}` : Prisma.empty
-  const cap = Prisma.sql`CASE membership_plan WHEN 'free' THEN ${inkPolicy.trial}::int
-    ${Prisma.join(Object.entries(paidCaps).map(([key, value]) =>
-      Prisma.sql`WHEN ${key}::"MembershipPlan" THEN ${value}::int`), ' ')} END`
+  const cap = inkCapSql
   // In the common unfiltered view expand budgets for the current page only.
   const page = Prisma.sql`ORDER BY id LIMIT ${q.pageSize} OFFSET
     (SELECT LEAST(${q.page - 1}::bigint, greatest(total-1,0)/${q.pageSize}::bigint)*${q.pageSize} FROM counts)`
@@ -121,7 +126,7 @@ export async function readInkQuotas(db: Reader, q: AdminInkQuotasQuery, now: Dat
     SELECT b.id,b.nickname,b.suspended,b.studio,b.spent,b.membership_plan::text AS plan,b.cap, amounts.*,
       CASE WHEN NOT adopted THEN 'unadopted' WHEN used IS NULL OR cap IS NULL THEN 'unknown'
         WHEN disputed > 0 THEN 'disputed' WHEN pending > 0 THEN 'pending'
-        WHEN cap-used-held >= ${minimumChat} THEN 'normal' WHEN membership_plan='free' THEN 'trialEnded'
+        WHEN greatest(0,cap-used-held)+bonus >= ${minimumChat} THEN 'normal' WHEN membership_plan='free' THEN 'trialEnded'
         ELSE 'exhausted' END AS state
     FROM budgets b ${balances(+now)}
   )

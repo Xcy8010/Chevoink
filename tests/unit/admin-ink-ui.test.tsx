@@ -11,9 +11,10 @@ import { adminInkTabs } from '../../shared/contracts/admin-ink'
 import { tabs } from '../../src/features/admin/ink/display'
 
 const read = vi.hoisted(() => vi.fn())
+const admin = vi.hoisted(() => ({ id: 'synthetic-admin', isSuperAdmin: true }))
 vi.mock('../../src/app/api-client', async original => ({ ...await original<object>(), requestJson: read }))
 vi.mock('../../src/features/admin/admin-shared', async original => ({
-  ...await original<object>(), useAdminSession: () => ({ admin: { id: 'synthetic-admin' } }),
+  ...await original<object>(), useAdminSession: () => ({ admin }),
 }))
 vi.mock('../../src/components/ui/toast-context', () => ({ useToast: () => ({ error: vi.fn(), success: vi.fn() }) }))
 
@@ -54,7 +55,7 @@ function History() {
     <button onClick={() => go('/admin/ink-runs?userId=other')}>切换用户</button>
   </>
 }
-function mount(path = '/admin/ink-runs') {
+function mount(path = '/admin/ink-runs?tab=runs') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}>
     <History /><Routes>
@@ -65,6 +66,8 @@ function mount(path = '/admin/ink-runs') {
   </MemoryRouter></QueryClientProvider>)
 }
 beforeEach(() => {
+  admin.isSuperAdmin = true
+  sessionStorage.clear()
   read.mockReset().mockImplementation(async (path: string) => {
     if (path.startsWith('/api/admin/ink/runs?')) return list(parse(path).get('tab') ?? 'runs', Number(parse(path).get('page')))
     if (path === '/api/admin/ink/runs/actor/' + run.id) return run
@@ -294,4 +297,185 @@ it('joins a reversed quota page by ID, then uses server filtering without cross-
   expect(screen.queryByRole('button', { name: '批量管理' })).toBeNull()
   fireEvent.click(screen.getByText('清除小墨状态'))
   await screen.findByRole('button', { name: '批量管理' })
+})
+
+const directoryUrl = '/admin/ink-runs'
+const api = '/api/admin/ink/'
+const allowance = { cap: 1000, remaining: 380, bonus: 200, bonusPercent: 30, pending: false,
+  bonusExpiresAt: at, version: 'a'.repeat(64) }
+const adopter = { ...quota, state: 'normal', plan: 'plus', planLabel: 'Plus', adopted: true, allowance,
+  identifier: 'a***@example.invalid', lastChatAt: at, profile: { name: '墨团', look: 'ink' } }
+function directory(page = 1) {
+  return { items: [adopter], adoptedCount: 84, exhaustedCount: 12, canManage: true,
+    pagination: { page, pageSize: 20, total: 84 } }
+}
+function fixtureDirectory() {
+  read.mockImplementation(async (path: string) => {
+    if (path.startsWith(api + 'adopters?')) return directory(Number(parse(path).get('page') ?? 1))
+    if (path.startsWith(api + 'users/actor/conversations')) {
+      const params = parse(path)
+      const item = { id: 'm1', role: 'user', text: '明天有雨吗', at, attachments: ['练习.txt'] }
+      if (params.has('before')) return { items: [{ ...item, id: 'm0', text: '上一页内容' }], before: null }
+      return { items: [item, { ...item, role: 'assistant', text: '写一场小雨吧', attachments: [] }], before: 'older' }
+    }
+    throw Error('Unexpected path')
+  })
+}
+
+it('首屏只读取领养用户，服务端筛选排序并保留返回页码，原技术标签仍可用', async () => {
+  fixtureDirectory()
+  mount(directoryUrl)
+  await screen.findByText('墨团')
+  expect(read).toHaveBeenCalledOnce()
+  expect(Object.fromEntries(latest())).toEqual({ filter: 'all', sort: 'recent', page: '1', pageSize: '20' })
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('38')
+  expect(screen.getByText('84')).toBeTruthy()
+  expect(screen.getByText('12')).toBeTruthy()
+  expect(screen.getByText(adopter.identifier)).toBeTruthy()
+  expect(screen.queryByText('运行记录')).toBeNull()
+  fireEvent.change(screen.getByLabelText('搜索领养用户'), { target: { value: '  墨团  ' } })
+  fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+  fireEvent.change(screen.getByLabelText('排序'), { target: { value: 'balance' } })
+  fireEvent.click(screen.getByRole('button', { name: '快用完' }))
+  fireEvent.click(await screen.findByRole('button', { name: '下一页' }))
+  const open = await screen.findByRole('link', { name: '看对话' })
+  const expected = { filter: 'low', sort: 'balance', search: '墨团', page: '2', pageSize: '20' }
+  expect(Object.fromEntries(latest())).toEqual(expected)
+  fireEvent.click(open)
+  await screen.findByText('写一场小雨吧')
+  fireEvent.click(screen.getByText('返回用户列表'))
+  await screen.findByText('墨团')
+  expect(Object.fromEntries(latest())).toEqual(expected)
+  fireEvent.click(screen.getByRole('button', { name: '运行与统计' }))
+  expect(screen.getByRole('link', { name: '运行记录' })).toBeTruthy()
+  expect(latest().get('tab')).toBe('runs')
+})
+
+it('聊天按双方展示，定位日期时更早记录沿用该日期，回到最新时清空游标', async () => {
+  fixtureDirectory()
+  mount(directoryUrl + '?chat=actor')
+  await screen.findByText('写一场小雨吧')
+  expect(screen.getByText('练习.txt')).toBeTruthy()
+  expect(screen.getByText('明天有雨吗').closest('[data-side]')?.getAttribute('data-side')).toBe('user')
+  expect(screen.getByText('写一场小雨吧').closest('[data-side]')?.getAttribute('data-side')).toBe('assistant')
+  fireEvent.change(screen.getByLabelText('日期（北京）'), { target: { value: '2026-12-29' } })
+  fireEvent.click(await screen.findByText('查看更早的记录'))
+  await screen.findByText('上一页内容')
+  expect(Object.fromEntries(latest())).toEqual({ date: '2026-12-29', before: 'older' })
+  expect(screen.getByRole('region').textContent).toMatch(/上一页内容.*明天有雨吗.*写一场小雨吧/u)
+  fireEvent.click(screen.getByText('回到最新'))
+  await screen.findByText('写一场小雨吧')
+  expect(screen.queryByText('上一页内容')).toBeNull()
+  expect(Object.fromEntries(latest())).toEqual({})
+})
+
+it('对话索引不提前读取消息正文，不混入调额操作', async () => {
+  fixtureDirectory()
+  mount(directoryUrl + '?view=chats')
+  await screen.findByText('墨团')
+  expect(screen.queryByText('重置额度')).toBeNull()
+  expect(screen.queryByText('增加额度')).toBeNull()
+  expect(read).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByRole('link', { name: '看对话' }))
+  await screen.findByText('写一场小雨吧')
+  expect(read.mock.calls.filter(([path]) => path.endsWith('/conversations'))).toHaveLength(1)
+})
+
+it('完整请求明确成功后展示真实回执，刷新余额且只调一次', async () => {
+  fixtureDirectory()
+  mount(directoryUrl)
+  fireEvent.click(await screen.findByText('重置额度'))
+  fireEvent.change(screen.getByLabelText('调整理由'), { target: { value: '核对重置' } })
+  fireEvent.click(screen.getByText('核对调整'))
+  const response = Promise.withResolvers<void>()
+  read.mockImplementationOnce(async (_path, init) => {
+    const body = JSON.parse(init.body)
+    await response.promise
+    return { ...body, userId: user.id, before: allowance, after: { ...allowance, remaining: 1200 } }
+  })
+  const submit = screen.getByText('确认重置额度')
+  fireEvent.click(submit)
+  fireEvent.click(submit)
+  expect(screen.getByLabelText('关闭').hasAttribute('disabled')).toBe(true)
+  await act(async () => response.resolve())
+  await screen.findByText('已完成 · 38% → 120%')
+  expect(read.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+  expect(read.mock.calls.at(-1)?.[0]).toContain('/adopters?')
+})
+
+it('非超管无法通过对话链接访问正文，普通列表不显示调整和聊天操作', async () => {
+  admin.isSuperAdmin = false
+  fixtureDirectory()
+  mount(directoryUrl + '?chat=actor')
+  expect(screen.getByRole('alert').textContent).toContain('无权')
+  expect(read).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('返回用户列表'))
+  await screen.findByText('墨团')
+  expect(screen.queryByText('增加额度')).toBeNull()
+  expect(screen.queryByText('看对话')).toBeNull()
+  expect(read).toHaveBeenCalledOnce()
+})
+
+it('加载历史被拒立即隐藏对话内容，不渲染原始错误', async () => {
+  fixtureDirectory()
+  mount(directoryUrl + '?chat=actor')
+  const button = await screen.findByText('查看更早的记录')
+  read.mockRejectedValueOnce(new ApiClientError('PRIVATE', 403))
+  fireEvent.click(button)
+  expect((await screen.findByRole('alert')).textContent).toContain('无权')
+  expect(screen.queryByText('写一场小雨吧')).toBeNull()
+  expect(document.body.textContent).not.toContain('PRIVATE')
+})
+
+it('本期赠送上限和理由校验，结果未知时重新打开仅按原请求查账', async () => {
+  fixtureDirectory()
+  mount(directoryUrl)
+  fireEvent.click(await screen.findByText('增加额度'))
+  const dialog = within(screen.getByRole('dialog'))
+  fireEvent.change(dialog.getByLabelText('调整理由'), { target: { value: ' 测试补发 ' } })
+  fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: '71' } })
+  expect(dialog.getByRole('button', { name: '核对调整' }).hasAttribute('disabled')).toBe(true)
+  fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: '20' } })
+  expect(dialog.getByText('58%')).toBeTruthy()
+  fireEvent.click(dialog.getByText('核对调整'))
+  read.mockRejectedValueOnce(Error('lost'))
+  fireEvent.click(dialog.getByText('确认增加额度'))
+  await screen.findByText('查询回执')
+  const post = read.mock.calls.at(-1)!
+  const payload = JSON.parse(post[1].body)
+  expect(payload).toEqual({ mode: 'add', requestKey: expect.any(String), reason: '测试补发', percent: 20, expectedVersion: allowance.version })
+  expect(post[0]).toBe(api + 'users/actor/adjustments')
+  fireEvent.click(dialog.getByText('查询回执'))
+  await waitFor(() => expect(latest().get('requestKey')).toBe(payload.requestKey))
+  fireEvent.click(dialog.getByLabelText('关闭'))
+  fireEvent.click(screen.getByText('增加额度'))
+  read.mockResolvedValueOnce({ items: [{ ...payload, userId: user.id, before: allowance, after: { ...allowance, remaining: 580 } }] })
+  fireEvent.click(screen.getByText('查询回执'))
+  await screen.findByText('已完成 · 38% → 58%')
+  expect(read.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+  expect(sessionStorage.length).toBe(0)
+})
+
+it('重置保留赠送额度，版本冲突不重放，刷新后待结算只能查看记录', async () => {
+  fixtureDirectory()
+  mount(directoryUrl)
+  fireEvent.click(await screen.findByText('重置额度'))
+  const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByText('120%')).toBeTruthy()
+  fireEvent.change(dialog.getByLabelText('调整理由'), { target: { value: '核对后重置' } })
+  fireEvent.click(dialog.getByText('核对调整'))
+  read.mockRejectedValueOnce(new ApiClientError('PRIVATE', 409))
+  fireEvent.click(dialog.getByText('确认重置额度'))
+  await screen.findByText('刷新额度')
+  const input = JSON.parse(read.mock.calls.at(-1)![1].body)
+  expect(input.mode).toBe('reset')
+  expect(input).not.toHaveProperty('percent')
+  read.mockResolvedValueOnce({ ...directory(), items: [{ ...adopter, allowance: { ...allowance, pending: true } }] })
+  fireEvent.click(dialog.getByText('刷新额度'))
+  expect((await screen.findByText('重置额度')).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByText('增加额度').hasAttribute('disabled')).toBe(true)
+  read.mockResolvedValueOnce({ items: [{ ...input, userId: 'actor', at, before: allowance, after: { ...allowance, remaining: 1200 } }] })
+  fireEvent.click(screen.getByLabelText('额度记录'))
+  await screen.findByText('核对后重置')
+  expect(read.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
 })
