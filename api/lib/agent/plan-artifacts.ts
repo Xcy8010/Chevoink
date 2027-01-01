@@ -23,7 +23,7 @@ export type NovelPlanArtifact = PlanLinkFields & {
   orderIndex: number | null
 }
 
-function toNovelPlanArtifact(artifact: {
+export function toNovelPlanArtifact(artifact: {
   id: string
   runId: string
   title: string
@@ -106,8 +106,9 @@ export async function createNovelPlanArtifact(
   title?: string,
   options: PlanMetadataPatch = {},
   transaction?: Prisma.TransactionClient,
+  initial?: { content: string; runScope: Prisma.AgentRunWhereInput },
 ): Promise<{ item: NovelPlanArtifact }> {
-  if (!transaction) return prisma.$transaction(tx => createNovelPlanArtifact(userId, novelId, title, options, tx))
+  if (!transaction) return prisma.$transaction(tx => createNovelPlanArtifact(userId, novelId, title, options, tx, initial))
   const db = transaction
   await lockNovelActiveScope(db, novelId)
   const novel = await db.novel.findFirst({
@@ -120,11 +121,12 @@ export async function createNovelPlanArtifact(
   }
 
   const byChapter = await chapterPlanOrderingEnabled(userId, db)
-  const linkMetadata = await applyPlanMetadataPatch(db, userId, novelId, null, options, '')
+  const content = initial?.content ?? ''
+  const linkMetadata = await applyPlanMetadataPatch(db, userId, novelId, null, options, content)
 
   // 计划产物必须挂在 AgentRun 上：优先复用该作品最近一次任务，还没跑过任务时补一条载体
   let run = await db.agentRun.findFirst({
-    where: { userId, novelId },
+    where: { userId, novelId, ...(initial && { AND: initial.runScope }) },
     orderBy: { createdAt: 'desc' },
     select: { id: true },
   })
@@ -170,6 +172,9 @@ export async function createNovelPlanArtifact(
 
   const baseTitle = title?.trim().slice(0, 60) || (options.planKind === 'outline' ? '未命名大纲' : options.planKind === 'detail' ? '未命名细纲' : '未命名计划')
   let nextTitle = baseTitle
+  if (initial && usedTitles.has(baseTitle)) {
+    throw new DataAccessError(409, 'PLAN_REVISION_CONFLICT', '已有同名计划，未另建副本。')
+  }
   let suffix = 2
   while (usedTitles.has(nextTitle)) {
     nextTitle = `${baseTitle} ${suffix}`
@@ -181,7 +186,7 @@ export async function createNovelPlanArtifact(
       runId: run.id,
       artifactType: 'chapterPlan',
       title: nextTitle,
-      content: '',
+      content,
       metadata: {
         ...linkMetadata,
         manualCreated: true,

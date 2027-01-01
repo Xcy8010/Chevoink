@@ -6,6 +6,7 @@ import { assignment, conflictsWithName, exceedsTaskHistory, liveResume, matchesR
 import { reviewDraft, evidenceFor, matchesRequest, priorNameReference, validReview, type Review, type Evidence } from './identity-review.js'
 import { checkMemoryEffects, closedResult, currentMemoryState, recordMemoryEffect, stillClosed, withdrawMemory, type MemoryTurn } from './memory-state.js'
 import { suppliedText } from './personal-common.js'
+import { planTools } from './plan-tools.js'
 import { agreementOrder, authorizedOperation, changesData, directContext, directTools, eligibleReminderQuestion } from './direct-review.js'
 import { ianaZone } from './schedule-clock.js'
 import { activityFacts, liveDiscussion, recentActivity, undoFacts, type DiscussionBinding } from './context-facts.js'
@@ -41,6 +42,7 @@ import { hasInkEmojiAsset, safeModelEmojiText } from './emoji-copy.js'
 import { inkPresentation } from '../../../shared/ink-markup.js'
 
 export type ToolRuntime = {
+  planWindow?: import('./plan-tools.js').PlanWindow
   isolatedText?: true
   story?: { format: 'outline' | 'plot' | 'revision'; owner: string; turn: string; epoch: number; previous: string[]; body: Message[]; ending?: { actCount: number; finale: string } }
   messagesComplete?: true
@@ -74,7 +76,7 @@ export type ToolRuntime = {
   repeats?: number
 }
 
-export const toolRegistry: InkTool[] = [...identityTools, ...personalTools, ...actionTools, ...deviceTools, assistantMessage]
+export const toolRegistry: InkTool[] = [...identityTools, ...personalTools, ...actionTools, ...deviceTools, assistantMessage, ...planTools]
 const byName = new Map(toolRegistry.map(tool => [tool.definition.function.name, tool]))
 const letterName = 'assistant_letter_prepare'
 const groups = [...new Set(toolRegistry.map(t => t.group))]
@@ -111,7 +113,7 @@ const catalog = inkTool('ink_tools', '目录',
     for (const name of ['ink_find', 'ink_studio']) if (input.names?.includes(name) || input.groups?.includes('创作')) names.push(name)
     const missing = input.names?.filter(name => !names.includes(name)) ?? []
     if (missing.length && !names.length) return { status: 'failed', data: { error: 'unknown_tool', missing,
-      groups: [...groups, '创作'], notice: '这些名称没有注册，不能执行，不要重复猜同一名称。已有目录可直接使用。写作工具可通过 ink_studio 查看，并由 studio_delegate 交办；没有对应能力时如实说明或询问。' } }
+      groups: [...groups, '创作'], notice: '这些名称没有注册，不能执行，不要重复猜同一名称。已有目录可直接使用。作品计划用 plan_read、plan_save，只有用户明确指定委派才交办；没有对应能力时如实说明或询问。' } }
     if (runtime && names.length) runtime.loaded = [...new Set([...names, ...(runtime.loaded ?? [])])].slice(0, 16)
     return { data: names.length ? { executed: false, ...(missing.length && { missing }), loaded: names.slice(0, 16).map(n => capability(n, ctx)),
       ...(names.length > 16 && { loadByName: names.slice(16) }) } :
@@ -131,7 +133,7 @@ export function knownDiscovery(call: ToolCall) {
 
 export function nativeTools(loaded: string[] = [], privateOnly = false): OpenAIToolDefinition[] {
   if (privateOnly) return identityTools.filter(t => core.includes(t.definition.function.name)).map(t => t.definition)
-  return [assistantMessage.definition, catalog.definition, search, studioDiscovery, ...[...new Set([...core, 'assistant_custom_instructions_update', 'account_profile_update', 'account_books_count', 'novel_rename', 'studio_delegate', ...loaded])].flatMap(name => {
+  return [assistantMessage.definition, catalog.definition, search, studioDiscovery, ...[...new Set([...core, 'assistant_custom_instructions_update', 'account_profile_update', 'account_books_count', 'novel_rename', 'plan_read', 'studio_delegate', ...loaded])].flatMap(name => {
     const tool = byName.get(name)
     return tool && tool !== assistantMessage ? [tool.definition] : []
   })]
@@ -211,7 +213,7 @@ const receiptSubjects: [RegExp, string[]][] = [
   [/字号|行距|字体|主题|全屏|撤销设置/u, ['device_settings_apply']],
   [/封面|插图|图片|图像|画图/u, ['image_prepare', 'cover_preview']],
   [/私信|评论|帖子|回复给/u, ['community_send_preview']],
-  [/小说|作品|书名|章节|正文|会话|角色名|交办|创作任务/u, ['ink_studio', 'studio_delegate', 'novel_blank_create', 'novel_rename', 'novel_initialize']],
+  [/小说|作品|书名|章节|正文|会话|角色名|交办|创作任务/u, ['plan_read', 'plan_save', 'ink_studio', 'studio_delegate', 'novel_blank_create', 'novel_rename', 'novel_initialize']],
   [/长期记忆|记忆开关/u, ['assistant_memory_toggle', 'assistant_memory_save', 'assistant_memory_forget']],
 ]
 const subjects: Record<string, string> = {
@@ -797,6 +799,19 @@ function independentOfDiscussion(call: ToolCall, text: string) {
 
 type ToolBase = Omit<ToolContext, 'action' | 'prior' | 'runtime' | 'upload'>
 
+// A choice or clarification hands the conversation back to the author.
+// Quoted dialogue and rhetorical questions need no special text parsing.
+function replyQuestion(calls: ToolCall[]) {
+  return calls.find(call => {
+    if (call.function.name !== assistantMessage.definition.function.name) return false
+    try {
+      const args = assistantMessage.normalize(JSON.parse(call.function.arguments))
+      return !!args && typeof args === 'object' &&
+        ('waitForReply' in args && args.waitForReply === true || 'quickReplies' in args && Array.isArray(args.quickReplies))
+    } catch { return false } // Invalid JSON still gets the normal failed receipt.
+  })
+}
+
 // Only an independent prefix can speak before the rest of a receipt.
 // Never peel a message out of a sealed letter (even a malformed one),
 // an identity review, a private projection or a batch with ambiguous IDs.
@@ -804,7 +819,7 @@ function independentBatch(draft: Draft, calls: ToolCall[]) {
   const runtime = draft.runtime
   const name = assistantMessage.definition.function.name
   if (!runtime?.action.text || runtime.review || runtime.privateOnly || runtime.discussionWithdrawn ||
-      calls.length > 8 || !calls.some(c => c.function.name !== name) ||
+      calls.length > 8 || !calls.some(c => c.function.name !== name) || replyQuestion(calls) ||
       draft.messages.filter(m => m.tool_calls?.length).length >= 8 || disclosureScope(runtime.action.text) !== 'normal') return false
   const allowed = new Set(draft.tools?.map(t => t.function.name))
   const ids = new Set(draft.messages.flatMap(m => m.tool_calls?.map(c => c.id) ?? []))
@@ -934,9 +949,6 @@ export async function continueTools(base: ToolBase,
   const { runtime } = draft
   const round = draft.messages.filter(m => m.tool_calls?.length).length + 1
   if (!runtime?.action.text || round > 8 || !calls.length || calls.length > 8) return null
-  // There is no further purchase to authorize for text already supplied
-  // in the paid response. Keep all ordinary call and delivery checks.
-  if (!available && !runtime.story && !calls.every(c => c.function.name === assistantMessage.definition.function.name)) return null
   if (runtime.deviceBound && (!base.deviceDispatch || base.deviceDispatch.owner !== base.owner ||
       base.deviceDispatch.epoch !== entry.epoch || base.deviceDispatch.turn !== entry.turn.id)) return null
   const scope = disclosureScope(runtime.action.text)
@@ -996,6 +1008,11 @@ export async function continueTools(base: ToolBase,
   // device execution or another chat completion, even on malformed input.
   const letters = calls.filter(call => call.function.name === letterName)
   const sealed = letters.length > 0
+  const messageName = assistantMessage.definition.function.name
+  const question = !sealed && allowed.has(messageName) && replyQuestion(calls)
+  // A settled response can still deliver its messages after exhausting
+  // the balance. Waiting excludes every operation in the same batch.
+  if (!available && !question && !calls.every(c => c.function.name === messageName)) return null
   const messages: Message[] = sealed ? [] : structuredClone([...draft.messages, { role: 'assistant', content: '', tool_calls: calls }])
   if (runtime.memory && (runtime.memory.owner !== base.owner || runtime.memory.epoch !== tx.account.epoch ||
       runtime.memory.epoch !== entry.epoch || runtime.memory.turn !== entry.turn.id)) return null
@@ -1003,7 +1020,11 @@ export async function continueTools(base: ToolBase,
   const ctx: ToolContext = { ...base, runtime, action: runtime.action, prior: prior ?? undefined, upload: draft.image }
   // Never drop a model proposal from the ledger. Only eligible calls can
   // resolve prior objects, trigger a reviewer or reach an executor.
-  const candidates = sealed ? (letters.length === 1 ? letters : []) : calls
+  // The calls are parallel proposals, so an operation even before the
+  // question cannot depend on its answer. Keep only the message prefix
+  // through that question. A sealed batch retains its own privacy rules.
+  const candidates = sealed ? (letters.length === 1 ? letters : []) : question
+    ? calls.slice(0, calls.indexOf(question) + 1).filter(c => c.function.name === messageName) : calls
   const permitted = scope === 'normal' ? candidates : candidates.filter(({ function: { name, arguments: raw } }) => {
     const tool = name === 'ink_tools' ? catalog : byName.get(name)
     let args: unknown
@@ -1128,9 +1149,15 @@ export async function continueTools(base: ToolBase,
     if (eligible && allowed.has(name) && name === 'assistant_memory_save') {
       try { redundant = duplicatePreference(name, byName.get(name)?.normalize(JSON.parse(key))) } catch { /* Executor reports invalid input. */ }
     }
-    const result: ToolResult & { reused?: true } = sealed && !eligible ? invalid('incompatible_context') :
+    // Parallel calls cannot consume a revision returned by their own batch.
+    const parallelPlanRead = name === 'plan_save' && calls.some(c => c.function.name === 'plan_read' ||
+      c !== call && c.function.name === 'plan_save')
+    const blocked = (sealed || question) && !eligible
+    const more = draft.composition?.more
+    const result: ToolResult & { reused?: true } = blocked ? invalid('incompatible_context') :
+      parallelPlanRead ? { status: 'failed', data: { executed: false, reason: '先读完返回的版本，按顺序逐份单独保存。' } } :
       redundant ? { unchanged: true as const, data: { changed: false, reason: '本轮同一长期设定由说明工具维护，以该工具回执为准。' } } :
-      cached ? { ...reads.get(key)!, reused: true } : await run(ctx, call, allowed, eligible, draft.composition?.more)
+      cached ? { ...reads.get(key)!, reused: true } : await run(ctx, call, allowed, eligible, more?.call === call.id ? more.texts : undefined)
     const durationMs = Math.round(performance.now() - started)
     // A previously successful view or ordinal may no longer be eligible.
     if (beforeHistory !== entry.historyQuery) reads.clear()
@@ -1140,7 +1167,7 @@ export async function continueTools(base: ToolBase,
         eligible && name === 'assistant_memory_forget' && result.status === 'failed') changedAt = call.id
     if (result.device && !runtime.device) runtime.device = { plan: result.device, call: call.id }
     const status = result.status ?? 'ok'
-    if (name !== assistantMessage.definition.function.name) {
+    if (name !== assistantMessage.definition.function.name && !blocked) {
       const work = workFor(name, call.function.arguments, status)
       if (work) entry.work = work
       entry.workTitle = work && status === 'ok' ? workAction(entry, work, title) : undefined
@@ -1155,7 +1182,7 @@ export async function continueTools(base: ToolBase,
     let targetKey = name
     let input: unknown
     try {
-      const args = sealed && !eligible ? {} : JSON.parse(call.function.arguments)
+      const args = blocked ? {} : JSON.parse(call.function.arguments)
       input = byName.get(name)?.normalize(args) ?? args
       targetKey = operationKey(name, input)
     } catch { /* Invalid JSON already has a failed tool receipt. */ }
@@ -1302,6 +1329,14 @@ export async function continueTools(base: ToolBase,
       ledger.presentation = combine(ledger.presentation, { text: '定时信件 · 准备失败，未安排投递', status: true })
     }
     return null
+  }
+  if (question) {
+    const { data } = JSON.parse(messages.at(calls.indexOf(question) - calls.length)!.content)
+    if (data?.delivered) {
+      entry.replyQuestionId = data.additionalIds?.at(-1) ?? data.messageId
+      runtime.messagesComplete = true
+      return null
+    }
   }
   // Refresh the identity after a write. The next provider call is made
   // only after the new profile and this round's receipt are committed.

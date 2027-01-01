@@ -34,7 +34,7 @@ it.each([false, true])('indexes only the active draft after the opening (explici
   expect(body.messages[0].content).toContain('不能新编转述')
   expect(body.messages.at(-1)?.content).toBe(prompt)
   expect(body.maxOutput).toBe(8192)
-  expect(first.tools).toHaveLength(15)
+  expect(first.tools).toHaveLength(16)
 })
 
 it('keeps history and the full output budget before adding a bounded time index', () => {
@@ -74,7 +74,7 @@ it('delivers a rewritten ending once, in reading order and without another purch
   await f.boot().execute('a', cmd)
   const [first, last] = f.model.prepare.mock.calls.slice(start).map(([d]) => d)
   expect(f.model.prepare.mock.calls.length - start).toBe(2)
-  expect(first.tools).toHaveLength(15)
+  expect(first.tools).toHaveLength(16)
   expect(last.tools?.map(t => t.function.name)).toEqual(['use_story_premise'])
   expect(last.maxOutput).toBe(8192)
   const rows = (await f.boot().view('a')).turns.map(t => t.reply.text)
@@ -267,7 +267,7 @@ it('keeps a revised state distinct from earlier drafts after shortening and a re
     expect(messages[0].content).not.toContain('挂钟')
     expect(packet.maxOutput).toBe(8192)
   }
-  expect(calls[0][0].tools).toHaveLength(15)
+  expect(calls[0][0].tools).toHaveLength(16)
   expect(calls[1][0].messages.at(-1)?.content).toBe('从学徒的视角展开最新一稿。')
   const delivered = (await f.view()).turns.map(t => t.reply.text)
   for (const text of ['我来换个视角。', '从学徒收工那刻写起。', '学徒抬头看见墙上的钟。'])
@@ -307,7 +307,7 @@ it('adds no reference or model round to ordinary short chat or a restricted turn
   expect(f.model.prepare.mock.calls).toHaveLength(3)
   for (const [packet] of f.model.prepare.mock.calls) {
     expect(facts(packet.messages[1].content).改写参照).toBeUndefined()
-    expect(packet.tools).toHaveLength(15)
+    expect(packet.tools).toHaveLength(16)
   }
   f.post.mockResolvedValueOnce(receipt(full))
   await f.say('写篇修表铺的故事。')

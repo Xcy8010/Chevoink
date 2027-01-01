@@ -1469,16 +1469,20 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         if (detail) entry.turn.reply.statusText = [entry.turn.reply.statusText, detail].filter(Boolean).join('\n\n')
         entry.turn.reply.component = { kind: 'studio', label: offerLabel(entry.studioOffer) }
       }
+      if (entry.planSaved) entry.turn.reply.planSaved = entry.planSaved
       if (entry.destinations?.length && text) entry.turn.reply.links = entry.destinations
       if (entry.settingsChanged) entry.turn.reply = { ...entry.turn.reply, settingsChanged: entry.settingsChanged }
-      if (entry.context && entry.passage && !entry.turn.reply.component) {
+      // The delivered question must stay last. An automatic reference would
+      // create a second inbox turn and displace the answer's parent.
+      const linkContext = entry.context && !entry.replyQuestionId
+      if (linkContext && entry.passage && !entry.turn.reply.component) {
         const { title, novelId, chapterId } = entry.passage
         entry.turn.reply.component = { kind: 'passage', title, novelId, chapterId, quote: '' }
       }
-      if (entry.context && entry.bookReference && !entry.sessionReference && !entry.turn.reply.component) {
+      if (linkContext && entry.bookReference && !entry.sessionReference && !entry.turn.reply.component) {
         entry.turn.reply.component = { kind: 'book', ...entry.bookReference }
       }
-      if (entry.context && entry.sessionReference && !entry.turn.reply.component) {
+      if (linkContext && entry.sessionReference && !entry.turn.reply.component) {
         entry.turn.reply.component = { kind: 'session', ...entry.sessionReference }
       }
       if (valid && entry.originalCoverQuestion === tx.account.coverQuestionId) {
@@ -1646,6 +1650,12 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       entry.turn.reply = outcome.delivery && entry.tools?.presentation && entry.epoch === tx.account.epoch &&
         entry.version === tx.account.version && !await studio.access(owner) && await readableSource(studio, owner, entry)
         ? presentTools(entry, answer, true) : answer
+      // A failed closing response cannot undo a committed plan. Preserve
+      // delivery/metering evidence and revalidate the private refresh hint.
+      if (entry.planSaved && !entry.hidden && entry.epoch === tx.account.epoch && entry.version === tx.account.version &&
+          !await studio.access(owner) && await readableSource(studio, owner, entry)) {
+        entry.turn.reply = { ...entry.turn.reply, planSaved: entry.planSaved }
+      }
       await publish(tx, entry, now())
       return entry.turn.reply
     })

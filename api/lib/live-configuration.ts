@@ -153,16 +153,16 @@ export function notifyInkCommitted(userId: string) {
   notifyPrivate(userId, 'event: ink\ndata: changed\n\n')
 }
 
-export type InkStudioChange = StudioChange
+export type InkStudioChange = StudioChange & { planSaved?: true }
 
 // Send an invalidation only. The viewer reloads permitted data from Studio;
 // neither author text nor a title, user id or task result crosses this stream.
 export function notifyInkStudioCommitted(userId: string, change: InkStudioChange) {
   if (!devices.has(userId)) return
-  const { novelId, sessionId, library, created, runId, throughSeq } = change
+  const { novelId, sessionId, library, created, runId, throughSeq, planSaved } = change
   if (!novelId && !library) return
-  const payload = JSON.stringify({ id: randomUUID(), novelId, sessionId, library, created, runId, throughSeq })
-  notifyPrivate(userId, 'event: ink-studio\ndata: ' + payload + '\n\n', JSON.stringify([novelId, sessionId, library, created, runId]))
+  const payload = JSON.stringify({ id: randomUUID(), novelId, sessionId, library, created, runId, throughSeq, planSaved })
+  notifyPrivate(userId, 'event: ink-studio\ndata: ' + payload + '\n\n', JSON.stringify([novelId, sessionId, library, created, runId, planSaved]))
 }
 
 export function closeConfigurationStreams() {

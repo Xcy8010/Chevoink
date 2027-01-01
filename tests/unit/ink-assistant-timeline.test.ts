@@ -383,7 +383,7 @@ it.each([true, false])('does not animate a previous drawing while checking an un
   list.dispose()
 })
 
-it('starts entry animations for all messages in one real delivery batch without a staggering delay', () => {
+it('starts each mounted bubble animation immediately without an additional CSS delay', () => {
   const { list, paper } = panel(false)
   Object.defineProperty(paper, 'clientHeight', { value: 600 })
   const arrive = prepareArrival(paper, paper)
@@ -450,6 +450,10 @@ it.each([false, true])('pauses after a read and each actual reply without restar
     expect(!!receipt()).toBe(phone)
     rows[0] = { ...sent, acknowledgement: '我去翻翻。', ackAt: at }
     draw()
+    vi.advanceTimersByTime(419)
+    expect(count()).toBe(1)
+    expect(paper.textContent).not.toContain('我去翻翻。')
+    vi.advanceTimersByTime(1)
     expect(count()).toBe(0)
     expect(!!receipt()).toBe(phone)
     vi.advanceTimersByTime(919)
@@ -459,6 +463,8 @@ it.each([false, true])('pauses after a read and each actual reply without restar
     expect(count()).toBe(1)
     rows.push({ id: 'reply', at, modelMessageOf: sent.id, reply: { text: '找到一张。' } })
     draw()
+    expect(count()).toBe(1)
+    vi.advanceTimersByTime(420)
     expect(count()).toBe(0)
     vi.advanceTimersByTime(400)
     rows[0] = { ...rows[0], pending: false, reply: { text: '就是这张。' } }
@@ -468,4 +474,235 @@ it.each([false, true])('pauses after a read and each actual reply without restar
     expect(!!receipt()).toBe(phone)
     expect(paper.textContent).toContain('就是这张。')
   } finally { list.dispose(); vi.useRealTimers() }
+})
+
+describe('live transcript delivery', () => {
+  const speech = (id: string): InkTurn => ({ id, at, reply: { text: id } })
+  function live(phone = false, scope?: object, full = false) {
+    const { list, paper } = panel(phone, false, () => paint())
+    let head: InkTurn[] = []
+    let history: InkTurn[] = []
+    function paint(rows = head, options: { baseline?: boolean; paused?: boolean; hidden?: boolean; admitted?: string } = {}) {
+      head = rows
+      list.render(history.concat(head), undefined, { nickname: '', version: 1, ...admission({ turns: rows }), admitted: options.admitted },
+        undefined, false, false, { head, live: !options.baseline, paused: !!options.paused, hidden: options.hidden, scope, full })
+    }
+    function expectFrame(messages: string[], typing = false) {
+      expect(Array.from(paper.querySelectorAll('.bubble.ink:not(.waiting)'), n => n.textContent)).toEqual(messages)
+      expect(paper.querySelectorAll('.waiting i')).toHaveLength(typing ? 3 : 0)
+    }
+    return { list, paper, paint, expectFrame, prepend(rows: InkTurn[]) { history = rows; paint() } }
+  }
+
+  it.each([false, true])('buffers an already completed read, ack and final on the same row (phone=%s)', phone => {
+    vi.useFakeTimers()
+    const { list, paper, paint, expectFrame } = live(phone)
+    const sent = { ...turn('chat'), pending: true }
+    try {
+      paint([sent], { baseline: true })
+      const user = list.find('chat')
+      paint([{ ...sent, pending: false, modelHandedAt: at, acknowledgement: '先说一句。', ackAt: at,
+        replyAt: at, reply: { text: '再说一句。' } }])
+      expectFrame([])
+      expect(paper.querySelector('.ink-receipt')?.textContent).toContain('已读')
+      vi.advanceTimersByTime(719)
+      paint()
+      expectFrame([])
+      vi.advanceTimersByTime(1)
+      expectFrame([], true)
+      expect(!!paper.querySelector('.ink-receipt')).toBe(phone)
+      vi.advanceTimersByTime(420)
+      expectFrame(['先说一句。'])
+      const ack = list.line('chat:ack')
+      expect(list.line('chat:ink')).toBeUndefined()
+      vi.advanceTimersByTime(919)
+      paint()
+      expectFrame(['先说一句。'])
+      vi.advanceTimersByTime(1)
+      expectFrame(['先说一句。'], true)
+      vi.advanceTimersByTime(419)
+      expectFrame(['先说一句。'], true)
+      vi.advanceTimersByTime(1)
+      expectFrame(['先说一句。', '再说一句。'])
+      expect(list.find('chat')).toBe(user)
+      expect(list.line('chat:ack')).toBe(ack)
+      expect(!!paper.querySelector('.ink-receipt')).toBe(phone)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { list.dispose(); vi.useRealTimers() }
+  })
+
+  it('spaces a burst, a fast follow-up and a result after pending has cleared, without replaying history', () => {
+    vi.useFakeTimers()
+    const { list, paint, expectFrame, prepend } = live()
+    const parent = { ...turn('parent'), pending: true, modelReadAt: at }
+    const one = { ...speech('一'), modelMessageOf: parent.id }
+    const two = { ...speech('二'), modelMessageOf: parent.id }
+    const result = { ...speech('三'), resultOf: parent.id }
+    try {
+      paint([parent], { baseline: true })
+      vi.advanceTimersByTime(550)
+      paint([parent], { baseline: true })
+      expectFrame([])
+      vi.advanceTimersByTime(170)
+      expectFrame([], true)
+      vi.advanceTimersByTime(480)
+      paint([parent, one, two])
+      expectFrame(['一'])
+      vi.advanceTimersByTime(200)
+      paint([{ ...parent, pending: false, answeredBy: result.id }, one, two, result])
+      prepend([speech('历史1'), speech('历史2')])
+      const first = ['历史1', '历史2', '一']
+      expectFrame(first)
+      vi.advanceTimersByTime(720)
+      expectFrame(first, true)
+      vi.advanceTimersByTime(420)
+      expectFrame([...first, '二'])
+      vi.advanceTimersByTime(920)
+      expectFrame([...first, '二'], true)
+      vi.advanceTimersByTime(420)
+      expectFrame([...first, '二', '三'])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { list.dispose(); vi.useRealTimers() }
+  })
+
+  it('holds a coalesced child through admission and cancels a revoked delivery before it can appear', () => {
+    vi.useFakeTimers()
+    const { list, paint, expectFrame } = live()
+    const parent = { ...turn('chat'), pending: true, modelHandedAt: at }
+    const child = { ...speech('child'), modelMessageOf: parent.id }
+    try {
+      paint([])
+      paint([parent, child], { admitted: parent.id })
+      expectFrame([])
+      vi.advanceTimersByTime(360)
+      paint([parent, child])
+      vi.advanceTimersByTime(720)
+      expectFrame([], true)
+      paint([{ ...parent, pending: false, reply: { text: '', delivery: 'unanswered' } }])
+      expectFrame([])
+      expect(vi.getTimerCount()).toBe(0)
+      vi.advanceTimersByTime(2000)
+      expectFrame([])
+    } finally { list.dispose(); vi.useRealTimers() }
+  })
+
+  it('shows an action with its introduction while keeping separate approvals available', () => {
+    vi.useFakeTimers()
+    const { list, paper, paint, expectFrame } = live()
+    const parent = turn('chat')
+    const offer = (id: string, resultOf: string): InkTurn => ({ id, at, resultOf,
+      reply: { text: '', component: { kind: 'action', label: '确认', detail: id } } })
+    try {
+      paint([parent], { baseline: true })
+      paint([parent, { ...speech('开头'), modelMessageOf: parent.id }, { ...speech('介绍'), modelMessageOf: parent.id },
+        offer('配套授权', parent.id), offer('单独授权', 'other')])
+      expectFrame(['开头'])
+      expect(paper.textContent).not.toContain('配套授权')
+      expect(paper.textContent).toContain('单独授权')
+      vi.advanceTimersByTime(920)
+      expectFrame(['开头'], true)
+      expect(list.line('配套授权:ink')).toBeUndefined()
+      vi.advanceTimersByTime(420)
+      expectFrame(['开头', '介绍'])
+      expect(list.line('配套授权:ink')?.querySelector('button')?.textContent).toContain('确认')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { list.dispose(); vi.useRealTimers() }
+  })
+
+  it.each([300, 1030])('counts visible typing time when backgrounded %ims after the first bubble', elapsed => {
+    vi.useFakeTimers()
+    const { list, paint, expectFrame } = live()
+    const rows = [speech('一'), speech('二')]
+    try {
+      paint([])
+      paint(rows)
+      vi.advanceTimersByTime(elapsed)
+      paint(rows, { baseline: true, hidden: true })
+      vi.advanceTimersByTime(5000)
+      expectFrame(['一'])
+      paint(rows, { baseline: true })
+      expectFrame(['一'], true)
+      vi.advanceTimersByTime(419)
+      expectFrame(['一'], true)
+      vi.advanceTimersByTime(1)
+      expectFrame(['一', '二'])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { list.dispose(); vi.useRealTimers() }
+  })
+
+  it('starts typing at the actual delayed repaint and replaces long-visible dots immediately', () => {
+    vi.useFakeTimers()
+    const { list, paint, expectFrame } = live()
+    const parent = { ...turn('chat'), pending: true, modelHandedAt: at }
+    try {
+      paint([parent])
+      vi.advanceTimersByTime(2000)
+      const rows = [parent, speech('一')]
+      paint(rows)
+      expectFrame(['一'])
+      vi.advanceTimersByTime(700)
+      paint([...rows, speech('二')])
+      vi.setSystemTime(Date.now() + 5000)
+      paint()
+      expectFrame(['一'], true)
+      vi.advanceTimersByTime(419)
+      expectFrame(['一'], true)
+      vi.advanceTimersByTime(1)
+      expectFrame(['一', '二'])
+    } finally { list.dispose(); vi.useRealTimers() }
+  })
+
+  it('carries only the outstanding interval across a popup to workspace switch', () => {
+    vi.useFakeTimers()
+    const scope = {}
+    const popup = live(false, scope)
+    const workspace = live(false, scope, true)
+    const rows = [speech('一'), speech('二')]
+    try {
+      popup.paint([], { baseline: true })
+      popup.paint(rows)
+      popup.expectFrame(['一'])
+      vi.advanceTimersByTime(600)
+      popup.list.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+      workspace.paint(rows, { baseline: true })
+      workspace.paint(rows, { baseline: true })
+      workspace.expectFrame(['一'])
+      vi.advanceTimersByTime(320)
+      workspace.expectFrame(['一'], true)
+      vi.advanceTimersByTime(420)
+      workspace.expectFrame(['一', '二'])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { workspace.list.dispose(); vi.useRealTimers() }
+  })
+
+  it('paces standalone deliveries across polls and flushes pending keys on interruption or reconnect', () => {
+    vi.useFakeTimers()
+    const { list, paint, expectFrame } = live()
+    const rows = [speech('一'), speech('二')]
+    const user = turn('new')
+    try {
+      paint([], { baseline: true })
+      paint(rows.slice(0, 1))
+      expectFrame(['一'])
+      expect(vi.getTimerCount()).toBe(0)
+      vi.advanceTimersByTime(250)
+      paint(rows)
+      expectFrame(['一'])
+      vi.advanceTimersByTime(670)
+      expectFrame(['一'], true)
+      paint([...rows, user])
+      expectFrame(['一', '二'])
+      expect(vi.getTimerCount()).toBe(0)
+      const burst = [...rows, user, speech('三'), speech('四')]
+      paint(burst)
+      expectFrame(['一', '二', '三'])
+      paint(burst, { baseline: true, paused: true })
+      expectFrame(['一', '二', '三', '四'])
+      paint([...burst, speech('五'), speech('六')], { baseline: true })
+      paint()
+      expectFrame(['一', '二', '三', '四', '五', '六'])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { list.dispose(); vi.useRealTimers() }
+  })
 })

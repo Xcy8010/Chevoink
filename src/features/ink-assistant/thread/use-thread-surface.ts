@@ -287,7 +287,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
     obscured.observe(log, { attributes: true, attributeFilter: ['inert'] })
     window.addEventListener('resize', layout, { signal })
     window.addEventListener('focus', check, { signal })
-    document.addEventListener('visibilitychange', check, { signal })
+    document.addEventListener('visibilitychange', () => surface.current?.render(), { signal })
     let first = ''
     let loaded = false
     let lastArrival = draft?.outbox.read().arrival
@@ -380,6 +380,8 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         const { activity, thread } = current.current
         incoming = arrivals(thread.snapshotAt, thread.view?.turns ?? [],
           !!thread.view && !current.current.parked && !thread.reconnect, thread.refreshing)
+        const playback = { head: thread.view?.turns ?? [], live: !!incoming, scope: draft, full, hidden: document.hidden,
+          paused: current.current.parked || thread.reconnect || !navigator.onLine }
         if (reduced() || !shown || current.current.blocked || viewer || opened && overlay()) incoming = undefined
         if (focused?.id !== activity?.id) {
           focused?.dispose()
@@ -407,7 +409,7 @@ export function useThreadSurface(thread: InkThread, blocked: boolean, drawer: bo
         const openingPage = !current.current.thread.view && !turns.length && !reconnect
         log.classList.toggle('has-older', paged || openingPage)
         log.setAttribute('aria-busy', String(loadingOlder || openingPage))
-        const waiting = list.render(turns, ephemeral, profileChoice, composing, paged, considering)
+        const waiting = list.render(turns, ephemeral, profileChoice, composing, paged, considering, playback)
         first = turns[0]?.id || ''
         if (before?.isConnected && offset !== undefined) log.scrollTop += before.getBoundingClientRect().top - offset
         const thinking = considering || !opening && waiting

@@ -4,9 +4,12 @@ export function userTurn(turn: InkTurn) {
   return !!(turn.message || turn.image || turn.attachmentNames?.length)
 }
 
+function lastInput(turns: InkTurn[]) {
+  for (let i = turns.length - 1; i >= 0; i--) if (userTurn(turns[i])) return turns[i]
+}
+
 export function lastUser(turns: InkTurn[]) {
-  for (let i = turns.length - 1; i >= 0; i--) if (userTurn(turns[i])) return turns[i].id
-  return null
+  return lastInput(turns)?.id ?? null
 }
 
 function acceptsReceipt(turn: InkTurn) {
@@ -97,47 +100,113 @@ export function receiptFor(turns: InkTurn[], latest: string | null, _phone: bool
   if (deliveredAt) return { id: latest, at: deliveredAt, label: '已送达' }
 }
 
-// One clock per live transcript. Timers only request a fresh render; they
-// never introduce a reply or authorize a read. A repeated snapshot cannot
-// restart the delay, and a completed turn cannot leave a timer behind.
+export type Playback = { head: InkTurn[]; live: boolean; paused: boolean; hidden?: boolean; scope?: object; full?: boolean }
+type Handoff = {
+  full?: boolean; input?: string; read: string; queued: Set<string>; dotsAt: number; revealAt: number; reading: boolean
+}
+// Only an in-flight interval can cross from the popup to the workspace.
+// Never retain the old surface, the repaint callback or a running timer.
+const handoffs = new WeakMap<object, Handoff>()
+const typingInterval = 420
+
+// Separate deliveries can share one server snapshot or even one turn.
+// Keep only keys, never text, so a withdrawal or replacement wins immediately.
+function speechKeys(head: InkTurn[]) {
+  const keys = new Set<string>()
+  for (const { id, acknowledgement, reply, pending, withdrawing } of head) {
+    if (withdrawing || reply.failure || !pending && reply.delivery) continue
+    if (acknowledgement) keys.add(id + ':ack')
+    if (pending || reply.component?.kind === 'greeting' || reply.component?.kind === 'books') continue
+    if (reply.component?.kind === 'picture' || !reply.status && (reply.text.trim() || reply.links?.length)) {
+      keys.add(id + ':ink')
+    }
+  }
+  return keys
+}
+
+// One clock for the whole live transcript, including a batch whose parent
+// has already finished. Only a repaint can advance it, one bubble at a time.
 export function replyRhythm(repaint: () => void) {
-  let phase = ''
+  let known: Set<string> | undefined
+  let queued = new Set<string>()
+  let input: string | undefined
+  let read = ''
+  let dotsAt = 0
+  let revealAt = 0
+  let reading = false
+  let resuming = false
   let timer: number | undefined
-  function clear() {
+  let deadline = 0
+  function schedule(at = 0) {
+    if (deadline === at) return
     window.clearTimeout(timer)
-    timer = undefined
+    deadline = at
+    if (at) timer = window.setTimeout(() => {
+      deadline = 0
+      repaint()
+    }, Math.max(0, at - Date.now()))
   }
   return {
-    dispose: clear,
-    update(turns: InkTurn[], receipt: ReturnType<typeof receiptFor>, waiting: boolean) {
-      const read = receipt?.label === '已读' ? receipt : undefined
-      const current = read && turns.find(t => t.id === read.id)
-      let next = ''
-      if (waiting && read && current?.pending) {
-        let speech: InkTurn | undefined
-        for (let i = turns.length - 1; i >= 0; i--) {
-          const row = turns[i]
-          if (row === current) break
-          if (row.modelMessageOf === current.id && !row.reply.status && row.reply.text) {
-            speech = row
-            break
-          }
-        }
-        if (speech || current.acknowledgement) next = 'answer:' + (speech?.id ?? current.id + ':' + current.ackAt)
-        else next = 'read:' + current.id + ':' + read.at
+    dispose: () => schedule(),
+    update(turns: InkTurn[], receipt: ReturnType<typeof receiptFor>, waiting: boolean, admitted?: string, playback?: Playback) {
+      const now = Date.now()
+      const current = lastInput(turns)
+      const author = current && current.id + ':' + (current.resentAt ?? '') + ':' + acceptsReceipt(current)
+      const nextRead = receipt?.label === '已读' ? receipt.id + ':' + receipt.at : ''
+      const keys = speechKeys(playback?.head ?? turns)
+      const scope = playback?.scope
+      const previous = known
+      const live = previous && (!playback || playback.live && !playback.paused && !playback.hidden)
+      const saved = !previous && scope && handoffs.get(scope)
+      if (live || playback?.paused) resuming = false
+      else if (playback?.hidden && previous && queued.size) resuming = true
+      else if (saved && saved.full !== playback?.full && saved.input === author && now < saved.dotsAt + typingInterval) {
+        // A cached head may render several times before revalidation.
+        resuming = true
+        ;({ input, queued, read, dotsAt, revealAt, reading } = saved)
       }
-      if (phase !== next) {
-        clear()
-        phase = next
-        if (next) timer = window.setTimeout(() => {
-          timer = undefined
-          repaint()
-        }, next.startsWith('read:') ? 720 : 920)
+      const sameRead = reading && read === nextRead && !queued.size && !playback?.paused
+      if (input !== author || !resuming && !live && !sameRead) {
+        resuming = false
+        queued = new Set()
+        dotsAt = revealAt = 0
+        reading = false
       }
-      return {
-        waiting: waiting && timer === undefined,
-        hideRead: !!current && (!current.pending || next.startsWith('answer:') || waiting && timer === undefined),
+      input = author
+      const continuing = previous && (live || resuming && queued.size)
+      queued = new Set([...keys].filter(key => queued.has(key) || continuing && !previous.has(key)))
+      known = playback?.paused ? undefined : keys
+
+      if (playback?.paused) waiting = false
+      if (nextRead && nextRead !== read && (current?.pending && waiting || queued.size)) {
+        dotsAt = now + 720
+        revealAt = 0
+        reading = true
       }
+      read = nextRead
+      const first = queued.values().next().value
+      // A coalesced admission has its own brief delivered frame. Wait for
+      // the real read timestamp before starting this request's clock.
+      const hold = playback?.hidden || admitted && current?.id === admitted
+      const ready = revealAt ? now >= revealAt : !dotsAt
+      if (!hold && first && ready) {
+        queued.delete(first)
+        dotsAt = now + 920
+        revealAt = 0
+        reading = false
+      }
+      const more = !hold && (waiting || !!queued.size)
+      const dots = more && now >= dotsAt
+      // Start from the actual dots frame. A throttled timeout (or a hidden
+      // tab) cannot count as time the reader saw the indicator.
+      if (!dots) revealAt = 0
+      else if (!revealAt) revealAt = now + typingInterval
+      schedule(more && !dots ? dotsAt : dots && queued.size ? revealAt : 0)
+      if (scope && !playback.paused) {
+        if (now < (revealAt || dotsAt + typingInterval)) handoffs.set(scope, { full: playback.full, input, read, queued, dotsAt, revealAt, reading })
+        else handoffs.delete(scope)
+      }
+      return { waiting: dots, hideRead: !!read && !(reading && more && !dots), queued }
     },
   }
 }

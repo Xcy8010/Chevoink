@@ -129,7 +129,7 @@ describe('independent companion messages', () => {
       await Promise.race([pending.promise, job.then(() => { throw Error('missing composition') })])
       const drafts = f.model.prepare.mock.calls.slice(1).map(([draft]) => draft)
       expect(drafts).toHaveLength(2)
-      expect(drafts[0].tools).toHaveLength(15)
+      expect(drafts[0].tools).toHaveLength(16)
       const wire = requestMessages(drafts[0])
       expect(JSON.parse(wire.at(-1)!.content)).toMatchObject({ 本条原文: text, 环节: '即时接话' })
       for (const messages of [wire, requestMessages(drafts[1])]) {
@@ -157,7 +157,7 @@ describe('independent companion messages', () => {
     const tight = fit(source, tariff, full.ceiling - 1, undefined, nativeTools())!
     expect(tight.requestStage).toBeUndefined()
     expect(tight.tools).toEqual(full.tools)
-    expect(tight.tools).toHaveLength(15)
+    expect(tight.tools).toHaveLength(16)
     expect(tight.maxOutput).toBe(full.maxOutput)
     expect(tight.messages.slice(1)).toEqual(source.slice(1))
     expect(tight.ceiling).toBeLessThan(full.ceiling)

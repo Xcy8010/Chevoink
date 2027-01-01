@@ -15,7 +15,7 @@ import { defaultWorkConversation, useDesktopConversationHost, WorkConversationCo
 import { useInk } from '@/features/ink-assistant/ink-context'
 import { dismissInkInspector } from '@/features/ink-assistant/thread/use-activity-panel'
 import { studioDestination } from '@/features/ink-assistant/ink-destinations'
-import { reconcileInkStudio } from '@/features/ink-assistant/ink-studio-sync'
+import { observeInkPlanWrites, reconcileInkStudio } from '@/features/ink-assistant/ink-studio-sync'
 import { newerBookTitle, newerTaskTitles } from '@/features/ink-assistant/ink-studio-titles'
 import { Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -495,9 +495,10 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
   const planRefreshEpoch = useRef(0)
   const loadPlanLinks = useCallback(async () => {
     const owner = workspaceOwnerRef.current
+    const account = useShellStore.getState().sessionUser?.id
     const epoch = ++planRefreshEpoch.current
     return listNovelPlanFiles(owner.novelId).then(items => {
-      if (workspaceOwnerRef.current !== owner || planRefreshEpoch.current !== epoch) return
+      if (workspaceOwnerRef.current !== owner || planRefreshEpoch.current !== epoch || useShellStore.getState().sessionUser?.id !== account) return
       setServerPlanFiles(current => items.map(item => {
         const previous = current.find(plan => plan.backendArtifactId === item.id)
         return mergeServerPlanFile(item, previous)
@@ -509,6 +510,18 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
   const refreshPlanLinks = useCallback(() => {
     void loadPlanLinks().catch(() => { /* Keep current drafts until the next refresh. */ })
   }, [loadPlanLinks])
+  useEffect(() => {
+    if (!taskUiUserId) return
+    const owner = workspaceOwnerRef.current
+    const stop = observeInkPlanWrites(queryClient, taskUiUserId, activeNovelId, () => {
+      if (workspaceOwnerRef.current === owner && useShellStore.getState().sessionUser?.id === taskUiUserId) refreshPlanLinks()
+    })
+    return () => {
+      stop()
+      // A request from a previous login must stay stale if that account returns.
+      planRefreshEpoch.current += 1
+    }
+  }, [queryClient, taskUiUserId, activeNovelId, refreshPlanLinks])
   useEffect(() => {
     if (!agentSessionId) return
     const owner = workspaceOwnerRef.current

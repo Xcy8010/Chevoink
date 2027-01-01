@@ -11,8 +11,8 @@ describe('model-authored ordinary reply options', () => {
       const request = command({ kind: 'chat', text: '帮我修改一下其中某一章' })
       const question = '你希望我先修改哪一章？'
       f.post.mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('assistant_message_send', { text: question, quickReplies: labels })] })
-      f.post.mockResolvedValueOnce(receipt(''))
       await f.service.execute('a', request)
+      expect(f.post).toHaveBeenCalledTimes(1)
       const view = await f.boot().view('a')
       const options = view.turns.filter(t => t.reply.quickReplies)
       expect(options).toHaveLength(1)
@@ -36,8 +36,8 @@ describe('model-authored ordinary reply options', () => {
     await f.adopt()
     const quickReplies = ['先拆信', '去码头']
     f.post.mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('assistant_message_send', { text: '从哪里开始？', quickReplies })] })
-    f.post.mockResolvedValueOnce(receipt(''))
     await f.act({ kind: 'chat', text: '一起构思下一章' })
+    expect(f.post).toHaveBeenCalledTimes(1)
     f.post.mockResolvedValueOnce(receipt('我有个想法。'))
     await f.act({ kind: 'chat', text })
     const messages = f.model.prepare.mock.calls.at(-1)![0].messages
@@ -52,8 +52,8 @@ describe('model-authored ordinary reply options', () => {
     await f.adopt()
     const question = '这是私密背景下提过的选项'
     f.post.mockResolvedValueOnce({ ...receipt(''), calls: [nativeCall('assistant_message_send', { text: question, quickReplies: [text] })] })
-    f.post.mockResolvedValueOnce(receipt(''))
     await f.act({ kind: 'chat', text: '给我个选择' })
+    expect(f.post).toHaveBeenCalledTimes(1)
     const parent = (await f.view()).turns.find(t => t.reply.quickReplies)!
     f.model.prepare.mockClear()
     await f.act({ kind: 'chat', text, buttonReply: true, replyTo: { side: 'ink', turnId: parent.id } })

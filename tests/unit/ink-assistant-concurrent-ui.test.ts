@@ -7,6 +7,7 @@ import { InkComposer } from '@/features/ink-assistant/InkComposer'
 import { useShellStore } from '@/store/useShellStore'
 import { inkApi } from '@/features/ink-assistant/ink-client'
 import { inkVisits } from '@/features/ink-assistant/ink-situation'
+import { listenInkStudio, observeInkPlanWrites } from '@/features/ink-assistant/ink-studio-sync'
 import { InkContext, type InkSessionState } from '@/features/ink-assistant/ink-context'
 import { useInkThread, type InkThread } from '@/features/ink-assistant/use-ink-thread'
 import { useInkDraftScope } from '@/features/ink-assistant/thread/use-ink-draft'
@@ -129,6 +130,34 @@ afterEach(() => {
 })
 
 describe('independent assistant messages', () => {
+  it('refreshes the plan folder for a current outbox receipt without rendering a status or replaying old plans', async () => {
+    const ui = session(), view = paper()
+    const live = listenInkStudio(ui.client, 'writer')
+    const refresh = vi.fn()
+    const stop = observeInkPlanWrites(ui.client, 'writer', 'book', refresh)
+    const historical = vi.fn()
+    const stopOld = observeInkPlanWrites(ui.client, 'writer', 'older', historical)
+    const reply = { text: '', planSaved: { novelId: 'book' } }
+    const old = { id: 'old-plan', at, reply: { text: '', planSaved: { novelId: 'older' } } }
+    try {
+      await ui.publish(old)
+      ui.send('把大纲保存到计划文件夹')
+      await waitFor(() => expect(ui.requests).toHaveLength(1))
+      const item = { ...ui.echo(0, ''), acknowledgement: undefined, reply }
+      await ui.publish(old, item)
+      await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
+      await act(async () => ui.requests[0].done(reply))
+      await waitFor(() => expect(ui.current().sending).toBe(false))
+      await ui.publish(old, item)
+      view.draw(ui.current())
+      expect(view.page.querySelector('.ink-notice,.waiting')).toBeNull()
+      expect(view.page.querySelectorAll('.bubble.ink')).toHaveLength(1)
+      expect(view.page.querySelector('.bubble.ink')?.textContent).toBe(first.reply.text)
+      expect(refresh).toHaveBeenCalledOnce()
+      expect(historical).not.toHaveBeenCalled()
+    } finally { stopOld(); stop(); live.stop(); view.close() }
+  })
+
   it.each(['answer', 'unavailable'])('uses one indicator for a committed cover and only renders model speech: %s', async mode => {
     const ui = session(), view = paper()
     act(() => { ui.current().send({ kind: 'choose-book', imageId: crypto.randomUUID(), applyBound: true }) })

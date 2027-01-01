@@ -1,4 +1,4 @@
-import { clock, groupLabel, lastTime, lastUser, receiptFor, replying, replyRhythm, startsGroup, timeOf, userTurn } from './timeline'
+import { clock, groupLabel, lastTime, lastUser, receiptFor, replying, replyRhythm, startsGroup, timeOf, userTurn, type Playback } from './timeline'
 import {labeledMessage} from '../../studio/context-display'
 import { buildApiUrl } from '@/app/api-base'
 import { buildAuthHeader } from '@/lib/auth-token'
@@ -253,7 +253,8 @@ export function transcript(paper: HTMLElement, actions: Actions, events: Events)
   dots.append(document.createElement('i'), document.createElement('i'), document.createElement('i'))
   return {
     ...pages,
-    render(turns: InkTurn[], ephemeral?: Ephemeral, profile?: ProfileChoice, composing?: string, paged = false, considering = false) {
+    render(turns: InkTurn[], ephemeral?: Ephemeral, profile?: ProfileChoice, composing?: string, paged = false, considering = false,
+      playback?: Playback) {
       timeline.phone = !!paper.closest('[data-ink-phone]')
       const latest = profile?.latestUserTurnId === undefined ? lastUser(turns) : profile.latestUserTurnId
       timeline.receipt = receiptFor(turns, latest, timeline.phone, profile?.deliveredAt)
@@ -289,9 +290,26 @@ export function transcript(paper: HTMLElement, actions: Actions, events: Events)
       let waiting = considering || turns.some(turn => replying(turn) && turn.id !== composing && turn.id !== admitted &&
         !(typeof ephemeral === 'string' ? ephemeral === turn.id : ephemeral?.has(turn.id)))
       if (rhythm) {
-        const phase = rhythm.update(turns, timeline.receipt, waiting)
+        const phase = rhythm.update(turns, timeline.receipt, waiting, admitted, playback)
         waiting = phase.waiting
         if (!timeline.phone && phase.hideRead) timeline.receipt = undefined
+        // Do not insert unseen bubbles into the DOM, the reaction registry or
+        // the viewport observer. Keep the real row order and user controls.
+        if (phase.queued.size) {
+          const buffered = new Set<string>()
+          turns = turns.map(turn => {
+            const ack = phase.queued.has(turn.id + ':ack')
+            const ink = phase.queued.has(turn.id + ':ink')
+            if (ack || ink) buffered.add(turn.modelMessageOf ?? turn.resultOf ?? turn.id)
+            // The primary offer is a result, extra offers quote the user.
+            // Show their terms together with the introduction, never as
+            // another typing step. An unrelated approval stays interactive.
+            const source = turn.resultOf ?? (turn.replyTo?.side === 'user' ? turn.replyTo.turnId : turn.id)
+            const card = turn.reply.component?.kind === 'action' && (ack || buffered.has(source))
+            if (!ack && !ink && !card) return turn
+            return { ...turn, ...(ack && { acknowledgement: undefined }), ...(ink || card ? { reply: { text: '' } } : {}) }
+          })
+        }
       }
       // The button drives typing, but cannot take the phone's receipt away
       // from the last visible user bubble. Never transfer its timestamps.

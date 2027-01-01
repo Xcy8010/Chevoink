@@ -25,6 +25,8 @@ const BATCH_GUIDANCE = '新建和续写沿用同一writeBatchId。仅最后一�
 export const TODO_UPDATE_GUIDANCE = '待办单独调用，只传简短工作标签与必要字段，正文进写入工具。首次建表至少两项真实工作，省略id；更新只传有变化的项及回执原id，其余原项会保留。'
 export const LEGACY_PLAN_CONTENT_DESCRIPTION = 'Markdown正文。长计划分完整小节写入，每次建议不超过2000字符且只调用一次plan_save；首次保存首节，后续mode=append追加，不能缩短原目标或把首节说成全文完成。禁止占位文本'
 export const LEGACY_PLAN_MODE_DESCRIPTION = '默认replace替换全文；长计划用append逐节追加，每次等待回执再写下一节'
+export const planPlaceholder = (text: string) => /^(placeholder|todo|tbd|n\/a|待补充|待填充|待完善|占位|暂无|略)[\s.。…]*$/i.test(text.trim())
+export const PLAN_CONTENT_GUIDANCE = '大纲写主线、转折与结局；细纲落实本章行动、冲突、结果和章末承接。'
 export const PLAN_SAVE_GUIDANCE = '创作计划优先一次保存完整稿。按可用输出余量合并相邻完整小节，截断时缩到一个未保存小节，成功后恢复批量，保留原篇幅，不与待办同轮。新建大纲或细纲只传标题、正文及必要类型和关联，省略planId和版本，不猜值。细纲关联已查看的父大纲及chapterId或future全书章号。修订复用原planId和回执版本，续写已有计划只读需要的尾段，追加用mode=append。' + replacementGuidance
 export const WRITE_SECTION_GUIDANCE = '正文章节需分段时，每轮只生成一次完整写入。新建并确认空章时chapter_write写首组自然段，其余用chapter_append追加到同一章。已有稿件按任务读取需要的范围，局部修改用chapter_edit_range。对非空计划或章节的整体替换必须一次完整、原子写入。' + BATCH_GUIDANCE + PLAN_SAVE_GUIDANCE
 

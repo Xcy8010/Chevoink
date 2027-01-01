@@ -287,7 +287,7 @@ export const actionTools: InkTool[] = [
   inkTool('studio_task_manage', '任务操作', '明确会话。watch 核验后直接跟踪完成通知，不派发。暂停、继续原检查点、补充原话均需本人确认。不能代批。', inspect.omit({ action: true }).extend({
     action: z.enum(['watch', 'pause', 'resume', 'supplement']),
   }), 'confirm', taskOperation),
-  inkTool('studio_delegate', '任务操作', '单一委派直接交办，省略 instruction 以保留整段原话，不截去句首。只在复合请求选完整分句时填。当前会话用 current=true，无需查询功能目录。把用户指定的原文及本轮已选原件交给指定写作会话，处理已有作品资料初始化、创作、角色、章节、修改、复查等。仅完善原书时先核对所指作品和缺项，不另建书或默认写章。先给本人确认，使用创作区额度。', workflow, 'confirm', async (ctx, { mode, fresh, instruction = ctx.action.text, ...params }) => {
+  inkTool('studio_delegate', '任务操作', '只在用户明确要求交给写作助手时使用。用户要你自己做的任务不要转交。单一委派省略 instruction 以保留整段原话，不截去句首。只在复合请求选完整分句时填。当前会话用 current=true，无需查询功能目录。把用户指定的原文及本轮已选原件交给指定写作会话，处理已有作品资料初始化、创作、角色、章节、修改、复查等。仅完善原书时先核对所指作品和缺项，不另建书或默认写章。先给本人确认，使用创作区额度。', workflow, 'confirm', async (ctx, { mode, fresh, instruction = ctx.action.text, ...params }) => {
     if (!canForward(ctx) || !authorizedInstruction(ctx.action.text, instruction, ctx.entry, 'delegate')) return failed('请仅选择用户允许转交的完整原文分句')
     const selected = await destinationFor(ctx, params, fresh, instruction)
     if (!selected) return expired()
@@ -336,7 +336,7 @@ export const actionTools: InkTool[] = [
     if (!('book' in result)) return expired()
     return receipt(renameBookReceipt(ctx.entry, result), true, { renamed: result.kind === 'renamed', title: result.book.title })
   }),
-  inkTool('novel_initialize', '作品管理', '仅用于新书。已有作品（含上轮刚建）先核实原书现状，用 studio_delegate 在原书补缺，保留有效书名、简介和分类标签，不默认写章或追问世界观。封面区分缺失、候选、应用，生图单独核对授权。新建私有作品并让创作助手按用户原话初始化，可带本轮原件，使用创作额度，需本人确认。', z.strictObject({ title: label.max(80).optional(), instruction }), 'confirm',
+  inkTool('novel_initialize', '作品管理', '仅用于新书。仅作者明确要求写作助手初始化时使用。已有作品（含上轮刚建）先核实原书现状，在原书补缺，保留有效书名、简介和分类标签，不默认写章或追问世界观。封面区分缺失、候选、应用，生图单独核对授权。新建私有作品并让创作助手按用户原话初始化，可带本轮原件，使用创作额度，需本人确认。', z.strictObject({ title: label.max(80).optional(), instruction }), 'confirm',
     (ctx, { title, instruction = ctx.action.text }) => {
       if (!canForward(ctx) || !authorizedInstruction(ctx.action.text, instruction, ctx.entry) || title && (!suppliedTitle(ctx, title) || !instruction.includes(title))) return expired()
       const draft = initialization(instruction, ctx.tx.account.profile!.name, title)

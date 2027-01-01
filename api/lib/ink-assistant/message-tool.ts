@@ -7,21 +7,22 @@ import type { Draft, ToolCall } from './model.js'
 // The model chooses the deliverable. Nothing in the user's prose routes a
 // request, grants authority or supplies the writer with a replacement task.
 const formats = ['table', 'outline', 'text', 'plot'] as const
-export type Composition = { format: typeof formats[number]; constraints?: string[]; more?: string[] }
+export type Composition = { format: typeof formats[number]; constraints?: string[]; more?: { call: string; texts: string[] } }
 const thought = z.string().trim().min(1)
 const messages = z.union([thought, z.array(thought).min(1).max(8)])
+const waitForReply = { type: 'boolean', description: '末条请用户选择、补充或确认时填 true，等回复再做。引用、设问、自问自答不填。' }
 const opening = z.strictObject({
-  format: z.enum(formats).optional(), opening: messages, constraints: z.array(z.string()).optional(),
+  format: z.enum(formats).optional(), opening: messages, constraints: z.array(z.string()).optional(), waitForReply: z.boolean().optional(),
 })
-const comparison = z.strictObject({ opening: messages }).transform(({ opening }) => ({
-  format: 'table' as const, opening, constraints: undefined,
+const comparison = opening.pick({ opening: true, waitForReply: true }).transform(input => ({
+  format: 'table' as const, ...input, constraints: undefined,
 }))
 export const beginLongAnswer = {
   type: 'function' as const, function: {
     name: 'begin_long_answer',
-    description: '长答需要时间时，先简短接住对方要办的事，随后由你自己接着写。原题和材料会保留，选好成品类型就能开始，不用先解题。只调这一个工具，开场消息放在 opening 里。即时答、只要结果、需先查工具时不用。',
+    description: '仅聊天长答、示例或试写。作品内任务由自己用对应工具完成。单独调用，先简短接话，随后按原题和材料自己接着写。需要用户回答先用 assistant_message_send 提问并等待。即时答、只要结果、需先查工具时不用。',
     parameters: { type: 'object', additionalProperties: false, required: ['format', 'opening'],
-      properties: { format: { type: 'string', enum: ['outline', 'text', 'plot'], description: 'outline 按已有设定写大纲，text 其他长答。plot 需要先原创谜底或复杂因果再写故事大纲，可分阶段创作，现在不用先想出答案。核对制表用 compare_materials。' },
+      properties: { waitForReply, format: { type: 'string', enum: ['outline', 'text', 'plot'], description: '聊天示例中，outline 按已有设定写大纲，plot 需先原创谜底或复杂因果再写故事大纲，可分阶段构思。text 其他长答。核对制表用 compare_materials。' },
         opening: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', minLength: 1 },
           description: '给对方的简短开场，每项是你独立发的一条。先说要办的事。有另一点值得说就另发，别把材料、流程和结论塞进来。不为分条而加话。' },
         constraints: { type: 'array', items: { type: 'string' }, description: '容易遗漏的硬条件，可直接摘录用户本条的原词，包括范围、频率、否定。无需复述给用户，不填方案。' } } },
@@ -34,9 +35,9 @@ const { opening: start, format, constraints } = beginLongAnswer.function.paramet
 export const beginWithDraft = {
   type: 'function' as const, function: {
     name: beginLongAnswer.function.name,
-    description: '长稿需要等时，按本条要求先接话。改写正文只填 opening 即可，原稿和本条要求会自动交给你接着写。无需先通读核对。闲聊、立即可答或只要成稿直接答。',
+    description: '在聊天中改写用户提供的长稿，只填 opening 接话即可，原稿和本条要求会自动交给你接着写。作品内任务由自己用对应工具完成。闲聊、立即可答或只要成稿直接答。',
     parameters: { type: 'object', additionalProperties: false, required: ['opening'],
-      properties: { opening: start, format, constraints } },
+      properties: { opening: start, waitForReply, format, constraints } },
   },
 }
 
@@ -45,7 +46,7 @@ export const compareMaterials = {
     name: 'compare_materials',
     description: '把用户已写在消息里或附上的多份材料按原文对照制表。自动带入原题、引文和附件。简短接话，可以另提一处值得核对的细节，别先断定谁有问题。随后继续核查，按原题给引文、表格或时间线。单独调用，不另开长答。只要结果时直接交表。',
     parameters: { type: 'object', additionalProperties: false, required: ['opening'],
-      properties: { opening: beginLongAnswer.function.parameters.properties.opening } },
+      properties: { opening: beginLongAnswer.function.parameters.properties.opening, waitForReply } },
   },
 }
 
@@ -126,42 +127,44 @@ export const storyLeadIn = {
 }
 
 export function openingCalls(draft: Draft, calls: ToolCall[]): { draft: Draft; calls: ToolCall[] } {
-  const call = calls[0]
-  if (calls.length !== 1) return { draft, calls }
+  const call = calls.find(c => c.function.name === beginLongAnswer.function.name || c.function.name === compareMaterials.function.name)
+  if (!call) return { draft, calls }
   const name = call.function.name
-  if (name !== beginLongAnswer.function.name && name !== compareMaterials.function.name ||
-      !draft.tools?.some(t => t.function.name === name) || draft.runtime?.review || draft.runtime?.privateOnly ||
+  if (!draft.tools?.some(t => t.function.name === name) || draft.runtime?.review || draft.runtime?.privateOnly ||
       draft.messages.some(m => m.tool_calls?.length)) return { draft, calls }
   try {
     const schema = name === compareMaterials.function.name ? comparison : opening
     const parsed = schema.safeParse(JSON.parse(call.function.arguments))
-    if (!parsed.success || containsCredential(call.function.arguments)) return { draft, calls }
+    if (!parsed.success || containsCredential(call.function.arguments) || calls.length !== 1 && !parsed.data.waitForReply) return { draft, calls }
     // Only highlight literal spans of the live author message. No generated
     // summary can replace it or confer a permission. These are never speech.
     const [first, ...more] = typeof parsed.data.opening === 'string' ? [parsed.data.opening] : parsed.data.opening
     const author = draft.runtime?.action.text
     const constraints = [...new Set(parsed.data.constraints?.map(s => s.trim()).filter(s => s && author?.includes(s)))]
+    const mode = parsed.data.waitForReply ? { waitForReply: true } : { compose: true }
     return {
-      draft: { ...draft, composition: { format: parsed.data.format ?? 'text', ...(more.length && { more }), ...(constraints.length && { constraints }) } },
-      calls: [{ ...call, function: { name: 'assistant_message_send',
-        arguments: JSON.stringify({ text: first, compose: true }) } }],
+      draft: { ...draft, composition: { format: parsed.data.format ?? 'text',
+        ...(more.length && { more: { call: call.id, texts: more } }), ...(constraints.length && { constraints }) } },
+      calls: calls.map(c => c === call ? { ...call, function: { name: 'assistant_message_send',
+        arguments: JSON.stringify({ text: first, ...mode }) } } : c),
     }
   } catch { /* Keep malformed input on the normal rejected-tool path. */ }
   return { draft, calls }
 }
 
 const quickReply = z.string().trim().min(1).max(80).refine(text => !/[\p{Cc}\p{Cf}]/u.test(text))
-const compositionHelp = '长分析和大纲要继续成稿，可单发 text 并选 compose=true。'
+const compositionHelp = '聊天长分析、示例或试写要继续成稿，可单发 text 并选 compose=true。作品内计划用 plan_read、plan_save。'
 export const assistantMessage = inkTool('assistant_message_send', '对话',
   '向本人发独立消息。查阅、统计、附件、检索、委派、绘图等需要等待时，可在批首先回应需求，再同批用工具。简短接话，另有具体想法可同批另发，别把开场说成长篇。跟着用户指定的细节走，有自己的判断就自然说。新画、改图和换封面按原意分清，生成不等于应用；未交办不说已交办。只补新事实或阻塞，改口接新目标。能立即办完或只要结果免开场。' + compositionHelp +
   '只表态别调工具，直接答一个图库表情贴原气泡，如默契👌、小进展🎉。有话就接细节，正文夹表情是行内。明确要独立表情包才用消息单发。嫌像客服就接回具体话头，说错“你们”改称呼，别揽没犯的错。真生气不玩梗，想安静就收住。' +
-  '有调用时普通正文不可见。进展不填 finish，整轮交付完才在纯消息末条填 finish=true；已发不复读。长文、代码、表格、编号不拆。引用用真实 replyToTurnId，quickReplies 仅发文字，不授权。',
+  '有调用时普通正文不可见。进展不填 finish，整轮交付完才在纯消息末条填 finish=true；已发不复读。长文、代码、表格、编号不拆。引用用真实 replyToTurnId。问用户时末条填 waitForReply=true，停止其他调用。quickReplies 也会等待，仅发文字，不授权。',
   z.strictObject({
+    waitForReply: z.boolean().optional().describe(waitForReply.description),
     compose: z.boolean().optional().describe('先接住需求，再继续长答。此时不填 finish 或 quickReplies。'),
     text: z.string().trim().min(1), finish: z.boolean().optional().describe('仅整项已交付才填 true。不能和 compose 同为 true。'),
     replyToTurnId: z.uuid().optional(), quickReplies: z.array(quickReply).min(1).max(8)
     .refine(items => new Set(items).size === items.length).optional() })
-    .refine(m => !m.compose || !m.finish && !m.quickReplies), 'read',
+    .refine(m => !m.compose || !m.finish), 'read',
   () => ({ status: 'failed', data: { error: 'receipt_required' } }), raw => {
     // Some providers serialize a missing optional list as []. No choices
     // are displayed or granted. Nonempty lists still use the full schema.
@@ -179,13 +182,13 @@ const { properties } = assistantMessage.definition.function.parameters
 // still use the original compose flag, validated by the same journal.
 const initial = assistantMessage.definition.function
 export const firstMessage = { type: 'function' as const, function: { ...initial,
-  description: initial.description!.replace(compositionHelp, '长分析、材料核对和大纲已经发过开场时，不再重复发。'),
+  description: initial.description!.replace(compositionHelp, '长分析、材料核对和聊天示例已经发过开场时，不再重复发。'),
   parameters: { ...initial.parameters, properties: Object.fromEntries(
     Object.entries(properties as object).filter(([name]) => name !== 'compose')
       .map(([name, field]) => [name, name === 'finish' ? { type: 'boolean' } : field])) },
 } }
 export const shortMessage = { type: 'function' as const, function: { ...assistantMessage.definition.function,
-  description: '批首简短接限制或细节，可连发，新画≠改图≠换封面。只要结果免开场。长答compose免finish。表态直答。进展不填 finish，末条finish=true。',
+  description: '批首接限制或细节，新画≠改图≠换封面。表态或只要结果免开场。长答compose。进展不填 finish。提问waitForReply=true。',
   parameters: { ...assistantMessage.definition.function.parameters,
-    properties: { ...properties as object, compose: { type: 'boolean' }, finish: { type: 'boolean' }, replyToTurnId: { type: 'string', format: 'uuid' } } },
+    properties: { ...properties as object, waitForReply: { type: 'boolean' }, compose: { type: 'boolean' }, finish: { type: 'boolean' }, replyToTurnId: { type: 'string', format: 'uuid' } } },
 } }

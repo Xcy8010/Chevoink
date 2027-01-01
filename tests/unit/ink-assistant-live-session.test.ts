@@ -40,6 +40,19 @@ beforeEach(() => {
 afterEach(() => { closeConfigurationStreams(); vi.useRealTimers() })
 
 describe('private configuration updates', () => {
+  it('delivers a plan invalidation to the author only without including the plan or overwriting other book hints', async () => {
+    const author = connect(), other = connect({ ...login, userId: 'other' })
+    const changed = { novelId: 'book', planSaved: true as const, title: '私密题名', content: '未发布正文' }
+    notifyInkStudioCommitted('author', changed)
+    notifyInkStudioCommitted('author', changed)
+    notifyInkStudioCommitted('author', { novelId: 'book' })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(other.write).not.toHaveBeenCalled()
+    expect(author.write.mock.calls.map(([frame]) => JSON.parse(frame.split('\n')[1].slice(6)))).toEqual([
+      { id: expect.any(String), novelId: 'book', planSaved: true }, { id: expect.any(String), novelId: 'book' },
+    ])
+  })
+
   it('checks the original device and version again on every batch, isolating revoked tabs and accounts', async () => {
     const first = connect(), second = connect()
     const other = connect({ ...login, userId: 'other' })

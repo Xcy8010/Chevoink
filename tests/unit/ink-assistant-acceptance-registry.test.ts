@@ -45,6 +45,7 @@ const registered = [
   ['任务操作', 'studio_withdraw', 'confirm'], ['设备设置', 'device_settings_cancel', 'write'],
   ['设备设置', 'device_settings_get', 'read'], ['设备设置', 'device_settings_apply', 'write'],
   ['对话', 'assistant_message_send', 'read'],
+  ['作品阅读', 'plan_read', 'read'], ['作品计划', 'plan_save', 'write'],
 ] as const
 const actions = { watch: 'write', pause: 'confirm', resume: 'confirm', supplement: 'confirm' }
 

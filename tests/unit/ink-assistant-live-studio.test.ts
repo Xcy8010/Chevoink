@@ -3,7 +3,7 @@ import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useLiveConfiguration } from '@/app/live-configuration'
-import { listenInkStudio, publishInkStudio, wakeInkConversation } from '@/features/ink-assistant/ink-studio-sync'
+import { listenInkStudio, observeInkPlanWrites, publishInkStudio, wakeInkConversation } from '@/features/ink-assistant/ink-studio-sync'
 import { newerBookTitle, newerTaskTitles } from '@/features/ink-assistant/ink-studio-titles'
 import { useAgentStore } from '@/features/studio/agent/agentStore'
 import type { AgentSession, Novel } from '../../shared/contracts'
@@ -50,6 +50,61 @@ afterEach(() => {
 })
 
 describe('live Studio receipt reconciliation', () => {
+  it('refreshes only the matching open plan folder for local and streamed writes without an Agent session', async () => {
+    const client = isolated()
+    const folder = vi.fn(), otherBook = vi.fn(), otherAccount = vi.fn()
+    const stop = observeInkPlanWrites(client, account, 'n', folder)
+    disposers.push(stop, observeInkPlanWrites(client, account, 'other', otherBook),
+      observeInkPlanWrites(client, 'other', 'n', otherAccount))
+    const quiet = [observe(client, sessionKey), observe(client, booksKey), observe(client, queueKey),
+      observe(client, ['studio', 'n']), observe(client, ['studio-chapter', 'n', 'chapter'])]
+    const notify = listen(client)
+    const saved = { text: '', planSaved: { novelId: 'n' } }
+    expect(publishInkStudio(client, 'other', 'wrong-owner', saved)).toBe(false)
+    expect(publishInkStudio(client, account, 'failed', { text: '', failure: 'refused' })).toBe(false)
+    notify('malformed', { planSaved: true })
+    notify('invalid', { planSaved: 'n', novelId: 'n' })
+    notify('path', { planSaved: true, novelId: '../n' })
+    await tick()
+    expect(folder).not.toHaveBeenCalled()
+    expect(publishInkStudio(client, account, 'command', saved)).toBe(true)
+    notify('commit', { planSaved: true, novelId: 'n' })
+    await tick()
+    expect(folder).toHaveBeenCalledOnce()
+    publishInkStudio(client, account, 'command', saved)
+    notify('commit', { planSaved: true, novelId: 'n' })
+    await tick()
+    expect(folder).toHaveBeenCalledOnce()
+    notify('another', { planSaved: true, novelId: 'n' })
+    await tick()
+    expect(folder).toHaveBeenCalledTimes(2)
+    stop()
+    notify('closed', { planSaved: true, novelId: 'n' })
+    await tick()
+    expect(folder).toHaveBeenCalledTimes(2)
+    for (const read of [otherBook, otherAccount, ...quiet]) expect(read).not.toHaveBeenCalled()
+  })
+
+  it('drains a plan-only burst queued during a slow earlier refresh, dropping it on logout', async () => {
+    const client = isolated()
+    const folder = vi.fn()
+    disposers.push(observeInkPlanWrites(client, account, 'n', folder))
+    let finish!: (result: string) => void
+    observe(client, queueKey, vi.fn(() => new Promise<string>(resolve => { finish = resolve })))
+    const notify = listen(client)
+    notify('queue')
+    await tick()
+    notify('one', { planSaved: true, novelId: 'n' })
+    notify('two', { planSaved: true, novelId: 'n' })
+    finish('updated')
+    await tick()
+    expect(folder).toHaveBeenCalledOnce()
+    notify('old', { planSaved: true, novelId: 'n' })
+    listen(client, 'other')
+    await tick()
+    expect(folder).toHaveBeenCalledOnce()
+  })
+
   it('coalesces 500 mixed, duplicate and reversed signals without reading any manuscript or unrelated active conversation', async () => {
     const client = isolated()
     const recent = observe(client, sessionKey)
@@ -210,6 +265,13 @@ describe('live Studio receipt reconciliation', () => {
     await tick()
     expect(target).toHaveBeenCalledOnce()
     expect(records[1]).not.toContain('私密标题')
+    const folder = vi.fn(), privateFolder = vi.fn()
+    disposers.push(observeInkPlanWrites(b, account, 'n', folder), observeInkPlanWrites(other, 'other', 'n', privateFolder))
+    publishInkStudio(a, account, 'cmd-3', { text: '私密计划', planSaved: { novelId: 'n' } })
+    await tick()
+    expect(JSON.parse(records[2])).toEqual({ id: 'cmd-3', novelId: 'n', planSaved: true })
+    expect(folder).toHaveBeenCalledOnce()
+    expect(privateFolder).not.toHaveBeenCalled()
   })
 })
 

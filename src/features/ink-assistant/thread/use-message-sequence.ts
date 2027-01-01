@@ -40,9 +40,8 @@ export function coverQuestionForDraft(snapshot: string | undefined, provisional?
   return provisional?.reply.component?.kind === 'books' ? provisional.id : snapshot
 }
 
-// Server rows are already in their delivery order. Render every committed
-// reply immediately, including bundled receipts, proactive messages and
-// greetings. The reader acknowledges only what the visible surface renders.
+// Keep every committed row available to commands and recovery. Only the
+// live transcript paces bubbles, and only visible keys authorize a receipt.
 export function useMessageSequence(outbox: Outbox, local: ReturnType<Outbox['read']>, history: InkTurn[], view?: InkView): Sequence {
   const id = local.arrival?.id
   const composing = id && local.slots.get(id)?.turn.pending && !view?.turns.some(row => row.id === id) ? id : undefined

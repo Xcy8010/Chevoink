@@ -106,6 +106,8 @@ type CommunitySend = typeof import('./community-send.js')
 type AuthorModel = typeof import('./author-model.js')
 type GlobalMemory = typeof import('./global-memory.js')
 export interface StudioBridge {
+  readPlans?(owner: string, novelId: string, sessionId?: string): Promise<import('./plan-storage.js').InkStoredPlan[]>
+  savePlan?(owner: string, novelId: string, draft: import('./plan-storage.js').InkPlanDraft, sessionId?: string): Promise<import('../agent/plan-artifacts.js').NovelPlanArtifact>
   contextRefLabels?: typeof import('../agent/context-refs.js').contextRefLabels
   contextRefs?: typeof import('../agent/context-refs.js').resolveContextRefs
   catalog?(owner: string, scope: import('./studio-catalog.js').CatalogScope): Promise<import('./studio-catalog.js').CatalogItem[] | null>
@@ -333,6 +335,8 @@ export function studioBridge(db: PrismaClient): StudioBridge {
     },
     profileAvatar: async (owner, input, at) => (await import('./profile-avatar.js')).profileAvatarAction(reader(db), owner, input, at),
     renamePrivateBook: async (owner, novelId, title, expected) => (await import('./book-rename.js')).renamePrivateBook(reader(db), owner, novelId, title, expected),
+    readPlans: async (owner, novelId, sessionId) => (await import('./plan-storage.js')).readPlans(db, owner, novelId, sessionId),
+    savePlan: async (owner, novelId, draft, sessionId) => (await import('./plan-storage.js')).savePlan(db, owner, novelId, draft, sessionId),
     createBlankBook: async (owner, title, approved, genre) => (await import('./blank-book.js')).createBlankBook(reader(db), owner, title, approved, genre),
     communitySend: async (owner, request, context) => (await import('./community-send.js')).runCommunitySend(reader(db), owner, request, context),
     catalog: async (owner, scope) => (await import('./studio-catalog.js')).writingCatalog(reader(db), owner, scope),

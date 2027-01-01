@@ -26,7 +26,7 @@ const field = { type: 'string', minLength: 1, maxLength: 160 }
 export const studioDiscovery: OpenAIToolDefinition = {
   type: 'function', function: {
     name: 'ink_studio',
-    description: 'catalog 分页查写作助手功能与权限。prepare 仅附交办确认按钮，用户点击才排队，未执行。区分角色、章节、作品、会话，不能改私人助理或账号。',
+    description: 'catalog 分页查写作助手功能与权限。用户明确要求转交时才用 prepare，仅附交办确认按钮，用户点击才排队，未执行。区分角色、章节、作品、会话，不能改私人助理或账号。',
     parameters: { type: 'object', additionalProperties: false, required: ['action'], properties: {
       action: { type: 'string', enum: actions }, mode: { type: 'string', enum: modes },
       keyword: { ...field, description: 'catalog 可填中文词或工具名。prepare 必填可交办英文工具名及本人指定的 book、session 或 current=true 当前选择。' },

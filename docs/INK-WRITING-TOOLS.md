@@ -1,8 +1,12 @@
 # 小墨与写作 Agent 工具核对表 / Writing tool inventory
 
-小墨交办的写作任务沿用写作 Agent 的工具、审批和执行记录。下表记录 [注册表](../api/lib/agent/tools/registry.ts) 的 136 项声明。它给出每种模式的权限上限。某一次实际请求还要核对作品归属、会话设置、账号功能、目标、原始授权、执行租约与版本。
+小墨默认自己处理作品计划。小墨的原生工具 `plan_read` 和 `plan_save` 直接读写本人作品的「计划」文件夹。大纲保留主线、转折与结局，细纲绑定已读的父大纲及目标章节，修订前需要核对完整版本。用户只要求讨论、试写给看或明确不保存时，在聊天中回答。缺权限时不能改为自动委派。
 
-Writing tasks use the Agent's tool definitions, approvals and execution receipts. This table lists all 136 registered tools. Each invocation is further limited by ownership, session policy, feature availability, the original request, target, lease and revision.
+只有作者明确要求转交时，小墨才准备交办。小墨交办的写作任务沿用写作 Agent 的工具、审批和执行记录。下表记录 [注册表](../api/lib/agent/tools/registry.ts) 的 136 项声明。它给出每种模式的权限上限。某一次实际请求还要核对作品归属、会话设置、账号功能、目标、原始授权、执行租约与版本。
+
+Xiaomo can read and save outlines and chapter plans directly in the author's plan folder. This path uses no writing Agent queue or model call. Handoffs require an explicit request from the author.
+
+Delegated writing tasks use the Agent's tool definitions, approvals and execution receipts. This table lists all 136 registered tools. Each invocation is further limited by ownership, session policy, feature availability, the original request, target, lease and revision.
 
 小墨通过 [原生目录](../api/lib/ink-assistant/tool-loop.ts) 发现自己的工具，通过 [写作目录](../api/lib/ink-assistant/studio-tools.ts) 分页查询写作能力。目录展示范围取决于模式和目标会话。可交办的条目允许准备确认卡，作者确认后由写作 Agent 选择具体工具。查询目录、生成卡片、排队、工具执行和结果回传各有独立证据。
 

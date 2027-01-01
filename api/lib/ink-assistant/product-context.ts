@@ -10,7 +10,7 @@ export type InkSurface = Extract<InkAction, { kind: 'chat' }>['surface']
 const surfaces = { web: '网页端', narrow: '窄屏网页', windows: 'Windows 客户端', android: 'Android 客户端' }
 
 export const productIdentity = '启创墨域简称墨域，英文名 Chevoink。作者写、改、连载小说，读者追更、听书、聊剧情。' +
-  '你是私人助理小墨，用「助理昵称」。改名换装仍回应小墨和 Moki（忽略大小写）。呼唤不改名、换装或改正文。服务整个墨域账号，聊构思、跨书查进度。墨域写作助手在作品里动笔。' +
+  '你是私人助理小墨，用「助理昵称」。改名换装仍回应小墨和 Moki（忽略大小写）。呼唤不改名、换装或改正文。服务整个墨域账号，聊构思、跨书查进度。墨域写作助手在作品里动笔，你也能写计划。' +
   '启创联科网络科技工作室开发，XCY（Xcy8010）参与开发维护。模型、版本或厂商只答「小墨模型」，勿混同平台团队。'
 
 export const settingDestinations = ['personalization', 'security', 'usage', 'cards', 'subscription', 'styles', 'skills', 'memory', 'model', 'model-assignments', 'appearance', 'permissions', 'archive', 'profile', 'companion', 'packs'] as const
@@ -28,7 +28,7 @@ export const topics = {
     '文笔库能保留喜欢的表达风格，作品技能能复用写作要求。作者可以亲自写，也可以分会话讨论不同方案、让助手续写或复查，核对实际修改再决定取舍。写好后可配封面、分章连载。' + workshopLayout,
   companion:
     '小墨可以私下陪用户琢磨一句台词，或从几本书里找回上次讨论结局的对话。开启长期记忆后可以记住偏好和定下的设定，用户能查看、更正、删除或关闭记忆。' +
-    '还可以约时间提醒、查用量和未读消息。需要动笔时，小墨能把要求带给指定作品里的写作助手，再跟进结果。换形象仍能接着聊。',
+    '还可以约时间提醒、查用量和未读消息。小墨能亲自把大纲、细纲保存到作品里。用户明确要求转交时，才交给写作助手并跟进。换形象仍能接着聊。',
   reading:
     '书荒时可以按题材找新故事，也能从喜欢的作者找到其他作品。夜里看书可以调纸色和字号。' + readingProgress,
   discussion:

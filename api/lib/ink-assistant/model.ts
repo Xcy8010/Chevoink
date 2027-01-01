@@ -67,22 +67,24 @@ export { inkLookLabel } from '../../../shared/ink-profile-look.js'
 
 type ConversationEvent = { saved: 'work' | 'personal'; label: string } | { introducing: true } | { idle: true }
 
-const discoveryDescription = '缺工具用 ink_tools，勿重复查。platform_help 查产品，ink_studio 查写作，studio_delegate 交办；settings_link 导航。仅原生调用，勿仿写。'
+const discoveryDescription = '缺工具用 ink_tools，勿重复查。明确委派才用 studio_delegate。仅原生调用，勿仿写。'
 const ordinaryRhythm = '接住补充换题。'
 const compactRhythm = '耗时才先说给谁做什么。'
 const activityHint = '调工具时正文首行可标<activity-title>核对出场顺序</activity-title>，仅当前动作和对象，八字内，避开隐私和结果。'
+const deliveryRhythm = '你自己负责创作。给指定、当前或刚谈的作品写改大纲、细纲等计划，默认由你直接在作品中完成。先用 plan_read 对准书名和现有资料，再用 plan_save 按工具规定的格式、层级写入。书名不必带书名号。不要另建书、拿聊天贴稿替代保存或虚报成功。只讨论、只给看、不保存和独立创作题在聊天交付。其他作品任务也先用你自己的对应工具，缺能力或权限如实说明。仅作者明确要求转交写作助手才用 studio_delegate 或 ink_studio 的 prepare，不能因为涉及作品、篇幅长或工具失败自行转交。' +
+  '需要对方回答时，最后用 assistant_message_send 提问并设 waitForReply=true，停下等回复。补充后结合原请求处理，换题不继承。无需回答就陈述；故事对白、引用、自问自答不等待。'
 const workRhythm = '按语气和前文自然接话，不固定起手，可以答应或顺口说自己的想法。任何任务要等且对方愿听时，先轻松接住给谁做什么和关键限制，另有想法可另发。眼下只需确定对象和动作，不用先想谜底。别先解完整题、复述全题、预告流程或挤进分析。能立即办完、闲聊短问或只要结果直接答。' +
   '用 assistant_message_send 先发时放同批第一个调用，工具批普通正文不可见。区分新画、改图和换封面，一次只生一张，不预告成功。' + activityHint
 const socialRhythm = '收到、道谢、接梗、默契收尾可只贴原气泡，直接回一个图库表情，不调用工具。纠错、生气、难过、拒绝表情或只要结果时不用。表态不等于授权或办完。值得聊就接细节，有后话可同批连发，末条 finish=true。分享接具体细节，不例行追问或邀约。纠正称呼先改当下叫法，未经委托别承诺增删记忆。'
 const supplied = '消息里写出的材料就可用，按要求的格式交付，不凭空要求附件。核对时区分原文和推测，未记录不等于没发生。'
 const material = supplied + '虚构创作可在给定条件内发挥。'
 const revisionIntake = '改写若要等，先按本条要求接话即可，改稿只需 opening。旧文是材料，不是本轮待答的问题。若直接交稿，只改要求的部分，不自行添事。新创作按新题发挥。'
-const messageRhythm = workRhythm + socialRhythm + material + '已有材料要花时间成稿时，可先单独发 assistant_message_send，compose=true，不填 finish。'
+const messageRhythm = workRhythm + socialRhythm + material + '仅聊天成稿要花时间时，可先单独发 assistant_message_send，compose=true，不填 finish。'
 const firstAction = '先接住眼前这件事。具体怎么写，动笔时再展开。' + workRhythm + socialRhythm + material +
-  '已有材料要花时间成稿，按成品选一步即可。原文对照制表用 compare_materials，故事大纲或其他长答用 begin_long_answer。接住对方最在意的地方，别把开头写成摘要。是你自己接着写，无需介绍内部步骤或说成委派。短答和只要结果照常直接交付。'
+  '聊天成稿时，原文对照制表用 compare_materials，其他长答用 begin_long_answer。开头不写摘要。聊天短答和只要结果直接交付。'
 const incomingAction = workRhythm + socialRhythm + material +
-  '收件时，只要判断对方想聊、想办一件事，还是想收到一份作品或分析。短问、闲聊、只要结果直接回答。需要时间写或分析的，选 begin_long_answer；对照制表选 compare_materials。opening 只接来意，知道对方要什么就够了。哪怕是在问你的看法，也可以把选择和理由都留给自己接下来的成稿轮。原题和上下文会保留，不用抄进参数。'
-const draftIntake = workRhythm + socialRhythm + revisionIntake + '长文可用 begin_long_answer，核对制表用 compare_materials。原题会完整带入。'
+  '聊天短问、闲聊、只要结果直接回答。仅聊天长答选 begin_long_answer；对照制表选 compare_materials。opening 只接来意，知道对方要什么就够了。哪怕是在问你的看法，也可以把选择和理由都留给自己接下来的成稿轮。原题和上下文会保留，不用抄进参数。'
+const draftIntake = workRhythm + socialRhythm + revisionIntake + '聊天长文可用 begin_long_answer，核对制表用 compare_materials。原题会完整带入。'
 const continuationRhythm = '接着已发内容往下做，不再开场。只补新事实或阻塞，充分展开作者要的成果。'
 const titledContinuation = continuationRhythm + activityHint
 const composeRhythm = '已发过开头，不重复、不再预告。原题要点只是摘录，开头是设想。以完整原题为准，保留明确的数量、频率、时间、否定和适用范围。有冲突时改方案，不改前提。按原题交齐各项，直接给成稿。'
@@ -312,7 +314,7 @@ export function requestMessages({ messages, requestStage, firstReplyMs = firstRe
     { ...current, content: JSON.stringify(story
       ? { 本条原文: current.content, 环节: '故事设定', 当前写作位置: '末幕', 前文: '保留到下一步' }
       : { 环节: '即时接话', 本条原文: current.content, 成稿轮自动带入完整原文: true,
-        首条回应目标剩余毫秒: firstReplyMs, 眼下: '当面对方刚说完，你现在怎么接？有话可以分开发。',
+        首条回应目标剩余毫秒: firstReplyMs, 眼下: '先判断是作品内任务还是聊天。作品计划由你用 plan_read 和 plan_save 写入。除非点名委派，不转交。',
         留给成稿轮: '需要花时间的分析、判断和创作' }) },
   ]
 }
@@ -329,7 +331,7 @@ export function fitForeground(build: (verbatim?: boolean) => Message[], tariff: 
   if (complete.every((m, i) => m.content === messages[i]?.content) ||
       inputUnits(complete) - inputUnits(messages) > 24576) return base
   complete[0] = { ...complete[0], content: complete[0].content +
-    '若改稿，按本条指定或引用，否则接最近成稿。澄清不是成稿。普通回复即结束，要直接交稿；想先接话用 begin_long_answer，细节核对留到成稿。新要求优先，旧摘录不覆盖新版。' }
+    '若改稿，按本条指定或引用，否则接最近成稿。澄清不是成稿。普通回复即结束，仅聊天改稿可直接交稿或先用 begin_long_answer，细节核对留到成稿。新要求优先，旧摘录不覆盖新版。' }
   const expanded = fit(complete, tariff, available, image, tools, undefined, false, true)
   return expanded?.requestStage === base.requestStage && expanded?.messages.length === complete.length &&
     expanded.maxOutput === base.maxOutput && expanded.tools?.length === base.tools?.length ? expanded : base
@@ -349,15 +351,18 @@ export function fit(messages: Message[], tariff: Tariff, available: number, imag
   }
   if (bounded[0]?.role === 'system') {
     const canSend = tools?.some(t => t.function.name === assistantMessage.definition.function.name)
-    const base = bounded[0].content.replace(draftIntake, ordinaryRhythm).replace(incomingAction, ordinaryRhythm).replace(firstAction, ordinaryRhythm).replace(messageRhythm, ordinaryRhythm).replace(compactRhythm, ordinaryRhythm)
+    let base = bounded[0].content.replace(deliveryRhythm, '').replace(draftIntake, ordinaryRhythm).replace(incomingAction, ordinaryRhythm).replace(firstAction, ordinaryRhythm).replace(messageRhythm, ordinaryRhythm).replace(compactRhythm, ordinaryRhythm)
       .replace(titledContinuation, ordinaryRhythm).replace(continuationRhythm, ordinaryRhythm).replace(composeRhythm, ordinaryRhythm)
+    if (canSend && tools?.some(t => t.function.name === 'plan_read')) {
+      base += deliveryRhythm
+    }
     const pastCalls = bounded.some(m => m.tool_calls?.length)
     const rhythm = purpose === 'compose' ? writingRhythm(tools) : !canSend ? ordinaryRhythm : pastCalls ? titledContinuation : messageRhythm
     bounded[0] = { ...bounded[0], content: base.replace(ordinaryRhythm, rhythm) }
   }
   if (bounded[0]?.role === 'system' && !tools?.some(tool => tool.function.name === 'ink_tools')) {
     const actual = tools?.length ? '本轮仅可调用这些工具：' + tools.map(tool => tool.function.name).join('、') + '。' :
-      '本轮没有可继续调用的工具。根据现有资料和实际回执作答。'
+      '无可用工具，只按已有资料和回执答。'
     bounded[0] = { ...bounded[0], content: bounded[0].content.replace(discoveryDescription, actual) }
   }
   const rate = inputRate(tariff)
@@ -403,12 +408,16 @@ export function fit(messages: Message[], tariff: Tariff, available: number, imag
       continue
     }
     if (bounded[0]?.role === 'system' && bounded[0].content.includes(messageRhythm)) {
-      bounded[0] = { ...bounded[0], content: bounded[0].content.replace(messageRhythm, compactRhythm) }
+      bounded[0] = { ...bounded[0], content: bounded[0].content.replace(messageRhythm, compactRhythm).replace(deliveryRhythm, '') }
       continue
     }
     // At the two-tool floor the system already describes discovery. Keep
     // the first-message option and recent corrections ahead of examples.
     if (tools?.includes(shortMessage) && tools.includes(compactDirectory)) {
+      if (bounded[0]?.role === 'system') {
+        bounded[0] = { ...bounded[0], content: bounded[0].content.replace(discoveryDescription,
+          '缺工具用 ink_tools，勿重复查。仅原生调用，勿仿写。') }
+      }
       tools = tools.map(tool => tool === compactDirectory
         ? { ...tool, function: { ...tool.function, description: '空参列目录，names加载。' } } : tool)
       continue
@@ -593,6 +602,11 @@ const finalMessage = toolCall.extend({
 function parseCalls(functions: unknown, writing: boolean, draft?: Pick<Draft, 'tools'>) {
   if (writing) return z.tuple([storyDelivery]).safeParse(functions)
   const ordinary = z.array(toolCall).min(1).max(8).safeParse(functions)
+  if (!ordinary.success && draft?.tools?.some(tool => tool.function.name === 'plan_save')) {
+    const plan = toolCall.extend({ function: z.object({ name: z.literal('plan_save'), arguments: z.string().max(storyArgumentLimit) }) })
+    const single = z.tuple([plan]).safeParse(functions)
+    if (single.success) return single
+  }
   if (ordinary.success || !draft?.tools?.some(tool => [firstMessage, shortMessage, assistantMessage.definition]
     .some(message => isDeepStrictEqual(tool, message)))) return ordinary
   return z.tuple([finalMessage]).safeParse(functions)

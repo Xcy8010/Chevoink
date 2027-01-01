@@ -182,6 +182,9 @@ export type RecordEntry = {
   /** Pending turn only. Exact visible payload digest to its committed child ID. */
   sentMessageIds?: Record<string, string>
   modelMessageOf?: string
+  /** A delivered question, distinct from the eventual answer. */
+  replyQuestionId?: string
+  planSaved?: { novelId: string }
   asked?: boolean
   imageQuestion?: ImageQuestion
   // Server-issued, single-turn clarification. Never projected to the client

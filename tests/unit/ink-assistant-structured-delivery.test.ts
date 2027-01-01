@@ -51,11 +51,22 @@ describe('structured assistant conversation delivery', () => {
     await f.adopt()
     const req = chat('这段怎么改？')
     const text = '先看哪一部分？'
-    const options = (quickReplies: string[]) => nativeCall('assistant_message_send', { text, quickReplies })
-    const quote = () => nativeCall('assistant_message_send', { text, replyToTurnId: req.id })
-    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [options(['情节', '对话']), quote(), options(['对话', '情节']),
-      quote(), options(['情节', '对话']), send(text + '🌙')] }).mockResolvedValueOnce(receipt(text))
-    await f.service.execute('a', req)
+    // Exercise delivery identity directly. The model loop now yields at
+    // the first set of options, before it can send a different question.
+    await f.store.control('a', async tx => {
+      const origin = { phase: 'done' as const, epoch: 0, version: tx.account.version, fingerprint: req.id,
+        turn: { id: req.id, at: new Date(f.state.now).toISOString(), message: '这段怎么改？', reply: { text } } }
+      await tx.save(origin)
+      const options = (quickReplies: string[]) => sendConversationalMessage(tx, origin, req.id, randomUUID(), { text, quickReplies }, f.state.now)
+      const quote = () => sendConversationalMessage(tx, origin, req.id, randomUUID(), { text }, f.state.now, origin)
+      await options(['情节', '对话'])
+      await quote()
+      await options(['对话', '情节'])
+      await quote()
+      await options(['情节', '对话'])
+      await sendConversationalMessage(tx, origin, req.id, randomUUID(), { text: text + '🌙' }, f.state.now)
+      await publish(tx, origin, f.state.now)
+    })
     const view = await f.boot().view('a')
     const early = view.turns.filter(t => t.modelMessageOf === req.id)
     expect(early.map(t => t.reply)).toEqual([{ text, quickReplies: ['情节', '对话'] }, { text },

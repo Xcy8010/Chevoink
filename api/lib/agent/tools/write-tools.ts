@@ -1,7 +1,7 @@
 import { repeatedWritePart } from '../write-batch-progress.js'
 import { agentReviewReadbackEnabled } from '../chapter-review-rollout.js'
 import { replacementGuidance } from '../replacement-draft.js'
-import { partialReplacement, PLAN_SAVE_GUIDANCE, writeBatchFields } from '../write-sections.js'
+import { partialReplacement, planPlaceholder, PLAN_CONTENT_GUIDANCE, PLAN_SAVE_GUIDANCE, writeBatchFields } from '../write-sections.js'
 import { memorySaveParameters } from '../memory-tool-parameters.js'
 import { lockNovelActiveScope } from '../../data/novel-write-lock.js'
 import { planMetadataPatchSchema } from '../../../../shared/contracts/novel-plans.js'
@@ -109,7 +109,7 @@ export const planSaveTool = defineTool({
   name: 'plan_save',
   title: '写入计划',
   description:
-    '把内容保存到作品树「计划」文件夹。' + PLAN_SAVE_GUIDANCE + '大纲写主线、转折与结局；细纲落实本章行动、冲突、结果和章末承接。换章使用新目标及标题。回执给出planId及版本，后续按原目标使用。',
+    '把内容保存到作品树「计划」文件夹。' + PLAN_SAVE_GUIDANCE + PLAN_CONTENT_GUIDANCE + '换章使用新目标及标题。回执给出planId及版本，后续按原目标使用。',
   parameters: z.object({
     ...planMetadataPatchSchema.shape,
     ...writeBatchFields,
@@ -332,7 +332,7 @@ export const planSaveTool = defineTool({
     const content = appending && existing && (!sequential || existing.content) ? `${existing.content}\n\n${args.content}` : args.content
     const contentHash = createHash('sha256').update(content).digest('hex')
     const nextContent = args.content.trim()
-    const looksPlaceholder = /^(placeholder|todo|tbd|n\/a|待补充|待填充|待完善|占位|暂无|略)[\s.。…]*$/i.test(nextContent)
+    const looksPlaceholder = planPlaceholder(nextContent)
     const beforeLength = existing?.content.trim().length ?? 0
     if (looksPlaceholder) {
       return {
