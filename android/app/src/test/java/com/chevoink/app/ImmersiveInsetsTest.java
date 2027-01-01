@@ -7,6 +7,49 @@ import static org.junit.Assert.assertFalse;
 import android.content.res.Configuration;
 
 public class ImmersiveInsetsTest {
+    @Test public void foldLayoutUsesTheFullWindowInBothRotations() {
+        assertEquals("regular", ImmersiveModePlugin.foldWindowLayout(712, 800));
+        assertEquals("regular", ImmersiveModePlugin.foldWindowLayout(800, 712));
+        assertEquals("none", ImmersiveModePlugin.foldWindowLayout(346, 802));
+        assertEquals("none", ImmersiveModePlugin.foldWindowLayout(802, 346));
+        assertEquals("compact", ImmersiveModePlugin.foldWindowLayout(466, 678));
+        assertEquals("compact", ImmersiveModePlugin.foldWindowLayout(678, 466));
+        assertEquals("none", ImmersiveModePlugin.foldWindowLayout(800, 1280));
+        assertEquals("none", ImmersiveModePlugin.foldWindowLayout(1280, 800));
+    }
+
+    @Test public void statusRingRequiresAnUnfoldedOrComparableWindow() {
+        assertTrue(ImmersiveModePlugin.foldWindowEligible(784, 870));
+        assertTrue(ImmersiveModePlugin.foldWindowEligible(870, 784));
+        assertTrue(ImmersiveModePlugin.foldWindowEligible(890, 626));
+        assertTrue(ImmersiveModePlugin.foldWindowEligible(600, 480));
+        assertFalse(ImmersiveModePlugin.foldWindowEligible(599, 610));
+        assertFalse(ImmersiveModePlugin.foldWindowEligible(844, 390));
+        assertFalse(ImmersiveModePlugin.foldWindowEligible(626, 890));
+        assertFalse(ImmersiveModePlugin.foldWindowEligible(1024, 820));
+        assertFalse(ImmersiveModePlugin.foldWindowEligible(0, 0));
+    }
+
+    @Test public void invalidSignalLevelsAreNeverAdvertisedAsRealBars() {
+        assertEquals(null, FoldSignals.cellularBars(-1));
+        assertEquals(Integer.valueOf(0), FoldSignals.cellularBars(0));
+        assertEquals(Integer.valueOf(4), FoldSignals.cellularBars(4));
+        assertEquals(null, FoldSignals.cellularBars(5));
+    }
+
+    @Test public void wideCoverInBothRotationsExcludesRegularPhonesAndNarrowFoldCovers() {
+        int[][] covers = {{466, 678}, {421, 616}, {438, 642}, {500, 860}};
+        for (int[] size : covers) {
+            assertTrue(ImmersiveModePlugin.foldWindowEligible(size[0], size[1]));
+            assertTrue(ImmersiveModePlugin.foldWindowEligible(size[1], size[0]));
+        }
+        int[][] phones = {{390, 844}, {412, 890}, {360, 840}, {414, 736}, {375, 667}, {360, 530}};
+        for (int[] size : phones) {
+            assertFalse(ImmersiveModePlugin.foldWindowEligible(size[0], size[1]));
+            assertFalse(ImmersiveModePlugin.foldWindowEligible(size[1], size[0]));
+        }
+    }
+
     @Test public void stableMeasurementPreservesLegacyEnterBeforeLayout() {
         assertEquals(44, ImmersiveInsets.remaining(132, 132, 3f, true));
         assertEquals(0, ImmersiveInsets.remaining(132, 132, 3f, false));

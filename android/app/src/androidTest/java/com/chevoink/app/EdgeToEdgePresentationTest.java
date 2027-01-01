@@ -12,6 +12,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -233,6 +234,84 @@ public class EdgeToEdgePresentationTest {
                 assertSame(insets, layout.applyInsets(insets));
                 assertEquals(0, layout.getPaddingBottom());
             });
+        }
+    }
+
+    @Test public void narrowPhoneRetainsStatusAndInsetsEvenWithAStaleFoldRequest() {
+        try (ActivityScenario<EdgeToEdgeTestActivity> scenario = ActivityScenario.launch(EdgeToEdgeTestActivity.class)) {
+            await(scenario, "fixture loaded", EdgeToEdgePresentationTest::hasLoaded);
+            scenario.onActivity(a -> {
+                android.content.res.Configuration c = a.getResources().getConfiguration();
+                org.junit.Assume.assumeTrue("Run on a regular phone or narrow cover",
+                        Math.min(c.screenWidthDp, c.screenHeightDp) < 480 &&
+                        Math.max(c.screenWidthDp, c.screenHeightDp) > Math.min(c.screenWidthDp, c.screenHeightDp) * 1.85);
+                plugin(a).enableEdgeToEdge(new ResultCall());
+            });
+            await(scenario, "status inset measured", a -> barsVisible(a) && read(a).optInt("top") > 0);
+            scenario.onActivity(a -> {
+                int top = read(a).optInt("top");
+                ResultCall state = new ResultCall(new JSObject().put("enabled", true));
+                plugin(a).setFoldStatus(state);
+                assertFalse(state.result.optBoolean("fold"));
+                assertFalse(state.result.optBoolean("active"));
+                assertTrue(barsVisible(a));
+                assertEquals(top, read(a).optInt("top"));
+                plugin(a).setFoldStatus(new ResultCall(new JSObject().put("enabled", false)));
+                assertEquals(top, read(a).optInt("top"));
+            });
+        }
+    }
+
+    @Test public void foldStatusUsesRealInsetsRestoresBarsAndYieldsToReader() {
+        try (ActivityScenario<EdgeToEdgeTestActivity> scenario = ActivityScenario.launch(EdgeToEdgeTestActivity.class)) {
+            await(scenario, "fixture loaded", EdgeToEdgePresentationTest::hasLoaded);
+            scenario.onActivity(a -> {
+                android.content.res.Configuration c = a.getResources().getConfiguration();
+                org.junit.Assume.assumeTrue("Run on a medium unfolded window",
+                        ImmersiveModePlugin.foldWindowEligible(c.screenWidthDp, c.screenHeightDp));
+                plugin(a).enableEdgeToEdge(new ResultCall());
+            });
+            await(scenario, "both bars present", EdgeToEdgePresentationTest::barsVisible);
+            scenario.onActivity(a -> plugin(a).setFoldStatus(new ResultCall(new JSObject().put("enabled", true))));
+            await(scenario, "only status bar hidden",
+                    a -> !visible(a, WindowInsetsCompat.Type.statusBars()) && visible(a, WindowInsetsCompat.Type.navigationBars()));
+            scenario.moveToState(Lifecycle.State.STARTED);
+            scenario.moveToState(Lifecycle.State.RESUMED);
+            await(scenario, "returning to the fold restores only its side indicator",
+                    a -> !visible(a, WindowInsetsCompat.Type.statusBars()) && visible(a, WindowInsetsCompat.Type.navigationBars()));
+            // Some Android builds restore status visibility after onResume,
+            // with no resize. Reproduce that late show and the WebView's re-entry request.
+            scenario.onActivity(a -> WindowCompat.getInsetsController(a.getWindow(), a.getWindow().getDecorView())
+                    .show(WindowInsetsCompat.Type.statusBars()));
+            await(scenario, "late system restore", EdgeToEdgePresentationTest::barsVisible);
+            scenario.onActivity(a -> plugin(a).setFoldStatus(new ResultCall(new JSObject().put("enabled", true))));
+            await(scenario, "top hidden after re-entry acknowledgement",
+                    a -> !visible(a, WindowInsetsCompat.Type.statusBars()) && visible(a, WindowInsetsCompat.Type.navigationBars()));
+            scenario.onActivity(a -> {
+                ResultCall geometry = new ResultCall();
+                plugin(a).getInsets(geometry);
+                String layout = geometry.result.optString("foldLayout");
+                assertTrue("regular".equals(layout) || "compact".equals(layout));
+                ResultCall state = new ResultCall(new JSObject().put("enabled", true));
+                plugin(a).setFoldStatus(state);
+                assertTrue(state.result.optBoolean("fold"));
+                assertTrue(state.result.optBoolean("active"));
+                assertTrue(state.result.optBoolean("statusBarHidden"));
+                int battery = state.result.optInt("batteryLevel", -1);
+                assertTrue(battery >= 0 && battery <= 100);
+                assertTrue(state.result.has("charging") && state.result.has("transport"));
+                assertTrue(state.result.has("wifiLevel") && state.result.has("cellularLevel"));
+                plugin(a).setFoldStatus(new ResultCall(new JSObject().put("enabled", false)));
+            });
+            await(scenario, "leaving fold restores bars", EdgeToEdgePresentationTest::barsVisible);
+            scenario.onActivity(a -> plugin(a).setFoldStatus(new ResultCall(new JSObject().put("enabled", true))));
+            await(scenario, "status hidden again", a -> !visible(a, WindowInsetsCompat.Type.statusBars()));
+            scenario.onActivity(a -> plugin(a).enter(new ResultCall()));
+            await(scenario, "reader owns both bars", EdgeToEdgePresentationTest::barsHidden);
+            scenario.onActivity(a -> plugin(a).setFoldStatus(new ResultCall(new JSObject().put("enabled", false))));
+            await(scenario, "reader remains immersive", EdgeToEdgePresentationTest::barsHidden);
+            scenario.onActivity(a -> plugin(a).exit(new ResultCall()));
+            await(scenario, "reader exit", EdgeToEdgePresentationTest::barsVisible);
         }
     }
 

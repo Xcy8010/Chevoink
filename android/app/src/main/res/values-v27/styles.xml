@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="BaseAppThemeNoActionBarApi27" parent="BaseAppThemeNoActionBar">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="BaseAppThemeNoActionBarLaunchApi27" parent="BaseAppThemeNoActionBarLaunch">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="BaseAppThemeNoActionBarLaunchApi27Api31" parent="BaseAppThemeNoActionBarLaunchApi27">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/chevoink_splash_icon</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/splashBackground</item>
+    </style>
+</resources>

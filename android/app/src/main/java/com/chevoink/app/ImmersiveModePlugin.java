@@ -48,6 +48,11 @@ public class ImmersiveModePlugin extends Plugin {
     private Window appearanceWindow;
     private BarAppearance desiredAppearance;
     private boolean tabletStatusRequested;
+    private boolean foldStatusRequested;
+    private boolean foldStatusActive;
+    private String cachedFoldLayout;
+    private int foldDecorWidth, foldDecorHeight;
+    private final FoldSignals foldSignals = new FoldSignals();
     private boolean tabletStatusActive;
     private boolean tabletStatusOwned;
     private boolean centerImeRequested;
@@ -67,6 +72,12 @@ public class ImmersiveModePlugin extends Plugin {
         }
     };
     private final ViewTreeObserver.OnGlobalLayoutListener layoutListener = this::publishInsets;
+    private final ViewTreeObserver.OnWindowFocusChangeListener focusListener = focused -> {
+        if (!focused || !foldStatusRequested || presentationPaused || observedDecor == null) return;
+        cachedFoldLayout = null;
+        refreshTabletPresentation(getActivity().getWindow(), true);
+        publishInsets();
+    };
 
     /** Appearance only: never changes bar visibility, decor fitting, cutouts or IME policy. */
     @PluginMethod
@@ -161,6 +172,7 @@ public class ImmersiveModePlugin extends Plugin {
 
     void resetDocumentPresentation() {
         tabletStatusRequested = false;
+        foldStatusRequested = false;
         centerImeRequested = false;
         refreshTabletPresentation(getActivity().getWindow());
         if (fittedState == null && normalState == null) return;
@@ -224,6 +236,7 @@ public class ImmersiveModePlugin extends Plugin {
             observedDecor = window.getDecorView();
             // Capacitor SystemBars and Keyboard keep their own apply-insets listeners.
             observedDecor.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+            observedDecor.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
             edgeLayout().setInsetsObserver(this::onLayoutInsets);
             ViewCompat.requestApplyInsets(observedDecor);
         });
@@ -286,12 +299,55 @@ public class ImmersiveModePlugin extends Plugin {
         return orientation == Configuration.ORIENTATION_LANDSCAPE && smallestWidth >= 600 && width >= 1024;
     }
 
-    private boolean tabletDocumentEligible() {
+    // Use the same stable bounds as the web presentation. A keyboard-shortened
+    // layout must never turn an ordinary tall phone into a wide cover.
+    static boolean foldWindowEligible(int width, int height) {
+        if (width < 380 || width >= 1024) return false;
+        int shortSide = Math.min(width, height);
+        int longSide = Math.max(width, height);
+        if (shortSide >= 600) return width * 100 >= height * 85;
+        return shortSide >= 380 && longSide >= 540 && longSide * 100 >= shortSide * 125
+                && longSide * 100 <= shortSide * (shortSide >= 480 ? 185 : 165);
+    }
+
+    static String foldWindowLayout(int width, int height) {
+        if (!foldWindowEligible(width, height)) return "none";
+        return Math.min(width, height) >= 600 ? "regular" : "compact";
+    }
+
+    private String foldDisplayLayout() {
+        Activity activity = getActivity();
+        if (activity == null || activity.isInMultiWindowMode()) return "none";
+        // Layout and IME callbacks can run several times per frame. Window
+        // metrics are stable until a configuration or window size change.
+        View decor = activity.getWindow().getDecorView();
+        if (cachedFoldLayout == null || foldDecorWidth != decor.getWidth() || foldDecorHeight != decor.getHeight()) {
+            foldDecorWidth = decor.getWidth();
+            foldDecorHeight = decor.getHeight();
+            cachedFoldLayout = measureFoldLayout(activity);
+        }
+        return cachedFoldLayout;
+    }
+
+    @SuppressWarnings("deprecation")
+    private String measureFoldLayout(Activity activity) {
+        float density = activity.getResources().getDisplayMetrics().density;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            android.graphics.Rect bounds = activity.getWindowManager().getCurrentWindowMetrics().getBounds();
+            return foldWindowLayout(Math.round(bounds.width() / density), Math.round(bounds.height() / density));
+        }
+        // Configuration on older releases excludes visible bars. Hiding a bar
+        // must not change eligibility on the next configuration update.
+        android.util.DisplayMetrics display = new android.util.DisplayMetrics();
+        activity.getWindowManager().getDefaultDisplay().getRealMetrics(display);
+        return foldWindowLayout(Math.round(display.widthPixels / density), Math.round(display.heightPixels / density));
+    }
+
+    private Configuration activePresentationWindow() {
         Activity activity = getActivity();
         if (activity == null || activity.isFinishing() || activity.isDestroyed() || presentationPaused
-                || fittedState == null || normalState != null) return false;
-        Configuration config = activity.getResources().getConfiguration();
-        return tabletLandscapeEligible(config.orientation, config.smallestScreenWidthDp, config.screenWidthDp);
+                || fittedState == null || normalState != null) return null;
+        return activity.getResources().getConfiguration();
     }
 
     /** Status-only presentation, separate from the reader's full immersive lease. */
@@ -299,6 +355,15 @@ public class ImmersiveModePlugin extends Plugin {
         getActivity().runOnUiThread(() -> {
             tabletStatusRequested = Boolean.TRUE.equals(call.getBoolean("enabled"));
             refreshTabletPresentation(getActivity().getWindow());
+            call.resolve(readTabletStatus(null));
+        });
+    }
+
+    /** The responsive app shell owns just the top bar. Older web clients never request it. */
+    @PluginMethod public void setFoldStatus(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            foldStatusRequested = Boolean.TRUE.equals(call.getBoolean("enabled"));
+            refreshTabletPresentation(getActivity().getWindow(), foldStatusRequested);
             call.resolve(readTabletStatus(null));
         });
     }
@@ -313,7 +378,13 @@ public class ImmersiveModePlugin extends Plugin {
     }
 
     private void refreshTabletPresentation(Window window) {
-        boolean eligible = tabletDocumentEligible();
+        refreshTabletPresentation(window, false);
+    }
+
+    private void refreshTabletPresentation(Window window, boolean reenter) {
+        Configuration config = activePresentationWindow();
+        boolean eligible = config != null && tabletLandscapeEligible(config.orientation,
+                config.smallestScreenWidthDp, config.screenWidthDp);
         boolean nextOverlay = eligible && centerImeRequested && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
         if (nextOverlay != centerImeOverlay) {
             centerImeOverlay = nextOverlay;
@@ -321,19 +392,44 @@ public class ImmersiveModePlugin extends Plugin {
         }
 
         WindowInsetsCompat current = ViewCompat.getRootWindowInsets(window.getDecorView());
-        boolean nextStatus = eligible && tabletStatusRequested && current != null;
-        if (nextStatus == tabletStatusActive) return;
+        boolean nextFold = foldStatusRequested && config != null && current != null
+                && !"none".equals(foldDisplayLayout());
+        boolean nextStatus = nextFold || (eligible && tabletStatusRequested && current != null);
+        boolean foldChanged = nextFold != foldStatusActive;
+        foldStatusActive = nextFold;
+        if (foldChanged) {
+            if (nextFold) foldSignals.start(getContext(), () -> publishTabletStatus(null));
+            else foldSignals.stop();
+        }
+        if (nextStatus == tabletStatusActive) {
+            // The system can restore its bar after onResume. Reclaim only
+            // on entry/focus, never in response to every inset or user swipe.
+            if (nextFold && reenter && current.isVisible(WindowInsetsCompat.Type.statusBars())) {
+                tabletStatusOwned = true;
+                WindowCompat.getInsetsController(window, window.getDecorView()).hide(WindowInsetsCompat.Type.statusBars());
+                ViewCompat.requestApplyInsets(window.getDecorView());
+            }
+            if (foldChanged) {
+                tabletTransport = readTabletTransport();
+                publishTabletStatus(current);
+            }
+            return;
+        }
         tabletStatusActive = nextStatus;
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
         if (nextStatus) {
-            // Only restore visibility that this feature actually changed.
-            tabletStatusOwned = current.isVisible(WindowInsetsCompat.Type.statusBars());
+            // A quick pause/resume can still report the hidden frame from
+            // before show(). Cancel that pending show for a new fold request.
+            tabletStatusOwned = nextFold || current.isVisible(WindowInsetsCompat.Type.statusBars());
             try {
                 startTabletStatusObservation();
                 if (tabletStatusOwned) controller.hide(WindowInsetsCompat.Type.statusBars());
             } catch (RuntimeException error) {
                 Log.e("ImmersiveMode", "Tablet status observation unavailable", error);
                 tabletStatusRequested = false;
+                foldStatusRequested = false;
+                foldStatusActive = false;
+                foldSignals.stop();
                 tabletStatusActive = false;
                 tabletStatusOwned = false;
                 stopTabletStatusObservation();
@@ -405,6 +501,7 @@ public class ImmersiveModePlugin extends Plugin {
     }
 
     private String readTabletTransport() {
+        if (foldStatusActive) foldSignals.updateWifi(null);
         if (tabletConnectivity == null) return "unknown";
         Network active = tabletConnectivity.getActiveNetwork();
         if (active == null) return "offline";
@@ -414,6 +511,7 @@ public class ImmersiveModePlugin extends Plugin {
         boolean cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
         boolean ethernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
         if ((wifi ? 1 : 0) + (cellular ? 1 : 0) + (ethernet ? 1 : 0) > 1) return "unknown";
+        if (foldStatusActive && wifi) foldSignals.updateWifi(caps);
         return wifi ? "wifi" : cellular ? "cellular" : ethernet ? "ethernet" : "other";
     }
 
@@ -426,6 +524,11 @@ public class ImmersiveModePlugin extends Plugin {
         status.put("batteryLevel", tabletBatteryLevel != null ? tabletBatteryLevel : JSONObject.NULL);
         status.put("charging", tabletCharging != null ? tabletCharging : JSONObject.NULL);
         status.put("transport", tabletStatusActive ? tabletTransport : "unknown");
+        if (foldStatusActive) {
+            status.put("fold", true);
+            status.put("cellularLevel", foldSignals.cellular() == null ? JSONObject.NULL : foldSignals.cellular());
+            status.put("wifiLevel", foldSignals.wifi() == null ? JSONObject.NULL : foldSignals.wifi());
+        }
         return status;
     }
 
@@ -442,7 +545,7 @@ public class ImmersiveModePlugin extends Plugin {
     private void onLayoutInsets(WindowInsetsCompat insets) {
         // Normal phone, reader and other pages continue to use the original
         // global-layout observer; only the tablet features need this channel.
-        if (!tabletStatusRequested && !tabletStatusActive && !centerImeRequested && !centerImeOverlay) return;
+        if (!tabletStatusRequested && !foldStatusRequested && !tabletStatusActive && !centerImeRequested && !centerImeOverlay) return;
         if (getActivity() == null || getActivity().isDestroyed()) return;
         refreshTabletPresentation(getActivity().getWindow());
         publishTabletStatus(insets);
@@ -513,6 +616,9 @@ public class ImmersiveModePlugin extends Plugin {
         result.put("bottom", ImmersiveInsets.remaining(safe.bottom, bottomSpace, density, stableMeasurement));
         result.put("immersive", immersive);
         result.put("edgeToEdge", fittedState != null);
+        // Report the window class even before status-bar ownership is requested.
+        // A landscape cutout can make the WebView narrower than the display.
+        result.put("foldLayout", foldDisplayLayout());
         result.put("measurement", stableMeasurement ? "stable" : "remaining");
         int ime = insets == null ? 0 : insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
         result.put("studioCenterImeOverlay", centerImeOverlay);
@@ -614,10 +720,11 @@ public class ImmersiveModePlugin extends Plugin {
     }
 
     private void refreshWindowPresentation() {
+        cachedFoldLayout = null;
         Window window = getActivity().getWindow();
         if (normalState != null) applyImmersive(window);
         else ViewCompat.requestApplyInsets(window.getDecorView());
-        refreshTabletPresentation(window);
+        refreshTabletPresentation(window, true);
         scheduleAppearanceRefresh();
     }
 
@@ -625,6 +732,7 @@ public class ImmersiveModePlugin extends Plugin {
     protected void handleOnDestroy() {
         if (observedDecor != null && observedDecor.getViewTreeObserver().isAlive()) {
             observedDecor.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+            observedDecor.getViewTreeObserver().removeOnWindowFocusChangeListener(focusListener);
         }
         observedDecor = null;
         edgeLayout().setInsetsObserver(null);
