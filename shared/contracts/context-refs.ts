@@ -16,7 +16,7 @@ export const contextRefsSchema = z.array(contextRefSchema).min(1).max(12).refine
   refs.filter(r => r.kind === 'skill').length <= 3 &&
   refs.every(r => (r.start === undefined) === (r.end === undefined) &&
     (r.start === undefined || r.start < r.end!) &&
-    (r.kind === 'web' ? r.id === 'web' && !r.version && !r.novelId && r.start !== undefined :
+    (r.kind === 'web' ? !r.version && !r.novelId && (r.start === undefined ? r.id === 'web-task' : r.id === 'web') :
       r.kind === 'create_skill' || r.kind === 'create_style' ? r.id === r.kind && !r.version && r.start === undefined :
       !!r.version && (r.start === undefined || ['chapter', 'memory', 'plan', 'catalog'].includes(r.kind)))))
 export const contextRefQuery = z.strictObject({
@@ -38,7 +38,7 @@ export function validOffset(text: string, at: number) {
 export function validContextRefs(text: string, refs: ContextRef[]) {
   if (!contextRefsSchema.safeParse(refs).success || refs.some(r => !validOffset(text, r.offset))) return false
   const web = refs.find(r => r.kind === 'web')
-  if (!web) return true
+  if (!web || web.id === 'web-task') return true
   const { start, end } = web
   return start !== undefined && end !== undefined && validOffset(text, start) && validOffset(text, end) &&
     publicWebQuestionSchema.safeParse(text.slice(start, end)).success &&

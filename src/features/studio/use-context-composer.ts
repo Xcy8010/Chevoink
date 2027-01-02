@@ -2,9 +2,9 @@ import {useLayoutEffect,useState,useRef,type KeyboardEvent} from 'react'
 import type {ContextRefOption} from '../../../shared/contracts/context-refs'
 import type {ComposerReference} from './agent/agentStore'
 import {atomText,positions,replaceSpan,selectedSpan,restoreSpan,type Span,type ComposerField} from './composer-atoms'
-import {contextChip,querySelection,prepareContext,type SearchSelection,type ContextDocument} from './composer-context'
+import {contextChip,type ContextDocument} from './composer-context'
 
-type Snapshot = {doc:ContextDocument;span:Span;search:SearchSelection|null}
+type Snapshot = {doc:ContextDocument;span:Span}
 type Change = {before:Snapshot;after:Snapshot}
 type Menu = {scope:string;initial:Snapshot;section:string;prefix:string;suffix:string}
 const same=(a:ContextDocument,b:ContextDocument)=>a.draft===b.draft && a.references.length===b.references.length &&
@@ -16,32 +16,27 @@ export function useContextComposer({scope,doc,getField,write,warn,locked,binding
 }){
   const [storedMenu,setMenu]=useState<Menu|null>(null)
   const menu=storedMenu?.scope===scope?storedMenu:null
-  const [pendingConfirm,setConfirm]=useState<{scope:string;binding:string;question:string;doc:ContextDocument;send:()=>void}|null>(null)
-  const confirm=pendingConfirm?.scope===scope&&pendingConfirm.binding===binding?pendingConfirm:null
   const panel=useRef<HTMLDivElement>(null)
   const caret=useRef<Span>()
-  const range=useRef<SearchSelection|null>(null)
   const undo=useRef<Change[]>([])
   const redo=useRef<Change[]>([])
   const text=atomText(doc)
   const span=()=>{const input=getField();return input?selectedSpan(input,text.length):{start:text.length,end:text.length}}
-  const current=():Snapshot=>({doc,span:span(),search:range.current})
-  function close(){setMenu(null);setConfirm(null)}
+  const current=():Snapshot=>({doc,span:span()})
+  function close(){setMenu(null)}
   function reset(){
     close()
     undo.current=[]
     redo.current=[]
-    range.current=null
     caret.current=undefined
   }
   useLayoutEffect(reset,[scope])
-  useLayoutEffect(()=>{setConfirm(null)},[binding])
+  useLayoutEffect(()=>{setMenu(null)},[binding])
   useLayoutEffect(()=>{
     if(locked)close()
-    if(confirm&&!same(confirm.doc,doc))setConfirm(null)
     const field=getField()
     if(caret.current&&field&&!locked){restoreSpan(field,caret.current);caret.current=undefined}
-  },[locked,confirm,doc,getField])
+  },[locked,doc,getField])
   const valid=menu && text.startsWith(menu.prefix)&&text.endsWith(menu.suffix)&&text.length>=menu.prefix.length+menu.suffix.length
   const edited=menu&&!same(menu.initial.doc,doc)
   const query=menu&&valid&&edited?text.slice(menu.prefix.length,text.length-menu.suffix.length):''
@@ -49,7 +44,7 @@ export function useContextComposer({scope,doc,getField,write,warn,locked,binding
     if(menu&&(!valid||edited&&menu.section==='emoji')) setMenu(null)
   },[menu,valid,edited])
   useLayoutEffect(()=>{
-    if(!menu&&!confirm)return
+    if(!menu)return
     const outside=(event:PointerEvent)=>{
       if(event.composedPath().some(n=>n===panel.current||n===getField()||n instanceof HTMLElement&&n.hasAttribute('data-context-trigger')))return
       close()
@@ -59,7 +54,6 @@ export function useContextComposer({scope,doc,getField,write,warn,locked,binding
   })
   function open(selection=span(),section=''){
     if(locked)return
-    setConfirm(null)
     const field=getField()
     if(field)restoreSpan(field,selection)
     setMenu({scope,initial:{...current(),span:selection},prefix:text.slice(0,selection.start),suffix:text.slice(selection.end),section})
@@ -67,7 +61,6 @@ export function useContextComposer({scope,doc,getField,write,warn,locked,binding
   function apply(next:Snapshot){
     close()
     caret.current=next.span
-    range.current=next.search
     write(next.doc)
   }
   function commit(before:Snapshot,after:Snapshot){
@@ -107,29 +100,27 @@ export function useContextComposer({scope,doc,getField,write,warn,locked,binding
     const web=kind==='web'
     const replace=web?{start:before.span.start,end:before.span.start}:before.span
     const {draft,references,caret:position}=replaceSpan(before.doc,replace,ref)
-    const search=web?querySelection(before.doc,before.span):before.search
-    commit(before,{doc:{draft,references},span:{start:position,end:position},search})
+    commit(before,{doc:{draft,references},span:{start:position,end:position}})
   }
   function emoji(glyph:string){
     if(!menu||!valid||locked)return
     const before=menu.initial
     const {draft,references,caret:at}=replaceSpan(before.doc,before.span,glyph)
     if(draft.length>4000)return warn('消息不能超过 4000 字。')
-    const after={doc:{draft,references},span:{start:at,end:at},search:before.search}
+    const after={doc:{draft,references},span:{start:at,end:at}}
     const raw=atomText(after.doc)
     commit(before,after)
     setMenu({...menu,initial:after,prefix:raw.slice(0,at),suffix:raw.slice(at)})
   }
   function replaceText(text:string,selection:Span){
     const {draft,references,caret:at}=replaceSpan(doc,selection,text)
-    commit(current(),{doc:{draft,references},span:{start:at,end:at},search:range.current})
+    commit(current(),{doc:{draft,references},span:{start:at,end:at}})
   }
   function command(option:ContextRefOption,selection:Span){
     const before=current()
     const preceding=positions(doc).filter(a=>a.item.offset<=selection.start).length
     const {draft,references,caret:at}=replaceSpan(doc,{start:selection.start+preceding,end:selection.end+preceding},contextChip(option))
-    const search={before:draft.slice(0,selection.start),after:draft.slice(selection.start)}
-    commit(before,{doc:{draft,references},span:{start:at,end:at},search})
+    commit(before,{doc:{draft,references},span:{start:at,end:at}})
   }
   function remove(id:string){
     const atom=positions(doc).find(a=>a.item.id===id)
@@ -138,37 +129,17 @@ export function useContextComposer({scope,doc,getField,write,warn,locked,binding
   }
   function erase(selection:Span){
     const {draft,references,caret:at}=replaceSpan(doc,selection,'')
-    commit(current(),{doc:{draft,references},span:{start:at,end:at},search:range.current})
-  }
-  function bindSearch(){
-    const selection=span()
-    if(selection.start===selection.end)return warn('先选中允许公开检索的文字，再点联网思考。')
-    const next=querySelection(doc,selection)
-    if(!next)return warn('公开检索词中不能包含引用。')
-    range.current=next
-    warn('已选定公开检索范围，发送时请核对原文。')
-  }
-  function authorize(send:()=>void){
-    const data=prepareContext(doc,range.current)
-    if('error' in data){warn(data.error);return false}
-    if(!data.question)return true
-    setConfirm({scope,binding,question:data.question,doc,send})
-    return false
-  }
-  function approve(){
-    if(!confirm||locked||!same(confirm.doc,doc))return
-    setConfirm(null)
-    confirm.send()
+    commit(current(),{doc:{draft,references},span:{start:at,end:at}})
   }
   function key(event:KeyboardEvent){
     if(event.nativeEvent.isComposing||event.keyCode===229)return false
     const {key}=event
     if(menu?.section==='emoji'&&event.currentTarget===getField()&&key==='Enter'){close();return false}
-    if(menu||confirm){
+    if(menu){
       if(key==='Escape'){event.preventDefault();event.stopPropagation();close();return true}
       if(key==='ArrowDown'||key==='ArrowUp'||key==='Enter'&&!event.shiftKey){
         event.preventDefault()
-        if(!confirm&&!event.repeat&&!event.ctrlKey&&!event.metaKey)
+        if(!event.repeat&&!event.ctrlKey&&!event.metaKey)
           panel.current?.dispatchEvent(new CustomEvent('composer-key',{detail:key}))
         return true
       }
@@ -194,6 +165,6 @@ export function useContextComposer({scope,doc,getField,write,warn,locked,binding
     erase({start,end})
     return true
   }
-  return {scope,emoji,kinds:doc.references.map(r=>r.context?.kind),open,replaceText,reset,command,menu,query,setSection,close,panel,key,action,insert,remove,bindSearch,authorize,confirm,approve,range,span}
+  return {scope,emoji,kinds:doc.references.map(r=>r.context?.kind),open,replaceText,reset,command,menu,query,setSection,close,panel,key,action,insert,remove,span}
 }
 export type ContextComposer=ReturnType<typeof useContextComposer>

@@ -1,5 +1,5 @@
 import {useLayoutEffect,useState,useEffect,useRef,type ReactNode} from 'react'
-import {BookOpen,Paperclip,Globe2,Image,Smile,PenLine,BookMarked,Wrench,Bot,Target,ChevronLeft,Library,Settings2,FileText,Layers,NotebookPen,Sparkles,Check,Search,X,type LucideIcon} from 'lucide-react'
+import {BookOpen,Paperclip,Globe2,Image,Smile,PenLine,BookMarked,Wrench,Bot,Target,ChevronLeft,Library,Settings2,FileText,Layers,NotebookPen,Sparkles,Search,X,type LucideIcon} from 'lucide-react'
 import {studioInert,useStudioPresence} from './components/use-studio-presence'
 import {fetchContextOptions} from './agent/agentApi'
 import type {ContextRefPage} from '../../../shared/contracts/context-refs'
@@ -15,14 +15,14 @@ type Props = {
 export function ContextPalette(props:Props){
   // Keep one surface through an interrupted close. A new conversation gets
   // a new instance so previous results never linger across account changes.
-  const {rendered,phase}=useStudioPresence(props.control.menu||props.control.confirm?props:null,180)
+  const {rendered,phase}=useStudioPresence(props.control.menu?props:null,180)
   return rendered?<PaletteBody {...rendered} closing={phase==='closing'}/>:null
 }
 
 function PaletteBody(props:Props & {closing:boolean}){
   const {closing}=props
   const {control:c,ink,novelId,composing}=props
-  const {menu,query,panel,confirm}=c
+  const {menu,query,panel}=c
   const keyboard=useRef(false)
   const [symbols,list]=useState<string[][]>([])
   const [index,select]=useState(0)
@@ -73,7 +73,7 @@ function PaletteBody(props:Props & {closing:boolean}){
     positioned.current=true
   },[section,keyword,page,panel])
   useEffect(()=>{
-    if(closing||!remote||pending||confirm)return
+    if(closing||!remote||pending)return
     const abort=new AbortController()
     const timer=setTimeout(()=>{
       fail('');setConflict('')
@@ -90,7 +90,7 @@ function PaletteBody(props:Props & {closing:boolean}){
       })
     },keyword?220:0)
     return ()=>{clearTimeout(timer);abort.abort()}
-  },[closing,key,category,owner,keyword,remote,pending,page,retry,ink,confirm,groupSearch])
+  },[closing,key,category,owner,keyword,remote,pending,page,retry,ink,groupSearch])
 
   const web=c.kinds.includes('web')
   const helper=c.kinds.includes('subagent')
@@ -98,7 +98,7 @@ function PaletteBody(props:Props & {closing:boolean}){
   const root:Row[]=[
     {label:'上传图片',icon:Image,hint:ink?'图片或改图参考':'PNG、JPG、WebP',alias:'image photo',disabled:props.imageFull,action:()=>c.action(props.image)},
     {label:'上传文件',icon:Paperclip,hint:ink?'文本或创作原件':'文档、资料和压缩包',alias:'file upload',disabled:props.fileFull,action:()=>c.action(props.file)},
-    {label:'联网思考',icon:Globe2,color:'#398fe8',hint:helper?conflictHint:'发送前核对公开检索词',alias:'web search 联网查证',disabled:helper||props.blockWeb,action:()=>c.insert({kind:'web',id:'web',name:'联网思考'})},
+    {label:'联网思考',icon:Globe2,color:'#398fe8',hint:helper?conflictHint:'结合上下文联网查证',alias:'web search 联网查证',disabled:helper||props.blockWeb,action:()=>c.insert({kind:'web',id:'web',name:'联网思考'})},
   ]
   if(props.goal)root.push({label:'目标',icon:Target,action:()=>c.action(props.goal!)})
   const option=(label:string,icon:LucideIcon,id:string,hint:string,group:string,alias='',disabled=false):Row=>({
@@ -155,7 +155,6 @@ function PaletteBody(props:Props & {closing:boolean}){
     if(page>1)entries.push({label:'上一页',icon:ChevronLeft,action:()=>{move(page-1);select(0)}})
     if(data?.hasMore)entries.push({label:'下一页',icon:Layers,action:()=>{move(page+1);select(0)}})
   }else if(!entries.length)notice='没有匹配的内容'
-  if(confirm)entries=[{label:'确认公开检索并发送',icon:Check,action:c.approve},{label:'取消',icon:ChevronLeft,action:c.close}]
   const enabled=entries.filter(row=>!row.disabled)
   const selected=enabled[index%Math.max(enabled.length,1)]
   useLayoutEffect(()=>{
@@ -197,7 +196,7 @@ function PaletteBody(props:Props & {closing:boolean}){
   },[panel])
   const labels:Record<string,string>={book:'作品内容',novel:'我的作品',published:'其他站内作品',skill:'技能',style:'文笔',subagent:'子 Agent',tool:'工具',emoji:'表情',chapter:'章节',catalog:'目录',plan:'计划',memory:'记忆'}
   const placeholder='搜索'+(chooseBook?'所属作品':labels[section])
-  return <div className="composer-palette overflow-y-auto" ref={panel} {...studioInert(closing)} data-leaving={closing||undefined} role="region" aria-label={confirm?'公开检索确认':'添加菜单'} onMouseDown={e=>{if(!(e.target instanceof HTMLInputElement))e.preventDefault()}}>
+  return <div className="composer-palette overflow-y-auto" ref={panel} {...studioInert(closing)} data-leaving={closing||undefined} role="region" aria-label="添加菜单" onMouseDown={e=>{if(!(e.target instanceof HTMLInputElement))e.preventDefault()}}>
     {section&&<div className="context-search">
       <button type="button" aria-label="返回上级" onClick={back}><ChevronLeft/></button>
       <label><Search aria-hidden/>
@@ -215,15 +214,13 @@ function PaletteBody(props:Props & {closing:boolean}){
         {search&&<button type="button" aria-label="清空搜索" onClick={()=>change('')}><X/></button>}
       </label>
     </div>}
-    {confirm&&<p>仅公开检索以下文字</p>}
-    {confirm&&<strong>{confirm.question}</strong>}
     {emoji&&<div className="emoji-choices">{entries.map((r,i)=>
       <button key={i} type="button" title={r.hint} aria-label={r.hint??r.label} data-highlight={selected===r||undefined}
         onClick={()=>{if(!pending)r.action()}}>{r.hint&&props.renderEmoji?props.renderEmoji(r.label):r.label}</button>)}</div>}
     {!emoji&&entries.map((r,i)=>{
       const group=r.group??'添加'
       return <div key={i+'-'+r.label}>
-        {!confirm&&(!i||group!==(entries[i-1].group??'添加'))&&<p>{group}</p>}
+        {(!i||group!==(entries[i-1].group??'添加'))&&<p>{group}</p>}
         <button type="button" disabled={r.disabled||props.busy} data-highlight={selected===r||undefined}
           onPointerMove={e=>{if(!r.disabled&&e.pointerType==='mouse')select(enabled.indexOf(r))}}
           onClick={()=>{if(!pending)r.action()}}>

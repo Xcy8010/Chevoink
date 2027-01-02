@@ -15,15 +15,17 @@ export const publicSearch = { type: 'function' as const, function: {
     required: ['query'], additionalProperties: false },
 } }
 
+// Signed-in composers attach deviceCheck to ordinary text. Only an actual
+// device receipt represents a device continuation, not the display snapshot.
 export function canOfferSearch(action: Chat) {
   return env.webSearchProvider !== 'disabled' && !action.image && !action.document && !action.attachments?.length &&
-    !action.localOriginals && !action.deviceReceipt && !action.drawing && !action.deviceCheck &&
+    !action.localOriginals && !action.deviceReceipt && !action.drawing &&
     !action.contextRefs?.some(r => r.kind !== 'web') && !confidentialRequest(action.text) &&
     !refusesSpending(action.text) && !workOnHold(action.text)
 }
 
 export function publicQueryAllowed(action: Chat, query: string) {
-  const span = action.contextRefs?.find(r => r.kind === 'web')
+  const span = action.contextRefs?.find(r => r.kind === 'web' && r.start !== undefined)
   return (!span || action.text.slice(span.start, span.end).trim() === query) &&
     !confidentialRequest(query) && !containsCredential(query) && !/[@\p{Cc}\p{Cf}]|\d{7}/u.test(query)
 }

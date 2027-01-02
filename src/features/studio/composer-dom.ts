@@ -17,7 +17,7 @@ function createReferenceNode(reference: ComposerReference): HTMLSpanElement {
     const {kind,name}=reference.context
     chip.className='context-chip'
     chip.dataset.kind=kind
-    chip.title=kind==='web'?'点击重新选择公开检索范围':labels[kind]+' · '+name
+    chip.title=kind==='web'?'本次任务联网查证':labels[kind]+' · '+name
     chip.setAttribute('aria-label',labels[kind]+'引用：'+name)
     const remove=document.createElement('button')
     remove.type='button'

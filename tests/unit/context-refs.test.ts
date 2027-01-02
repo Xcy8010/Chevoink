@@ -371,3 +371,15 @@ it('requires an exclusive choice without materializing conflicting or duplicate 
     expand.mockRestore()
   }
 })
+
+it('resolves the shared web task marker without treating the message as a query', async () => {
+  const { client } = storage()
+  const ref: ContextRef = { kind: 'web', id: 'web-task', offset: 0 }
+  const data = { ...req, prompt: '试试', contextRefs: [ref] }
+  expect(validateSelection(data)).toEqual(data)
+  expect(() => validateSelection({ ...data, publicWebQuestion: prompt })).toThrow()
+  expect((await contextRefLabels('a', [ref], client)).get(ref)).toBe('联网思考')
+  const result = await resolveContextRefs('a', '试试', [ref], client)
+  expect(result.data[0]).toMatchObject({ kind: 'web', name: '联网思考' })
+  expect(result.data[0]).not.toHaveProperty('content')
+})

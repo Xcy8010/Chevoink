@@ -319,7 +319,7 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
   const guarded = !!files && !inline || !!photoData?.revise || !!picker && !photoData && !documentFile && !target()
   const disabled = dictating || !thread.view || reading || !value.trim() && (!inline || rich || !!target()) || !navigator.onLine ||
     guarded && (!!thread.pending || thread.sending || !!thread.retry)
-  function submit(approved=false) {
+  function submit() {
     const snapshot = draft.read()
     if (disabled || composing.current || snapshot.reading || (snapshot.edit ?? snapshot.writing) !== (edit ?? writing)) return
     const replyTo = edit ? undefined : target()
@@ -328,9 +328,7 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
     const image = photoData && { data: photoData.image, reference: photoData.reference, revise: photoData.revise }
     const coverQuestionId = replyTo || image || documentFile || files ? undefined : picker
     const surface = isWindowsDesktopApp() ? 'windows' : isNativeApp() ? 'android' : window.innerWidth <= 700 ? 'narrow' : 'web'
-    const prepared=prepareContext(doc,addMenu.range.current)
-    if('error' in prepared)return warn(prepared.error)
-    if(!approved&&prepared.question&&!addMenu.authorize(()=>submit(true)))return
+    const prepared=prepareContext(doc)
     const message = { kind: 'chat', ...(prepared.refs.length?{contextRefs:prepared.refs}:{}), surface, text: value.trim(), ...sendContext(ink, !!replyTo),
       locale: inkLocale.safeParse(Intl.DateTimeFormat().resolvedOptions().locale).data, zone: Intl.DateTimeFormat().resolvedOptions().timeZone } as const
     if (files) {
@@ -376,7 +374,6 @@ export function InkComposer({ thread, target, latest, revision, processed, parke
             const hit=e.target as HTMLElement
             const remove=hit.closest<HTMLElement>('[data-remove-composer-reference]')?.dataset.removeComposerReference
             if(remove)addMenu.remove(remove)
-            else if(hit.closest('[data-kind=web]'))addMenu.bindSearch()
           }}
           onMouseDown={e=>{if((e.target as HTMLElement).closest('[data-composer-reference]'))e.preventDefault()}}
           onPaste={e=>{

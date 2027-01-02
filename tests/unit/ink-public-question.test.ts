@@ -8,6 +8,29 @@ const search = (opening?: string) => ({ ...receipt(''), calls: [nativeCall('publ
 
 const question = '你帮我查一下今天常州的天气'
 describe('independent public searches', () => {
+  it.each(['web', 'narrow', 'windows', 'android'] as const)('keeps direct search on signed-in %s messages with a display snapshot', async surface => {
+    const f = fixture()
+    Object.assign(f.model, { publicSearch: true })
+    await f.adopt()
+    const device = { theme: 'system', bodyFont: 'sans', fontSize: 16, lineHeight: 1.8, contentWidth: 880,
+      reducedMotion: false, autoFollow: true, fullscreenEnabled: false } as const
+    const ask = (text: string) => f.service.execute('a', command({ kind: 'chat', surface, text, deviceCheck: true, device, zone: 'Asia/Shanghai' }))
+    f.post.mockResolvedValueOnce(receipt('没有当前会话。')).mockResolvedValueOnce(receipt('需要指定会话。'))
+    await ask(question)
+    await ask('再试一次')
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [discover('public_search')] })
+      .mockResolvedValueOnce(search('我来查查今天常州的天气。'))
+      .mockResolvedValueOnce(receipt('今天常州多云。'))
+    const reply = await ask('你用public_search搜')
+    const drafts = f.model.prepare.mock.calls.map(([draft]) => draft)
+    for (const draft of drafts.slice(0, 4)) expect(draft.tools?.map(t => t.function.name)).toContain('public_search')
+    expect(drafts[3].messages.at(-1)?.content).toContain('public_search')
+    expect(drafts[4].publicWeb?.query).toBe('常州 今日 天气')
+    expect(JSON.stringify(drafts[4].messages)).not.toContain('fullscreenEnabled')
+    expect(reply.text).toContain('常州多云')
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
+
   it.each([{}, { groups: ['网站检索'] }, { names: ['public_search'] }])('keeps direct search discoverable after %j', async input => {
     const f = fixture()
     Object.assign(f.model, { publicSearch: true })

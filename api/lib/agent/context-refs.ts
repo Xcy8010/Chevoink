@@ -183,7 +183,7 @@ export async function contextRefLabels(userId: string, refs: ContextRef[], db: D
   for (const family of families.values()) {
     const { kind, novelId } = family[0]
     if (kind === 'web' || kind === 'create_skill' || kind === 'create_style') {
-      for (const ref of family) if (ref.id === kind) result.set(ref,
+      for (const ref of family) if (ref.id === kind || kind === 'web' && ref.id === 'web-task') result.set(ref,
         kind === 'web' ? '联网思考' : kind === 'create_skill' ? '创建技能' : '创建文笔')
       continue
     }
@@ -273,10 +273,10 @@ export function validateSelection<T extends RefInput>(input: T): T {
   if (input.resumeRunId || !validContextRefs(input.prompt, refs) || refs.some(r => r.kind === 'tool' ||
       r.kind !== 'novel' && r.novelId && r.novelId !== input.novelId)) throw unavailable()
   const web = refs.find(r => r.kind === 'web')
-  const query = web && input.prompt.slice(web.start, web.end).trim()
+  const query = web?.start === undefined ? undefined : input.prompt.slice(web.start, web.end).trim()
   const skills = refs.filter(r => r.kind === 'skill').map(r => r.id)
   const subagent = refs.find(r => r.kind === 'subagent')?.id
-  if (query !== input.publicWebQuestion || query && (containsCredential(query) || subagent) ||
+  if (query !== input.publicWebQuestion || web && subagent || query && containsCredential(query) ||
       input.pinnedSubagentId && input.pinnedSubagentId !== subagent ||
       input.pinnedSkillIds?.length && (input.pinnedSkillIds.length !== skills.length ||
         input.pinnedSkillIds.some(id => !skills.includes(id)))) throw unavailable()
@@ -302,6 +302,10 @@ export async function resolveContextRefs(userId: string, text: string, refs: Con
       continue
     }
     if (r.kind === 'web') {
+      if (r.id === 'web-task') {
+        data.push({ kind: 'web', name: '联网思考', offset: r.offset, description: '本轮须联网查证，结合对话自行提炼公开关键词，不发送私稿或整段对话。' })
+        continue
+      }
       const query = text.slice(r.start, r.end).trim()
       if (containsCredential(query)) throw unavailable()
       data.push({ kind: 'web', name: '联网思考', offset: r.offset, content: query })

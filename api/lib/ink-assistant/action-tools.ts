@@ -351,7 +351,7 @@ export const actionTools: InkTool[] = [
   inkTool('web_search', '网站检索', '仅在作者明确要求写作助手联网核查时使用，根据上下文拟定公开检索词，带来源，需创作区会话和本人确认。禁止将私稿拼接为查询。', z.strictObject({
     ...destination, query: publicWebQuestionSchema,
   }), 'confirm', async (ctx, { query, ...params }) => {
-    const explicit = ctx.action.contextRefs?.find(r => r.kind === 'web')
+    const explicit = ctx.action.contextRefs?.find(r => r.kind === 'web' && r.start !== undefined)
     if (explicit && ctx.action.text.slice(explicit.start, explicit.end).trim() !== query) return failed('只能检索明确圈选的公开内容')
     if (!publicQueryAllowed(ctx.action, query) || !canForward(ctx)) return failed('请仅提供可公开检索的关键词')
     const selected = await destinationFor(ctx, params)

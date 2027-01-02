@@ -756,16 +756,15 @@ export function AgentComposer({
     .map((skillId) => skills.find((skill) => skill.id === skillId))
     .filter((skill): skill is AgentSkillListItem => Boolean(skill))
 
-  const handleSend = async (approved=false) => {
+  const handleSend = async () => {
     if (disabled || sending || modelLoading || composingRef.current) return
     const current = syncComposerFromDom()
     if ((isComposerBlank(current.draft) && !current.references.some(r=>!r.context)) || [...sendLock.current].some(owner => sameComposerDraftScope(owner, scope)) || voiceActive || pendingVoice || uploading > 0) {
       return
     }
     if (requestStudioPhoneVerification()) return
-    const prepared=prepareContext(current,context.range.current)
-    if('error' in prepared){setAttachError(prepared.error);return}
-    const {prompt:effectivePrompt,question,refs}=prepared
+    const prepared=prepareContext(current)
+    const {prompt:effectivePrompt,refs}=prepared
     const helper=refs.find(r=>r.kind==='subagent')
     if(helper&&pinnedSubagent){setAttachError('每轮只能指定一个子 Agent。');return}
     const submittedGrants = composerTaskApprovals(current.draft)
@@ -798,7 +797,6 @@ export function AgentComposer({
       setAttachError('请用普通主 Agent 请求发送这些引用。')
       return
     }
-    if(publicSearch&&!approved&&!context.authorize(()=>void handleSend(true)))return
     const objective = submitGoal && (command.kind === 'enable'
       ? command.body.trim() && buildComposerPrompt(command.body, current.references.map(reference => ({
         ...reference, offset: Math.max(0, reference.offset - (current.draft.length - command.body.length)),
@@ -827,7 +825,7 @@ export function AgentComposer({
         else await submitGoal(objective, pending, creativeFreedom, qualityMode, pinned)
         if (sameComposerDraftScope(currentScope.current, sendingScope)) setGoalMode(false)
       } else if(refs.length){
-        await onSend(effectivePrompt,pending,creativeFreedom,qualityMode,pinned,helper?.id??pinnedSubagent?.id,question,
+        await onSend(effectivePrompt,pending,creativeFreedom,qualityMode,pinned,helper?.id??pinnedSubagent?.id,undefined,
           submittedGrants.length?submittedGrants:undefined,refs)
       } else if (submittedGrants.length) {
         await onSend(effectivePrompt, pending, creativeFreedom, qualityMode, pinned, pinnedSubagent?.id, undefined, submittedGrants)
@@ -937,8 +935,7 @@ export function AgentComposer({
     if (voiceActive) return
     const removeButton = (event.target as HTMLElement).closest<HTMLElement>('[data-remove-composer-reference]')
     if (!removeButton) {
-      if ((event.target as HTMLElement).closest('[data-kind=web]'))context.bindSearch()
-      else refreshSlashToken()
+      refreshSlashToken()
       return
     }
     if(removeButton.dataset.removeComposerReference){

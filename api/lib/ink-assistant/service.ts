@@ -1142,7 +1142,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         references = await studio.contextRefs(owner, action.text, action.contextRefs).catch(() => undefined)
         if (!references) return rejected({ text: '引用已变更或你暂时无权读取，请重新选择。', delivery: 'not-sent', failure: 'stale' })
         entry.contextRefs = action.contextRefs
-        entry.noArchive = true
+        if (action.contextRefs.some(r => r.kind !== 'web' || r.id !== 'web-task')) entry.noArchive = true
         if (references.tools.length) entry.readTools = [...new Set([...(entry.readTools ?? []), ...references.tools])]
       }
       const scope = entry.scope
@@ -1221,7 +1221,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         !history.length && !active.length && !parents.length && !confidentialRequest(action.text)
       if (isolatedText && entry.chatRetry) entry.chatRetry.isolatedText = true
       const web = model.publicSearch && tools && !denied && !limited && !entry.noArchive && !entry.accountContext &&
-        !pendingQuestion && !event && !entry.settingsChanged && !savedNote && canOfferSearch(action)
+        !pendingQuestion && !event && !entry.settingsChanged && canOfferSearch(action)
       if (web) tools.unshift(publicSearch)
       const draft = fitForeground(messages, tariff, available.free, attached?.bytes, tools, isolatedText,
         !denied && !limited && !action.document && !entry.accountContext && !entry.noArchive) ??

@@ -164,37 +164,17 @@ describe('composer slash menu', () => {
     expect(input.onSend).not.toHaveBeenCalled()
   })
 
-  it('sends the separate public query only on the current opted-in message', async () => {
+  it('sends a web task on Enter without an extra confirmation or literal query', async () => {
     const input = props()
-    const view = render(<AgentComposer {...input} />)
+    render(<AgentComposer {...input} />)
     typeDraft('/联网查证')
     choose('联网思考')
-    expect(screen.queryByRole('textbox', { name: '公开检索词' })).toBeNull()
-    const question = '月港 公告 生效日期'
-    editor().append(document.createTextNode(question))
+    editor().append(document.createTextNode('试试'))
     fireEvent.input(editor())
-    fireEvent.keyDown(editor(), { key:'Enter' })
-    expect(input.onSend).not.toHaveBeenCalled()
-    expect(within(screen.getByRole('region',{name:'公开检索确认'})).getByText(question)).toBeTruthy()
-    view.rerender(<AgentComposer {...input} voiceScopeKey="slash:n1:other" />)
-    expect(screen.queryByRole('button',{name:'确认公开检索并发送'})).toBeNull()
-    expect(screen.queryByRole('textbox', { name: '公开检索词' })).toBeNull()
-    view.rerender(<AgentComposer {...input} />)
-    fireEvent.keyDown(editor(), { key:'Enter' })
-    expect(input.onSend).not.toHaveBeenCalled()
-    typeDraft('核对日期，并保留未公开稿件上下文。 /联网思考')
-    choose('联网思考')
-    editor().append(document.createTextNode(question))
-    fireEvent.input(editor())
-    fireEvent.keyDown(editor(), { key:'Enter' })
-    const approval=screen.getByRole('region',{name:'公开检索确认'})
-    expect(approval.textContent).not.toContain('未公开稿件')
-    expect(input.onSend).not.toHaveBeenCalled()
-    await act(async () => { fireEvent.click(within(approval).getByRole('button',{name:'确认公开检索并发送'})) })
-    const prefix = '核对日期，并保留未公开稿件上下文。 '
-    expect(input.onSend).toHaveBeenCalledExactlyOnceWith(prefix+question, [], 'balanced', 'premium', [], undefined, question,
-      undefined,[{kind:'web',id:'web',offset:prefix.length,start:prefix.length,end:prefix.length+question.length}])
-    expect(screen.queryByRole('textbox', { name: '公开检索词' })).toBeNull()
+    await act(async () => { fireEvent.keyDown(editor(), { key:'Enter' }) })
+    expect(screen.queryByRole('region',{name:'公开检索确认'})).toBeNull()
+    expect(input.onSend).toHaveBeenCalledExactlyOnceWith('试试', [], 'balanced', 'premium', [], undefined, undefined,
+      undefined,[{kind:'web',id:'web-task',offset:0}])
   })
 
   it.each([
