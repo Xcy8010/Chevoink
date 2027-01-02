@@ -43,7 +43,7 @@
 | AI long-form writing | Agent 5.0 supports research, story development, outlines, chapters, continuation, review and on-demand writing skills. |
 | Story organization | Volumes and chapters, worldbuilding, characters and objects, timelines, story memory, 2D and 3D relationship graphs, writing-style learning, cover generation and import/export. |
 | Editing and review | Studio and Editor work together; revise text, review diffs, accept or reject paragraph changes, and check saved versions. |
-| Personal assistant | Xiaomo brings long-term memory, cross-work lookup, task collaboration, reminders and activity, with a customizable name and appearance. |
+| Personal assistant | Xiaomo searches the web, works across books, saves drafts, manages chapter releases and follows up on tasks you delegate. |
 | Publishing and export | Serialize and schedule chapters on Chevoink, or export work to publish on other platforms. |
 | Reading | Discovery and search, bookshelf, synchronized reading progress, reader settings, text-to-speech and paragraph comments. |
 | Community | Comments, discussions, following authors, private messages and notifications. |
@@ -79,7 +79,7 @@ These screenshots illustrate the product; the interface continues to evolve with
   </tr>
 </table>
 
-## Writing with Chevoink Agent
+## Writing with Chevoink Agent 5.0
 
 Chevoink Agent 5.0 is designed for long-form fiction. It works with outlines, characters, worldbuilding, existing chapters and project memory, using research, planning, drafting and review tools as needed. Phone and portrait-tablet layouts provide Workspace, Writing, Xiaomo and More, accessible from the bottom navigation or by swiping. Landscape tablets use a wider layout.
 
@@ -119,26 +119,27 @@ Long-running tasks record their actual progress and can resume the original task
 
 ## Meet Xiaomo 1.0, your personal assistant
 
-Xiaomo 1.0 is a personal AI assistant within Chevoink, distinct from the writing Agent. Talk through ideas, keep track of preferences and commitments, find information across novels, delegate creative work and follow its progress. Xiaomo is your companion, not a character tied to a single story.
+Xiaomo is your personal AI assistant across Chevoink. Open it in the desktop workspace sidebar or the bottom navigation on mobile, then choose a name and appearance. Switch between novels in the same conversation. You can also search the web, check messages, set reminders and look up your allowance before creating a single book.
 
-| Capability | What you can do |
+| Try asking | What Xiaomo does |
 | --- | --- |
-| Everyday conversation | Chat naturally, dictate text, quote messages, and customize Xiaomo's name and appearance. |
-| Long-term memory | Keep selected names, preferences and commitments. View, correct, forget or disable long-term memory; changing appearance does not replace the assistant or its conversation. |
-| Cross-work collaboration | Find works and conversations, check recent progress, delegate a defined task to the appropriate writing Agent and review the result. |
-| Reminders and activity | Set reminders, follow related tasks, activity, files and messages, and receive completion or error notifications. |
-| Writing and community | With appropriate permissions, create works, research, generate images, check notifications and prepare comments or private messages. |
+| “Check today’s weather in Changzhou.” Then “Try again.” | Uses the conversation to form a public search query and cites sources. No writing session is needed. |
+| “Where did I leave off? Write the next chapter.” | Identifies the book from the conversation and recent work, checks the latest draft and links to the saved chapter. Asks if the target is unclear. |
+| “Let’s discuss changes to chapter two. Leave the draft alone.” | Discusses the options. An explicit rewrite saves a new version and keeps earlier drafts. |
+| “Sort this file into outlines, characters and chapters.” | Opens the import flow. After you confirm the source and destination, the workspace parses and appends the material. Exports can cover chapters, a volume or the whole book. |
+| “Check the first three chapters for timeline, motivation and foreshadowing issues.” | Can review independent questions in parallel, then checks and combines the findings into one response. |
+| “Which comments asked about the next update? Draft a reply.” | Finds relevant messages, drafts in context and waits for your approval before sending. |
+| “Call me Mo and remind me to proofread at 8 tonight.” | Remembers your preferred name and sets a reminder. You can correct or delete personal memories or turn off long-term memory. |
 
-**Try asking Xiaomo:**
+### From a conversation to a book
 
-- “Where did I leave off in Night Voyage?”
-- “Ask the first-draft conversation for Night Voyage to check the timeline in the first three chapters. Just list the issues.”
-- “Remind me tomorrow at eight in the evening to outline the next volume.”
-- “Call me Mo from now on. Remember that I prefer natural dialogue.”
+**Xiaomo handles requests directly by default.** It can create a book, prepare a synopsis and tags, design a cover, save outlines and chapter plans, and update character profiles, worldbuilding and story memory as you write. Each book has its own material. Personal preferences belong to your account.
 
-Open Xiaomo from the desktop workspace sidebar or mobile workspace navigation. Choose a name and appearance, then start chatting. Switch back to Workspace or Writing whenever you are ready to continue the story.
+- **One-time delegation.** Ask Xiaomo to have the writing Agent review the first three chapters of a specific book. Xiaomo checks the destination and follows that task through to its result.
+- **Managed writing.** Confirm the goal and review criteria for an ongoing assignment. Xiaomo plans steps, follows the writing Agent’s progress, reviews results and requests revisions as needed. It pauses for decisions. You can check progress, add constraints, pause or cancel.
+- **Chapter publishing.** Choose chapters, timing and audience. A chapter can have its own visibility. Confirm the plan once or grant ongoing permission within a defined scope. You can change or revoke it. At publication time, Xiaomo checks the specified or latest saved version and pauses an unfinished or conflicting chapter for your input.
 
-Everyday chat has a separate usage allowance from creative work. Delegated writing, online research and image generation use the applicable creative allowance. Operations that require authorization display their target and content before execution. Use the actual conversation and activity records to check results; avoid repeating a request whose status is still unresolved.
+**Which allowance applies?** Chat, direct web searches and Xiaomo’s reviews use the Xiaomo allowance. Writing Agent work, searches delegated to it and image generation use workspace credits.
 
 ### Input and alerts
 
@@ -153,43 +154,81 @@ The Agent works within the current project, chooses tools as needed, and uses ac
 
 ```mermaid
 flowchart TD
-  A[Author request or source material] --> B[Read relevant project context]
-  B --> C[Select relevant skills as needed]
+  A[Author request or material] --> Start[Locate book, session and task<br/>Check model, access and budget]
+  Start --> B[Build context from selections,<br/>files, plans and relevant history]
+  B --> C[Load skills and project context<br/>Characters / world / story memory]
   C --> D[Model advances the current step]
-  D --> E{Are tools needed}
-  E -->|Yes| F[Use the required tools<br/>Research / read and write / review as needed]
-  F --> G[Record actual results<br/>Update context and progress]
-  G --> D
-  E -->|Ready to respond| H[Summarize actual results and remaining work]
-  D -->|Missing information or confirmation| I[Ask the author]
+  D --> E{Are tools needed?}
+  D -->|Missing input| I[Ask the author and wait]
   I -->|Author responds| B
-  F -->|Unable to continue| J[Keep existing work and explain the blocker]
-  J --> H
+  E -->|Yes| F[Check tool arguments and scope<br/>Wait for approval if required]
+  F -->|Research| Read[Search the web or read source text]
+  F -->|Delegate| Child[Run subtasks and collect results]
+  F -->|Write| Plan[Plan scenes as needed<br/>Check target and draft version]
+  Plan --> Write[Save plans, chapters or cards<br/>Record target and revision]
+  Write -->|Review required| Review[Check continuity and quality<br/>against the text and setting]
+  Review -->|Revise| Plan
+  Review -->|Passed| G[Record results<br/>Update context and progress]
+  Write -->|No review required| G
+  Child --> G
+  Read --> G
+  G --> D
+  E -->|Ready to deliver| Verify{Check tasks, deliverables<br/>and required review evidence}
+  Verify -->|More work possible| D
+  Verify -->|Verified| H[Report results and open items]
+  F -->|Interrupted| J[Keep checkpoint and operations<br/>Verify saved work and usage]
+  J -->|Safe to resume| B
+  J -->|Unresolved| Stop[Pause and report uncertainty]
 ```
 
-You can discuss a plot point, research a detail or plan a chapter without drafting prose. Drafting and review depend on the task.
+For writing tasks, the Agent can read [the outline and previous ending](api/lib/agent/writing-local-context.ts), select [writing skills](api/lib/agent/skills/index.ts) and use scene tasks and open promises from the [Story Compiler](api/lib/agent/story-compiler.ts). Brainstorming can stay in chat. A streaming preview shows work in progress. A save receipt identifies the stored revision.
+
+Before delivery, the Agent [checks tasks, saved changes and review records](api/lib/agent/runtime-completion-evidence.ts). A chapter can be saved while its review is still pending. Clients can replay events after reconnecting. If execution stops, the service checks [checkpoints and operation receipts](docs/AGENT-EXECUTION-FRAMES.md) before resuming.
 
 ### Xiaomo runtime flow
 
-Xiaomo acts as a personal assistant for everyday conversations, memory, reminders and cross-project collaboration. It retrieves relevant information and uses tools as needed. Creative tasks requiring the writing Agent are handed off to the corresponding work session. Independent cloud checks verify due reminders and agreed task progress before delivering updates.
+Xiaomo keeps the conversation with you. Internal tasks return findings to Xiaomo. Only an explicit handoff goes to a writing session.
 
 ```mermaid
 flowchart TD
-  A[User message or task] --> B[Read current conversation, relevant history, memory and live context]
+  S[Chapter revision saved] --> T[Quiet review · Dreaming<br/>Recall book notes and watch items]
+  A[User message or choice] --> B[Recall relevant history and preferences<br/>Locate the book and current task]
   B --> C[Model understands the request and chooses an approach]
   C --> D{Are tools needed}
   D -->|No| E[Generate a natural reply or reaction]
-  D -->|Yes| F[Use tools<br/>Research / memory / reminders / collaboration]
-  F --> G[Verify and record actual tool results]
+  D -->|Yes| F[Load tools as needed<br/>Check scope and confirmation]
+  F -->|Web search| Net[Search without a writing session<br/>Native search or configured provider]
+  Net --> G
+  F -->|Edit| Edit[Verify target and version<br/>Save and return a link]
+  Edit --> G
+  F -->|Memory / reminders / community| G[Verify and record actual tool results]
   G --> C
-  F -->|Delegate a creative task| H[Submit to the writing Agent for the corresponding work]
+  F -->|Parallel review| N[Review independently and combine findings]
+  N --> G
+  F -->|Confirmed managed goal| O[Plan the next step]
+  O --> H
+  F -->|Explicit handoff| H[Submit to the writing Agent for the corresponding work]
   H --> I[Record and follow actual task status]
   J[Scheduled cloud check] --> K[Check due reminders and agreed task progress]
   I --> K
   K -->|Notification conditions met| L[Sync messages and notifications]
   E --> M[Persist conversation and actual results]
   M --> L
+  I -->|Managed task| P[Review saved work]
+  P -->|Revision or next step| O
+  P -->|Author input needed| Q[Pause and ask the author]
+  J --> R[Check scheduled releases<br/>Scope / chapter / version / visibility]
+  R -->|Published or paused| L
+  T --> U[Connect clues and check for conflicts<br/>Verify against the passage]
+  U -->|Evidence found| V[Check revision and duplicates<br/>Defer during quiet hours]
+  V -->|Still relevant| L
+  U -->|Insufficient evidence| W[Stay silent]
+  T -.-> X[Proposed memory consolidation<br/>Group related notes and retain sources]
 ```
+
+Xiaomo quietly reviews saved revisions. If you ask it to watch for a plot thread, it can connect the revised passage to notes from the same book. A finding needs a direct quote. During a conversation or quiet hours, Xiaomo can hold one finding for up to six hours before it expires.
+
+Solid arrows show current [background review](api/lib/ink-assistant/attention.ts) and [memory retrieval](api/lib/ink-assistant/memory-notebook.ts). Dotted arrows show a proposal for consolidating long-term notes. Background review leaves saved notes and manuscripts unchanged.
 
 ### System architecture
 
@@ -205,20 +244,24 @@ flowchart LR
   end
   subgraph Service[Chevoink services]
     API[Express API<br/>auth·works·community·usage]
-    LOOP[Writing Agent Runtime<br/>research·planning·writing·revision]
-    INK[Xiaomo personal assistant<br/>Memory · Reminders · Collaboration]
+    LOOP[Chevoink Agent 5.0<br/>research·planning·writing·revision]
+    INK[Xiaomo personal assistant<br/>Chat · Book editing · Parallel review]
+    JOBS[Cloud scheduler<br/>Reminders · Managed writing · Publishing]
+    DREAM[Quiet review · Dreaming<br/>Memory retrieval · Associations · Reflection]
+    RUN[Task runtime<br/>Queue · Leases · Checkpoints]
+    BILL[Usage and settlement<br/>Xiaomo / Workspace]
     SKILL[Skill OS<br/>creative skills·on-demand loading]
     STORY[Story Compiler<br/>Memory·Quality Review·Craft Retrieval]
     SSE[SSE Event Stream<br/>persistence·resume·replay]
   end
   subgraph Data[Data]
-    PG[(PostgreSQL<br/>schema·migrations)]
+    PG[(PostgreSQL<br/>Revisions · Tasks · Notes · Receipts)]
     FILES[(Managed uploads and exports)]
   end
   subgraph Providers[Providers]
     LLM[OpenAI-compatible LLM]
     VISION[Vision / Image]
-    SEARCH[Web Search / Reader]
+    SEARCH[Native Search / Web Search / Reader]
     TTS[TTS]
   end
   WEB --> NGINX
@@ -227,15 +270,27 @@ flowchart LR
   NGINX --> API
   API --> LOOP
   API --> INK
-  INK --> LOOP
+  INK -->|Explicit handoff| LOOP
+  INK --> JOBS
+  JOBS -->|Confirmed goal| LOOP
+  JOBS --> DREAM
+  DREAM --> PG
+  DREAM --> LLM
+  INK --> VISION
+  INK --> SEARCH
   INK --> PG
   INK --> LLM
   LOOP --> SKILL
   LOOP --> STORY
   LOOP --> SSE
   API --> PG
-  LOOP --> PG
+  LOOP --> RUN
+  RUN --> PG
+  INK --> BILL
+  LOOP --> BILL
+  BILL --> PG
   API --> FILES
+  JOBS --> PG
   LOOP --> LLM
   LOOP --> VISION
   LOOP --> SEARCH
@@ -286,7 +341,7 @@ Register with an email verification code. Browse by genre or search for a title 
 | Backend | Express 4 · Prisma 6 · PostgreSQL · Zod |
 | AI | built-in and custom text models · configurable vision models · OpenAI-compatible image generation · Edge TTS speech synthesis · platform web search and page fetching with configurable search providers and fallback engines |
 | Agent | Agent Runtime (`api/lib/agent`): creative skills, project memory, chapter planning, research, review and real-time events |
-| Xiaomo | Personal assistant service (`api/lib/ink-assistant`) and cross-platform chat UI: memory, task collaboration, reminders and activity |
+| Xiaomo | `api/lib/ink-assistant` · Conversation, web research, book editing, parallel review, reminders, managed writing and scheduled publishing |
 | Clients | Windows: Tauri / WebView2; Android: Capacitor |
 | Testing | Vitest + Supertest + Testing Library (unit, PostgreSQL integration and UI interaction) |
 | Deployment | PM2 + nginx · GitHub Actions (type check, lint, full coverage suite with isolated PostgreSQL, build, Agent evaluation, production and full dependency audits) |
