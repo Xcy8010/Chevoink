@@ -59,14 +59,16 @@ export function parsePublicHttpUrl(value: string, allowHttp = false): URL {
 }
 
 /** Socket DNS is checked and pinned. Upstream credentials cannot follow a redirect. */
-export async function requestPublicProviderJson(endpoint: string, apiKey: string, body: unknown, signal: AbortSignal): Promise<{ response: Response; close: () => Promise<void> }> {
+export async function requestPublicProviderJson(endpoint: string, apiKey: string, body: unknown, signal: AbortSignal, protocol?: 'anthropic'): Promise<{ response: Response; close: () => Promise<void> }> {
   parsePublicHttpUrl(endpoint)
   signal.throwIfAborted()
   const dispatcher = new Agent({ connections: 1, maxHeaderSize: 16384, allowH2: false, connect: { lookup: publicEgressLookup, timeout: 8000 } })
   try {
     const response = await fetch(endpoint, {
       dispatcher, method: 'POST', redirect: 'error', signal,
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      headers: protocol === 'anthropic'
+        ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' }
+        : { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     })
     return { response, close: async () => {
       try { if (response.body && !response.body.locked) await response.body.cancel() } finally { await dispatcher.destroy() }

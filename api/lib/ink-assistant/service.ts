@@ -1,4 +1,5 @@
 import { suppliedText } from './personal-common.js'
+import { openingSpeech, publicQuestion, webContinuation, webOpening } from './public-question.js'
 import { openingCalls } from './message-tool.js'
 import { authorizedInstruction } from './work-orders.js'
 import { chatSurface, concurrentChat, contextFacts, conversationDiscussion, finishBookCandidates, liveDiscussion, recentActivity } from './context-facts.js'
@@ -78,7 +79,7 @@ export type Dependencies = {
   now?: () => number
 }
 
-const workPrice: InkReply = { text: '联网搜索和画图用的是创作区额度，交给创作会话的任务也是。这次没扣费。' }
+const workPrice: InkReply = { text: '我直接联网查只用小墨额度。画图和交给写作助手的任务（包括搜索）用创作区额度。这次没扣费。' }
 const paused: InkReply = { text: '本次未执行，没有扣费。' }
 const inactive: InkReply = { text: '尚未领养小墨。' }
 const outdated: InkReply = { text: '内容已变化，请核对最新状态。' }
@@ -1192,9 +1193,13 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         !action.replyTo && !pendingQuestion && !event && !scope && !quote && !activeNotes.length &&
         !history.length && !active.length && !parents.length && !confidentialRequest(action.text)
       if (isolatedText && entry.chatRetry) entry.chatRetry.isolatedText = true
-      const draft = fitForeground(messages, tariff, available.free, attached?.bytes, tools, isolatedText,
+      const question = model.publicSearch && !denied && !limited && !entry.noArchive && !entry.accountContext &&
+        !pendingQuestion && !event && !entry.settingsChanged && !savedNote ? publicQuestion(action) : undefined
+      if (question && !await studio.accountAllowed(owner, ['web_search'])) return decline({ text: '请先核对创作区的联网搜索权限。' })
+      const draft = question ? webOpening(question, tariff, available.free, account.profile!.name) : fitForeground(messages, tariff, available.free, attached?.bytes, tools, isolatedText,
         !denied && !limited && !action.document && !entry.accountContext && !entry.noArchive) ??
         (!!tools && !denied && fitCompactChat(messages(), tariff, available.free, attached?.bytes))
+      if (question && !draft) return decline({ text: '当前无法联网查询，请检查搜索开关和小墨剩余额度。' })
       if (!draft) return decline({ text: '这次要看的内容有点多。可以先发最想聊的那一段，或稍后再试。' })
       if (!denied && draft.tools?.some(tool => ['ink_tools', 'ink_studio'].includes(tool.function.name)) && !action.document && !entry.accountContext) {
         entry.studioFocus = { novelId: scope, ...(scope && scope === action.novelId && { sessionId: action.sessionId }) }
@@ -1226,6 +1231,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       if ((entry.contextRefs || entry.referenceSources || entry.dependencies || entry.communityRead || entry.communitySources || entry.memoryAccess || entry.globalMemory || entry.globalMemoryPrivate) && !await readableSource(studio, owner, entry)) return false
       if (entry.readTools?.length && !await studio.accountAllowed(owner, entry.readTools)) return false
       if (job.kind === 'chat') {
+        if (job.draft.publicWeb && !await studio.accountAllowed(owner, ['web_search'])) return false
         if (entry.parallel && !await currentWork(tx, studio, owner, entry)) return false
         if (entry.missionReview && !await studio.missions?.current(owner, entry.missionReview)) return false
         if (entry.coverMessageOf && !await appliedSource(tx, owner, studio, entry.coverMessageOf)) return false
@@ -1435,7 +1441,9 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           await studio.plan(owner) === hold.plan && (next.draft.runtime?.privateOnly || !await studio.access(owner))) {
         const started = now()
         const available = dialogueCapacity(account.budget, hold.plan, policy, started)
-        const draft = next.draft.runtime
+        const draft = next.draft.publicWeb?.stage === 'opening' && !next.calls.length
+          ? webContinuation(next.draft, available.free)
+          : next.draft.runtime
           ? await continueTools({ tx, studio, owner, entry, now: started, policy, plan: hold.plan, deviceDispatch, receiptRequest: request }, next.draft, next.calls, available.free)
           : await continueLookup(tx, studio, owner, entry, next.draft, next.calls, available.free, started)
         entry.memoryRevision = contextRevision(account)
@@ -2031,7 +2039,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     try {
       for (;;) {
         const { request } = job
-        let streaming = !job.draft.runtime?.review
+        let streaming = !job.draft.runtime?.review && job.draft.publicWeb?.stage !== 'search'
         const prepare = () => model.prepare(executionDraft({ ...job.draft, runtime: undefined,
           stream: streaming ? true : undefined }, now(), initial.draft.clock))
         let post = await prepare()
@@ -2074,9 +2082,14 @@ export function createInkService({ store, studio, model, pictures, policy, now =
             if (!post || !await safeToSend(owner, command, job, post)) return await mark(owner, request, notSent)
           }
         }
+        const opening = job.draft.publicWeb?.stage === 'opening'
+        if (opening) {
+          openingSpeech(job.draft, receipt)
+          receipt.answer = ''
+        }
         const echo = receipt.calls?.length ? undefined : toolEcho(receipt.answer, job.draft.messages)
         if (echo) receipt = { ...receipt, answer: '' }
-        const next: Next | undefined = job.draft.runtime?.review || receipt.calls?.length && job.draft.tools?.length
+        const next: Next | undefined = opening || job.draft.runtime?.review || receipt.calls?.length && job.draft.tools?.length
           ? openingCalls(receipt.activityTitle && !job.draft.runtime?.review
             ? { ...job.draft, activityTitle: receipt.activityTitle } : job.draft, receipt.calls ?? []) : undefined
         // Only local idempotent persistence may be retried here.

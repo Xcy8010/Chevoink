@@ -21,7 +21,7 @@ export type { ResearchSearchEvaluation, ResearchSearchTarget } from './research-
 export type { WebSearchResult } from './web-search-result.js'
 
 export type WebSearchOutcome = {
-  provider: 'bocha' | 'deepseek' | 'sogou' | 'bing' | 'qidian'
+  provider: 'native' | 'bocha' | 'deepseek' | 'sogou' | 'bing' | 'qidian'
   results: WebSearchResult[]
   /** Dispatch-time scope for matching equivalent queries after recovery. */
   contextKey?: string
@@ -122,7 +122,7 @@ export const bochaResponseSchema = z.object({
   })) }) }),
 })
 
-function publicResults(results: WebSearchResult[], limit: number): WebSearchResult[] {
+export function publicResults(results: WebSearchResult[], limit: number): WebSearchResult[] {
   const seen = new Set<string>()
   return results.filter(result => {
     try {

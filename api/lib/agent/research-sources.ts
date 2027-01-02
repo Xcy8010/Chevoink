@@ -409,7 +409,7 @@ export async function recordResearchReadOutcome(scope: Scope & { callId: string 
 }
 
 const savedSearchResult = webSearchResultSchema.extend({ url: z.string().max(8192) })
-export const searchOutcomeSchema = z.object({ provider: z.enum(['bocha', 'deepseek', 'sogou', 'bing', 'qidian']),
+export const searchOutcomeSchema = z.object({ provider: z.enum(['native', 'bocha', 'deepseek', 'sogou', 'bing', 'qidian']),
   query: z.string().max(120).optional(), contextKey: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   results: z.array(savedSearchResult).max(8),
   navigation: z.object({ provider: z.enum(['bocha', 'deepseek', 'sogou', 'bing', 'qidian']),

@@ -6,7 +6,8 @@ import { getToolModelRuntime } from '../../tool-model-config.js'
 import { webToolEndpoint } from '../../web-tool-provider.js'
 
 import { readPublicWebPage, readPublicWebNavigation } from '../../web-reader-service.js'
-import { assertWebSearchConfiguration, searchWeb, WebSearchError } from '../../web-search-service.js'
+import { canNativeSearch, nativeWebSearch } from '../../native-web-search.js'
+import { assertWebSearchConfiguration, publicResults, searchWeb, WebSearchError } from '../../web-search-service.js'
 import { skippedSearchForCredits } from '../public-web-verification.js'
 import { getSearchRefundState } from '../../credits.js'
 import { executeWebToolCall, findWebToolCallOutcome, saveWebToolCacheOutcome, refundCancelledWebToolCall, readWebToolCallDisposition } from '../../billing/web-tool-calls.js'
@@ -56,7 +57,7 @@ export const researchReportReadTool = defineTool({
 /**
  * 联网搜索工具：作者主动要求查资料，或记忆/章节知识覆盖不到的外部事实
  * （真实事件、专业术语、行业数据、时事）时触发；作品内部设定类问题走 memory_search。
- * 后端多引擎：博查 API 主、搜狗/Bing 无 key 抓取兜底（api/lib/web-search-service.ts）。
+ * 已验证的原模型优先，仅在未派发或明确不支持时使用后台搜索服务。
  * web_read 网页深读：搜索摘要不够时读取结果页原文，带 SSRF 防护（私网段黑名单 + 逐跳校验）。
  */
 
@@ -102,6 +103,23 @@ const webSearchParameters = z.object({
 const knownSearchHttpRejection = (error: unknown): error is WebSearchError => error instanceof WebSearchError && error.attempts.length > 0
   && error.attempts.every(attempt => attempt.outcome === 'failed' && typeof attempt.httpStatus === 'number' && attempt.httpStatus >= 400 && attempt.httpStatus <= 599)
 
+async function nativeSearchRoute(ctx: ToolContext) {
+  const selected = ctx.modelSelection
+  if (selected?.tier === 'custom' || selected?.customModelId || ctx.modelRuntime?.tier === 'custom') return null
+  // Durable runs carry the frozen route identity, never a credential in their snapshot.
+  let runtime = ctx.modelRuntime
+  if (!runtime && selected?.modelConfigId && selected.modelConfigRevision) {
+    const { resolveDurableAuxiliaryRuntime } = await import('../runtime-auxiliary-call.js')
+    runtime = (await resolveDurableAuxiliaryRuntime({ userId: ctx.userId, runId: ctx.runId, modelSelection: selected })).runtime
+  }
+  if (!runtime?.modelName || !runtime.apiKey || !runtime.modelConfigId || !runtime.modelConfigRevision
+    || runtime.tier === 'custom' || runtime.customModelRevision != null) return null
+  const route = { model: runtime.modelName, provider: runtime.provider, providerBaseUrl: runtime.baseUrl ?? undefined }
+  if (!canNativeSearch(route)) return null
+  return { route: { ...route, apiKey: runtime.apiKey }, identity: { ...route, id: runtime.modelConfigId,
+    revision: runtime.modelConfigRevision, physicalRouteId: runtime.physicalRouteId } }
+}
+
 export const webSearchTool = defineTool({
   name: 'web_search',
   title: '联网搜索',
@@ -123,8 +141,9 @@ export const webSearchTool = defineTool({
     const configured = previous ? null : await getToolModelRuntime('tool:web-search')
     if (!previous) assertWebSearchConfiguration(configured, args.query)
     ctx.signal.throwIfAborted()
+    const native = previous || env.webSearchProvider === 'disabled' ? null : await nativeSearchRoute(ctx)
     const conditionsFor = (withTarget: boolean) => ({ count: args.maxResults, provider: env.webSearchProvider,
-      bochaConfigured: env.webSearchBochaApiKeyConfigured, bochaKey: env.webSearchBochaApiKey, configured, ...(withTarget && target ? { target } : {}),
+      bochaConfigured: env.webSearchBochaApiKeyConfigured, bochaKey: env.webSearchBochaApiKey, configured, ...(native ? { native: native.identity } : {}), ...(withTarget && target ? { target } : {}),
       ...(navigationPolicy ? { navigationPolicy } : {}), ...(originalQuestionHash ? { originalQuestionHash } : {}) })
     const conditions = conditionsFor(true)
     // Keep pre-existing request keys for plain/old searches. Preserve exact
@@ -171,18 +190,49 @@ export const webSearchTool = defineTool({
     let dispatched = false
     let knownFailure: WebSearchError | null = null
     try {
-      const paidProvider = Boolean(configured) || env.webSearchProvider === 'bocha'
+      const paidProvider = Boolean(native || configured) || env.webSearchProvider === 'bocha'
         || (env.webSearchProvider === 'auto' && env.webSearchBochaApiKeyConfigured)
-      const outcome = cached ?? await executeWebToolCall(ctx, 'search', request, paidProvider,
+      const outcome = cached ?? await executeWebToolCall<WebSearchOutcome>(ctx, 'search', request, paidProvider,
         async () => {
           dispatched = true
           if (!ctx.webAdmission) await settleResearchRequest(ctx, 'consumed')
-          const result = await searchWeb(args.query, args.maxResults, ctx.signal, configured, target, navigationPolicy,
+          const searchSignal = native ? AbortSignal.any([ctx.signal, AbortSignal.timeout(Math.max(20_000, env.webSearchTimeoutMs))]) : ctx.signal
+          if (native) {
+            const started = Date.now()
+            let response
+            // Billing still belongs to the configured web tariff. Keep the
+            // executing route and counters in the private dispatch receipt.
+            const nativeReceipt = { modelConfigId: native.identity.id, revision: native.identity.revision,
+              physicalRouteId: native.identity.physicalRouteId ?? null }
+            try {
+              response = await nativeWebSearch(native.route, args.query, args.maxResults, searchSignal, {
+                receipt(id, usage) {
+                  const counters = z.object({ input_tokens: z.number().int().nonnegative(), output_tokens: z.number().int().nonnegative(),
+                    server_tool_use: z.object({ web_search_requests: z.number().int().nonnegative() }) }).safeParse(usage)
+                  if (/^[a-zA-Z0-9_.:-]{1,160}$/u.test(id)) Object.assign(nativeReceipt, { id, ...(counters.success && { usage: counters.data }) })
+                },
+              })
+            } catch {
+              // Leave the dispatch pending even on the legacy path. Never resend an uncertain search.
+              return { provider: 'native', results: [], contextKey, nativeReceipt,
+                attempts: [{ provider: 'native', outcome: 'unknown', durationMs: Date.now() - started }] }
+            }
+            ctx.signal.throwIfAborted()
+            if (response !== null) {
+              // Only provider citations enter research. Generated prose is not source material.
+              const results = publicResults(response.results.filter(item => item.url.length <= 8192).map(item => ({
+                title: item.title.slice(0, 300), url: item.url, snippet: item.snippet.slice(0, WEB_SEARCH_SNIPPET_CHARS), source: '',
+              })), args.maxResults).map(item => ({ ...item, source: new URL(item.url).hostname }))
+              return { provider: 'native', results, contextKey, nativeReceipt }
+            }
+          }
+          const result = await searchWeb(args.query, args.maxResults, searchSignal, configured, target, navigationPolicy,
             ctx.platformWebVerification ? { stopOnUnknown: true } : undefined, publicQuestion)
           return { ...result, contextKey }
         },
-        result => result.results.length === 0 ? 'empty'
-          : result.provider === 'bocha' || result.provider === 'deepseek' ? 'billable' : 'fallback',
+        result => result.provider === 'native' && result.attempts?.some(attempt => attempt.outcome === 'unknown') ? 'unknown'
+          : result.results.length === 0 ? 'empty'
+          : result.provider === 'native' || result.provider === 'bocha' || result.provider === 'deepseek' ? 'billable' : 'fallback',
         ctx.webAdmission ? async tx => {
           if (!await reserveResearchRequest(ctx, 'search', cacheKey, undefined, tx, { query: args.query })) throw new DataAccessError(429, 'WEB_SEARCH_BUDGET', '本任务当前搜索预算已用完，本次未请求、未收费。继续运行不会重置预算。')
           await settleResearchRequest(ctx, 'consumed', tx)

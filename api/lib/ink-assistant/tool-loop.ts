@@ -34,6 +34,7 @@ import { studioDiscovery, studioLookup } from './studio-tools.js'
 import { inkTool, permitsProjection, type ChatInput, type InkTool, type ToolContext, type ToolResult } from './tool-contract.js'
 import type { RecordEntry } from './store.js'
 import { bindSync, memoryRead, stepError, toolSubject } from './run-trace.js'
+import { webContinuation } from './public-question.js'
 import { assistantMessage } from './message-tool.js'
 import { sourceFor } from './dialogue.js'
 import { normalizeAgentFinalText } from '../../../shared/agent-activity-title.js'
@@ -1555,6 +1556,11 @@ export async function continueTools(base: ToolBase,
   const compose = calls.length === 1 && calls[0].function.name === assistantMessage.definition.function.name &&
     JSON.parse(messages.at(-1)!.content).data?.delivered === true &&
     JSON.parse(calls[0].function.arguments).compose === true
+  if (draft.publicWeb) {
+    if (!compose || draft.publicWeb.stage !== 'opening') return null
+    entry.work = 'reading'
+    return webContinuation(draft, available)
+  }
   if (compose) {
     const format = draft.composition?.format
     entry.work = format === 'plot' || format === 'outline' ? 'outline' : format === 'table' ? 'materials' : 'composing'

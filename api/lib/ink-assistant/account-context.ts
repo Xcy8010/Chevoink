@@ -12,7 +12,7 @@ const needed: Record<AccountSection, string> = {
   profile: 'account_profile', plan: 'account_credits', credits: 'account_credits', usage: 'account_credit_history',
   periods: 'account_credit_history', cards: 'account_credits', resets: 'account_credit_history',
 }
-const supported = new Set([...Object.values(needed), ...catalogTools, 'novel_export', 'novel_import', 'account_preferences_get', 'account_preferences_update', 'account_memory_list'])
+const supported = new Set([...Object.values(needed), ...catalogTools, 'web_search', 'novel_export', 'novel_import', 'account_preferences_get', 'account_preferences_update', 'account_memory_list'])
 const restricted = '当前账号的操作权限要求本人到设置中查看或修改。'
 
 // The journal stores only capabilities used by the original projection.

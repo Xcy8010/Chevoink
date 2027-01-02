@@ -248,6 +248,26 @@ it('binds adoption, unread receipts and reset to the verified browser account th
   }
 })
 
+it('persists the public search opening before dispatch, settles both calls and deduplicates after restart', () =>
+  temporaryJournal(async (_tx, local) => {
+    const f = fixture(), store = postgresInkStore(local)
+    Object.assign(f.model, { publicSearch: true })
+    const boot = () => createInkService({ ...f, store, now: () => f.state.now })
+    await boot().execute('a', command({ kind: 'adopt', name: '小墨', look: 'ink' }))
+    const msg = command({ kind: 'chat', text: '你帮我查一下今天常州的天气', surface: 'web' })
+    const opening = '好，我去看看常州今天的天气。'
+    f.post.mockResolvedValueOnce(receipt(opening)).mockImplementationOnce(async () => {
+      expect((await boot().view('a')).turns.filter(t => t.reply.text === opening)).toHaveLength(1)
+      return receipt('常州今天多云。')
+    })
+    const reply = await boot().execute('a', msg)
+    expect(reply.text).toContain('常州今天多云')
+    expect(await boot().execute('a', msg)).toEqual(reply)
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.studio.send).not.toHaveBeenCalled()
+    expect((await boot().view('a')).turns.filter(t => t.reply.text === opening)).toHaveLength(1)
+  }))
+
 it('revalidates a failed document question and commits just one in-place reply and charge after restart', () =>
   temporaryJournal(async (tx, local) => {
     const f = fixture(), store = postgresInkStore(local)

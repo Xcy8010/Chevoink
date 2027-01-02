@@ -38,6 +38,7 @@ type EmptyReason = 'empty_body' | 'refused' | 'incomplete' | 'invalid_call' | 'e
 const emptyReplies = new WeakMap<ModelReceipt, EmptyReason>()
 export const emptyReason = (receipt: ModelReceipt) => emptyReplies.get(receipt)
 export type Draft = {
+  publicWeb?: { query: string; stage: 'opening' | 'search' }
   // Never stored on a turn. Contains only the sending device's original
   // command, and deterministic per-turn control state for native tools.
   requestStage?: 'incoming' | 'premise'
@@ -57,6 +58,7 @@ export type OriginalReceipt = { id: string; quota: number } & ({ kind: 'refunded
 export type LinkHeaders = (gatewayId: string) => Promise<void>
 export type PreparedInkCall = ((link?: LinkHeaders, received?: () => Promise<void>) => Promise<ModelReceipt>) & { stream?: true; timeoutMs?: number }
 export interface InkModel {
+  readonly publicSearch?: boolean
   current(): Promise<Tariff | null>
   // Preparation may read credentials. It must not perform network IO.
   prepare(draft: Draft): Promise<PreparedInkCall | null>
@@ -728,6 +730,7 @@ export function managedInkModel(db: PrismaClient, approvedId?: string): InkModel
   }
   return {
     current,
+    publicSearch: true,
     async recover(query) {
       const { readNonStreamingReceipt } = await import('../admin-yunshu-usage.js')
       return readNonStreamingReceipt(query)
@@ -748,6 +751,10 @@ export function managedInkModel(db: PrismaClient, approvedId?: string): InkModel
       if (base.search || base.hash) return null
       const capabilities = parseModelCapabilities(model.metadata, model.provider)
       const route = { provider: model.provider, model: model.modelName, providerBaseUrl: base.href }
+      if (draft.publicWeb?.stage === 'search') {
+        const { preparePublicSearch } = await import('./web-answer.js')
+        return preparePublicSearch({ ...route, apiKey: key }, draft.publicWeb.query, draft, next => this.prepare(next))
+      }
       const effort = capabilities.defaultReasoningEffort
       const native = resolveResponsesEndpoint({ ...route, baseUrl: base.href, reasoningEffort: effort,
         reasoningParameterMode: capabilities.reasoningParameterMode, toolCallingProtocol: capabilities.toolCallingProtocol })

@@ -154,9 +154,12 @@ export async function executeDurablePublicWeb(lease: RunLeaseToken, operation: A
           messages: [...frame.state.messages, { role: 'user', content: publicWebObservation(step.name, result.output, result.outcome !== 'failed') }] } })
       return result
     })
+    const model = initial.state.configuration.model
     const ctx: ToolContext = { ...owner, chapterId: null, mode: initial.state.configuration.mode, creativeFreedom: initial.state.configuration.creativeFreedom,
       qualityMode: initial.state.configuration.qualityMode, signal, emit: () => {}, platformWebVerification: true,
       publicWebSearchQuestion: initial.question,
+      modelSelection: { ...model, tier: model.tier as NonNullable<ToolContext['modelSelection']>['tier'],
+        reasoningEffort: model.reasoningEffort as NonNullable<ToolContext['modelSelection']>['reasoningEffort'] },
       webAdmission: (tx, work) => withRunLeaseInTransaction(tx, lease, async tx => {
         if (!await permits(tx, await readCurrent(tx))) throw new DataAccessError(403, deniedCode, (await denied(tx)).output)
         const result = await work()

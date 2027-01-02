@@ -4,7 +4,9 @@ import { env } from '../../api/config/env.js'
 import { webSearchTool } from '../../api/lib/agent/tools/search-tools.js'
 import type { ToolContext } from '../../api/lib/agent/tools/types.js'
 
-const mocks = vi.hoisted(() => ({ search: vi.fn(), charge: vi.fn(), configuration: vi.fn(), refund: vi.fn(), refundState: vi.fn(), reconcile: vi.fn() }))
+const mocks = vi.hoisted(() => ({ native: vi.fn(), capable: vi.fn(), resolve: vi.fn(), search: vi.fn(), charge: vi.fn(), configuration: vi.fn(), refund: vi.fn(), refundState: vi.fn(), reconcile: vi.fn() }))
+vi.mock('../../api/lib/native-web-search.js', () => ({ canNativeSearch: mocks.capable, nativeWebSearch: mocks.native }))
+vi.mock('../../api/lib/agent/runtime-auxiliary-call.js', () => ({ resolveDurableAuxiliaryRuntime: mocks.resolve }))
 // Provider POSTs use package fetch/Agent; fallback HTML uses global fetch.
 // Keep both entrypoints inside the same offline response fixtures.
 vi.mock('undici', async original => ({ ...await original<typeof import('undici')>(),
@@ -37,6 +39,81 @@ beforeEach(() => { mocks.search.mockReset(); mocks.charge.mockReset().mockImplem
 afterEach(() => { env.webSearchProvider = originalProvider; env.webSearchBochaApiKey = originalKey; vi.unstubAllGlobals() })
 const context = (): ToolContext => ({ userId: 'fixture', novelId: 'fixture', chapterId: null, sessionId: 'fixture',
   runId: randomUUID(), callId: randomUUID(), mode: 'build', creativeFreedom: 'balanced', qualityMode: 'premium', signal: new AbortController().signal, emit: vi.fn() })
+
+describe('authorised native search dispatch', () => {
+  const args = { query: '常州天气', maxResults: 2 }
+  const route = { tier: 'speed', modelConfigId: 'platform', modelConfigRevision: 7,
+    provider: 'test', modelName: 'fixture', baseUrl: 'https://model.example.com', apiKey: 'test-secret' } as ToolContext['modelRuntime']
+  beforeEach(() => {
+    env.webSearchProvider = 'auto'
+    mocks.capable.mockReset().mockReturnValue(true)
+    mocks.native.mockReset()
+    mocks.resolve.mockReset().mockResolvedValue({ runtime: route })
+  })
+
+  it('resolves a frozen route, registers public citations only, and reuses one paid receipt', async () => {
+    const { searchOutcomeSchema, saveResearchSearchOutcome } = await import('../../api/lib/agent/research-sources.js')
+    const ctx = { ...context(), modelSelection: { tier: 'speed', modelConfigId: 'platform', modelConfigRevision: 7 } as ToolContext['modelSelection'],
+      publicWebSearchQuestion: 'original text' }
+    const item = { title: '常州天气', url: 'https://weather.example.com/cz', snippet: '晴' }
+    mocks.native.mockResolvedValue({ results: [{ ...item, url: 'http://127.0.0.1/' }, item, item], answer: 'invented' })
+    const result = await webSearchTool.execute(ctx, args)
+    expect(result.output).toContain('sourceId: source-0')
+    expect(result.output).not.toMatch(/invented|127\.0\.0\.1|test-secret|source-1/u)
+    expect(mocks.resolve).toHaveBeenCalledWith({ userId: ctx.userId, runId: ctx.runId, modelSelection: ctx.modelSelection })
+    expect(mocks.native).toHaveBeenCalledWith(expect.objectContaining({ providerBaseUrl: route?.baseUrl }), args.query, args.maxResults, expect.any(AbortSignal), expect.objectContaining({ receipt: expect.any(Function) }))
+    const saved = vi.mocked(saveResearchSearchOutcome).mock.lastCall?.[1]
+    expect(searchOutcomeSchema.parse(saved)).toMatchObject({ provider: 'native', results: [{ ...item, source: 'weather.example.com' }] })
+    expect(mocks.charge.mock.calls[0][3]).toBe(true)
+    expect(mocks.charge.mock.calls[0][5](saved)).toBe('billable')
+    await webSearchTool.execute({ ...ctx, callId: randomUUID() }, args)
+    expect(mocks.charge).toHaveBeenCalledOnce()
+    expect(mocks.native).toHaveBeenCalledOnce()
+    expect(mocks.search).not.toHaveBeenCalled()
+  })
+  it('uses the exact supported platform endpoint and never sends a custom or unrelated model', async () => {
+    const { canNativeSearch } = await vi.importActual<typeof import('../../api/lib/native-web-search.js')>('../../api/lib/native-web-search.js')
+    mocks.capable.mockImplementation(canNativeSearch)
+    mocks.native.mockResolvedValue({ results: [], answer: '' })
+    mocks.search.mockResolvedValue({ provider: 'bing', results: [] })
+    const admitted = { ...route!, modelName: 'claude-haiku-5-5-0注入', provider: 'YY2IMG_YunShu', baseUrl: 'https://yunshu.chevolink.com/v1' }
+    const ctx = { ...context(), modelRuntime: admitted }
+    await webSearchTool.execute(ctx, args)
+    expect(mocks.native).toHaveBeenCalledOnce()
+    expect(mocks.search).not.toHaveBeenCalled()
+    await webSearchTool.execute({ ...ctx, callId: randomUUID(), modelRuntime: { ...admitted, baseUrl: 'https://unrelated.example.com' } }, args)
+    expect(mocks.native).toHaveBeenCalledOnce()
+    expect(mocks.search).toHaveBeenCalledOnce()
+  })
+  it('uses the configured fallback under the original debit only on explicit unsupported', async () => {
+    mocks.native.mockResolvedValue(null)
+    mocks.search.mockResolvedValue({ provider: 'deepseek', results: [] })
+    await webSearchTool.execute({ ...context(), modelRuntime: route }, args)
+    expect(mocks.native).toHaveBeenCalledOnce()
+    expect(mocks.search).toHaveBeenCalledOnce()
+    expect(mocks.charge).toHaveBeenCalledOnce()
+  })
+  it('preserves uncertain outcomes without dispatching another engine', async () => {
+    mocks.native.mockRejectedValue(new Error('uncertain'))
+    const classifyResult = vi.fn()
+    mocks.charge.mockImplementationOnce(async (_ctx, _kind, _request, _paid, dispatch, classify) => {
+      classifyResult(classify(await dispatch()))
+      throw new Error('pending')
+    })
+    await webSearchTool.execute({ ...context(), modelRuntime: route }, args)
+    expect(classifyResult).toHaveBeenCalledWith('unknown')
+    expect(mocks.search).not.toHaveBeenCalled()
+  })
+  it('does not send custom credentials and respects disabled search', async () => {
+    mocks.search.mockResolvedValue({ provider: 'bing', results: [] })
+    await webSearchTool.execute({ ...context(), modelRuntime: { ...route!, tier: 'custom' } }, args)
+    env.webSearchProvider = 'disabled'
+    await webSearchTool.execute({ ...context(), modelRuntime: route }, args)
+    expect(mocks.native).not.toHaveBeenCalled()
+    expect(mocks.search).toHaveBeenCalledOnce()
+    expect(mocks.charge).toHaveBeenCalledOnce()
+  })
+})
 
 describe('search URL handoff to the model', () => {
   it('uses the owned original lookup request and applies its site limits after the model drops the site operator', async () => {
