@@ -355,6 +355,10 @@ export const actionTools: InkTool[] = [
     if (explicit && ctx.action.text.slice(explicit.start, explicit.end).trim() !== query) return failed('只能检索明确圈选的公开内容')
     if (!publicQueryAllowed(ctx.action, query) || !canForward(ctx)) return failed('请仅提供可公开检索的关键词')
     const selected = await destinationFor(ctx, params)
+    if (ctx.runtime?.publicSearchAvailable && (!selected || ('text' in selected && !selected.options?.length))) {
+      return { status: 'failed', data: { executed: false, directAvailable: true,
+        reason: '未找到可委派的创作会话。普通公开查询直接用 public_search，不需要会话。明确指定写作助手时才询问委派目标。' } }
+    }
     if (!selected) return expired()
     if ('text' in selected) return selected.options && !ctx.action.replyTo && !ctx.action.image && !ctx.action.document && !ctx.action.attachments
       ? targetPicker(ctx, selected.options, { kind: 'search', query }) : failed(selected.text)

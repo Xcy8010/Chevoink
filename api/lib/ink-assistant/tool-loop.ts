@@ -34,7 +34,7 @@ import { studioDiscovery, studioLookup } from './studio-tools.js'
 import { inkTool, permitsProjection, type ChatInput, type InkTool, type ToolContext, type ToolResult } from './tool-contract.js'
 import type { RecordEntry } from './store.js'
 import { bindSync, memoryRead, stepError, toolSubject } from './run-trace.js'
-import { webContinuation } from './public-question.js'
+import { publicSearch, webContinuation } from './public-question.js'
 import { assistantMessage } from './message-tool.js'
 import { sourceFor } from './dialogue.js'
 import { normalizeAgentFinalText } from '../../../shared/agent-activity-title.js'
@@ -76,6 +76,7 @@ export type ToolRuntime = {
   deviceBound?: true
   deviceTarget?: string
   privateOnly?: true
+  publicSearchAvailable?: boolean
   action: ChatInput
   version: number
   prior?: string
@@ -98,7 +99,11 @@ const letterName = 'assistant_letter_prepare'
 const groups = [...new Set(toolRegistry.map(t => t.group))]
 const core = ['assistant_profile_get', 'assistant_profile_update', 'assistant_look_update', 'user_address_preference_update']
 const taskModes = { watch: 'write', pause: 'confirm', resume: 'confirm', supplement: 'confirm' }
+const publicName = publicSearch.function.name
+const searchGroup = '网站检索'
 function capability(name: string, ctx: ToolContext) {
+  if (name === publicName) return [name, 'read', '直接联网，无需作品或会话。按上下文拟 query，已接话时省略 opening。', '仅小墨额度']
+  if (name === 'web_search') return [name, 'confirm', '仅作者明确委派写作助手检索时使用，需指定创作会话。', '确认后可能消耗创作额度']
   if (name === 'assistant_contact_policy') return [name, 'confirm', '明确暂停全账号主动建议可用 paused 和 apply=true 直接生效；恢复联系和学习时段需确认。', '按聊天计量']
   if (name === 'image_prepare') return [name, 'confirm', '普通插图不填intent或cover。书封新画或修改用generate，改上一张用previous。仅新画且明确换上用generate_apply。只讨论不调用。', '核实目标、费用与授权后可直接生图，不预告确认卡。']
   if (name === 'cover_preview') return [name, 'confirm', '本轮明确应用指定图片时用 apply=true，核实作品、图片、版本与权限后可直接设置。', '不重新生图']
@@ -110,7 +115,7 @@ function capability(name: string, ctx: ToolContext) {
   if (name === 'studio_task_manage') return [name, taskModes, '核验本人指令和会话权限',
     '按小墨聊天计量。watch、pause 不派发；resume、supplement 确认后可能消耗创作额度。', '不保证可撤销']
   const kind = byName.get(name)?.kind ?? (name === 'ink_find' ? 'read' : 'confirm')
-  const studioCost = ['ink_studio', 'studio_delegate', 'web_search', 'image_prepare', 'novel_initialize', 'studio_target_choose'].includes(name)
+  const studioCost = ['ink_studio', 'studio_delegate', 'image_prepare', 'novel_initialize', 'studio_target_choose'].includes(name)
   const access = name === 'assistant_memory_find' || name === 'assistant_memory_save'
     ? ctx.tx.account.assistantMemoryDisabled ? '长期记忆已关闭' : '按范围核验'
     : name === 'device_settings_cancel' && !ctx.runtime?.deviceTarget ? '无本机可撤回操作'
@@ -127,16 +132,25 @@ const catalog = inkTool('ink_tools', '目录',
   z.strictObject({ groups: z.array(z.enum(['创作', ...groups])).max(3).optional(), names: z.array(z.string().max(64)).max(8).optional() }),
   'read', (ctx, input) => {
     const { runtime } = ctx
-    const selected = toolRegistry.filter(tool => input.groups?.includes(tool.group) || input.names?.includes(tool.definition.function.name))
+    // Direct search has its own metered continuation. Discover it without
+    // putting a second executor in the ordinary studio action registry.
+    const direct = runtime?.publicSearchAvailable
+    const selected = toolRegistry.filter(tool => {
+      const name = tool.definition.function.name
+      if (direct && name === 'web_search') return input.names?.includes(name)
+      return input.groups?.includes(tool.group) || input.names?.includes(name)
+    })
     const names = [...new Set([...(input.names ?? []).filter(n => byName.has(n)), ...selected.map(t => t.definition.function.name)])]
     for (const name of ['ink_find', 'ink_studio']) if (input.names?.includes(name) || input.groups?.includes('创作')) names.push(name)
+    if (direct && (input.groups?.includes(searchGroup) || input.names?.includes(publicName) || names.includes('web_search'))) names.unshift(publicName)
     const missing = input.names?.filter(name => !names.includes(name)) ?? []
     if (missing.length && !names.length) return { status: 'failed', data: { error: 'unknown_tool', missing,
       groups: [...groups, '创作'], notice: '这些名称没有注册，不能执行，不要重复猜同一名称。已有目录可直接使用。按需加载 prose_read 正文、setting_read 作品记忆、plan_read 计划、novel_import 导入、novel_export 导出，只有用户明确指定委派才交办；没有对应能力时如实说明或询问。' } }
-    if (runtime && names.length) runtime.loaded = [...new Set([...names, ...(runtime.loaded ?? [])])].slice(0, 16)
+    if (runtime && names.length) runtime.loaded = [...new Set([...names, ...(runtime.loaded ?? [])])].filter(n => n !== publicName).slice(0, 16)
     return { data: names.length ? { executed: false, ...(missing.length && { missing }), loaded: names.slice(0, 16).map(n => capability(n, ctx)),
       ...(names.length > 16 && { loadByName: names.slice(16) }) } :
-      [...toolRegistry.filter(t => t.definition.function.name !== 'mission_start' || !ctx.studio.missions || ctx.studio.missions.enabled()).map(t => [t.group, t.definition.function.name, t.definition.function.name === 'studio_task_manage' ? taskModes : t.kind]),
+      [...(direct ? [[searchGroup, publicName, 'read']] : []),
+        ...toolRegistry.filter(t => t.definition.function.name !== 'mission_start' || !ctx.studio.missions || ctx.studio.missions.enabled()).map(t => [t.group, t.definition.function.name, t.definition.function.name === 'studio_task_manage' ? taskModes : t.kind]),
         ['创作', 'ink_find', 'read'], ['创作', 'ink_studio', 'confirm']] }
   })
 
@@ -145,7 +159,7 @@ export function knownDiscovery(call: ToolCall) {
   try {
     const args = JSON.parse(call.function.arguments)
     return Object.keys(args).every(k => k === 'names' || k === 'groups') &&
-      (args.names ?? []).every((name: string) => byName.has(name) || name === 'ink_find' || name === 'ink_studio') &&
+      (args.names ?? []).every((name: string) => byName.has(name) || name === publicName || name === 'ink_find' || name === 'ink_studio') &&
       (args.groups ?? []).every((group: string) => groups.includes(group) || group === '创作')
   } catch { return false }
 }
@@ -1044,6 +1058,7 @@ export async function continueTools(base: ToolBase,
   if (runtime.memory && (runtime.memory.owner !== base.owner || runtime.memory.epoch !== tx.account.epoch ||
       runtime.memory.epoch !== entry.epoch || runtime.memory.turn !== entry.turn.id)) return null
   const prior = scope === 'normal' && runtime.prior && !entry.tools?.memoryState?.closed ? await tx.entry(runtime.prior) : undefined
+  runtime.publicSearchAvailable = allowed.has(publicName) && !runtime.privateOnly && !runtime.review && !entry.noArchive
   const ctx: ToolContext = { ...base, runtime, action: runtime.action, prior: prior ?? undefined, upload: draft.image }
   // Never drop a model proposal from the ledger. Only eligible calls can
   // resolve prior objects, trigger a reviewer or reach an executor.
@@ -1152,6 +1167,7 @@ export async function continueTools(base: ToolBase,
     priorAddress.ticket === tx.account.syncReceipt?.memory && priorChanges?.notes.includes(priorAddress.index) &&
     addressValue(tx.account, entry, runtime.memory, priorAddress.index) === priorAddress.value ? priorAddress : undefined
   let figures = draft.studioFigures
+  let unresolvedSearch = false
   // A single label cannot identify one of several different operations.
   const title = !runtime.privateOnly && !runtime.discussionWithdrawn && !sealed &&
     calls.filter(c => c.function.name !== assistantMessage.definition.function.name).length <= 1
@@ -1194,6 +1210,10 @@ export async function continueTools(base: ToolBase,
         eligible && name === 'assistant_memory_forget' && result.status === 'failed') changedAt = call.id
     if (result.device && !runtime.device) runtime.device = { plan: result.device, call: call.id }
     const status = result.status ?? 'ok'
+    if (name === 'web_search' && calls.length === 1 && status === 'failed') {
+      unresolvedSearch = !allowed.has(name) || (!!result.data && typeof result.data === 'object' &&
+        'directAvailable' in result.data && result.data.directAvailable === true)
+    }
     if (name !== assistantMessage.definition.function.name && !blocked) {
       const work = workFor(name, call.function.arguments, status)
       if (work) entry.work = work
@@ -1601,9 +1621,10 @@ export async function continueTools(base: ToolBase,
   }
   const availableTools = !compose && round < (runtime.contentFollowUp ? 16 : 8) && runtime.repeats < 2
     ? nativeTools(runtime.loaded, runtime.privateOnly) : undefined
-  const web = draft.tools?.find(t => t.function.name === 'public_search')
-  if (web && !ledger.private && !entry.noArchive && !runtime.privateOnly && !draft.runtime?.review &&
-      calls.every(call => ['ink_tools', 'assistant_message_send'].includes(call.function.name))) availableTools?.unshift(web)
+  // Keep discovery and speech recoverable, including a rejected studio
+  // lookup. Never carry private tool output into a public search.
+  const safeContinuation = unresolvedSearch || calls.every(call => ['ink_tools', 'assistant_message_send'].includes(call.function.name))
+  if (runtime.publicSearchAvailable && !ledger.private && !entry.noArchive && safeContinuation) availableTools?.unshift(publicSearch)
   const tools = round < 8 ? availableTools : availableTools?.filter(({ function: { name } }) =>
     name === 'ink_tools' || name === 'assistant_message_send' || contentReads.has(name) || contentWrites.has(name))
   if (compose && context !== messages && !draft.image && draft.composition?.format === 'text') {
@@ -1616,6 +1637,7 @@ export async function continueTools(base: ToolBase,
     return revision && { ...revision, runtime, studioFigures: figures }
   }
   const next = fit(context, draft.tariff, available, draft.image, tools, compose ? 'compose' : undefined) ??
-    (tools && !runtime.privateOnly ? fitCompactChat(messages, draft.tariff, available, draft.image, tools.filter(t => runtime.loaded?.includes(t.function.name))) : null)
+    (tools && !runtime.privateOnly ? fitCompactChat(messages, draft.tariff, available, draft.image,
+      tools.filter(t => t.function.name === publicName || runtime.loaded?.includes(t.function.name))) : null)
   return next && { ...next, runtime, studioFigures: figures }
 }

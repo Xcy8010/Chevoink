@@ -358,8 +358,9 @@ export function fit(messages: Message[], tariff: Tariff, available: number, imag
     if (canSend && tools?.some(t => t.function.name === 'plan_read')) {
       base += deliveryRhythm
     }
-    const searchHint = '公开信息用 public_search，先用 opening 接话并自拟 query，重试承接前文，勿用聊天长答替代搜索。'
-    if (tools?.some(t => t.function.name === 'public_search') && !base.includes(searchHint)) base += searchHint
+    const searchHint = '公开信息由你直接用 public_search 查，无需作品或会话，仅用小墨额度。重试承接前文，自拟 query。用 opening 自然接话，已接话则省略。仅作者明确委派写作助手检索时才按名称加载 web_search。以本轮工具为准，旧回复不代表当前能力。'
+    base = base.replace(searchHint, '')
+    if (tools?.some(t => t.function.name === 'public_search')) base += searchHint
     const pastCalls = bounded.some(m => m.tool_calls?.length)
     const rhythm = purpose === 'compose' ? writingRhythm(tools) : !canSend ? ordinaryRhythm : pastCalls ? titledContinuation : messageRhythm
     bounded[0] = { ...bounded[0], content: base.replace(ordinaryRhythm, rhythm) }
@@ -368,6 +369,11 @@ export function fit(messages: Message[], tariff: Tariff, available: number, imag
     const actual = tools?.length ? '本轮仅可调用这些工具：' + tools.map(tool => tool.function.name).join('、') + '。' :
       '无可用工具，只按已有资料和回执答。'
     bounded[0] = { ...bounded[0], content: bounded[0].content.replace(discoveryDescription, actual) }
+  }
+  if (tools?.some(t => t.function.name === 'public_search')) {
+    tools = tools.map(t => t.function.name === 'ink_tools' && t !== compactDirectory ? {
+      ...t, function: { ...t.function, description: '网站检索 public_search 可直接调用，web_search 仅用于委派写作助手。' + t.function.description },
+    } : t)
   }
   const rate = inputRate(tariff)
   // Only history before the latest author message can be removed. Keep
@@ -549,8 +555,11 @@ export function resolveStory(body: Message[], call: ToolCall, tariff: Tariff, av
 export function fitCompactChat(messages: Message[], tariff: Tariff, available: number, image?: Buffer,
   loaded: OpenAIToolDefinition[] = []) {
   const extensions = loaded.filter(t => !compactChatTools.some(compact => compact.function.name === t.function.name))
+  const direct = extensions.find(t => t.function.name === 'public_search')
   return fit(messages, tariff, available, image, [...compactChatTools, ...extensions]) ??
     fit(messages, tariff, available, image, [compactDirectory, ...extensions]) ??
+    (direct && extensions.length > 1 ? fit(messages, tariff, available, image, [compactDirectory, direct]) ??
+      fit(messages, tariff, available, image, [direct]) : null) ??
     (extensions.length ? fit(messages, tariff, available, image, extensions) ??
       fit(messages, tariff, available, image, [compactDirectory, shortMessage]) ?? fit(messages, tariff, available, image, [compactDirectory]) : null) ??
     fit(messages, tariff, available, image)
