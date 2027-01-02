@@ -175,7 +175,7 @@ function isPublishedAtReachable(publishedAt: string | null | undefined): boolean
 export function isPublicReadableChapter(chapter: ReadableChapterLike): boolean {
   return (
     chapter.status === 'published' &&
-    chapter.visibility === 'public' &&
+    (chapter.visibility === 'public' || chapter.visibility === 'followers') &&
     isPublishedAtReachable(chapter.publishedAt ?? null)
   )
 }

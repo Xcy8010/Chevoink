@@ -28,7 +28,8 @@ export function preparePublicSearch(route: Parameters<typeof nativeWebSearch>[0]
       if (!proof) throw Error('Missing search receipt')
       const sources = [...new Set(result.results.map(r => new URL(r.url).hostname))].slice(0, 3)
       const text = dialogueCopy(result.answer)
-      proof.answer = text && !containsCredential(text) ? text + '\n\n来源：' + sources.join('、') : '这次没找到能核实答案的网页。'
+      if (text && sources.length && !containsCredential(text)) proof.answer = text + '\n\n来源：' + sources.join('、')
+      else proof.noSearchEvidence = true
       return proof
     }
     // Backend lookup stays inside this Ink turn. Never create a Studio

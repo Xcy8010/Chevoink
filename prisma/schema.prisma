@@ -632,7 +632,26 @@ model Novel {
   @@map("novels")
 }
 
+model PublicationJob {
+  id String @id
+  planId String @map("plan_id")
+  owner String
+  novelId String @map("novel_id")
+  chapterId String @map("chapter_id")
+  dueAt DateTime @map("due_at")
+  state String
+  generation Int @default(1)
+  details Json
+  receipt Json?
+  updatedAt DateTime @updatedAt @map("updated_at")
+  @@unique([planId, chapterId, dueAt])
+  @@index([owner, novelId, state])
+  @@index([state, dueAt])
+  @@map("publication_jobs")
+}
+
 model Chapter {
+  publicationScope String? @map("publication_scope")
   archivedAt           DateTime?              @map("archived_at")
   archivedByImportId   String?                @map("archived_by_import_id") @db.VarChar(64)
   id                   String                 @id @default(cuid()) @db.VarChar(64)

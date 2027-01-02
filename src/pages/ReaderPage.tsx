@@ -40,7 +40,7 @@ export default function ReaderPage() {
     )
   }
 
-  if (state.readerQuery.isLoading) {
+  if (state.readerQuery.isLoading || (!state.reader && state.readerQuery.isFetching)) {
     return <ReaderSkeleton />
   }
 

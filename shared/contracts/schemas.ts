@@ -1,3 +1,4 @@
+import { MAX_NOVEL_TAGS, uniqueNovelTags } from './novel-tags.js'
 import { contextRefsSchema } from './context-refs.js'
 import { selectableModelTierSchema } from './model-tier.js'
 import { publicWebQuestionSchema } from './public-web-research.js'
@@ -34,7 +35,7 @@ export const createNovelSchema = z.object({
   displayTitle: z.string().optional(),
   summary: nonEmptyText,
   categoryId: z.string().optional(),
-  tags: z.array(z.string()).default([]),
+  tags: z.array(z.string()).transform(uniqueNovelTags).pipe(z.array(z.string()).max(MAX_NOVEL_TAGS)).default([]),
   visibility: visibilitySchema.optional(),
   status: z.enum(['draft', 'published']).optional(),
 })
@@ -58,9 +59,10 @@ export const uploadNovelCoverSchema = z.object({
   coverDataUrl: nonEmptyText,
 })
 
-/** POST /api/novels/:novelId/publish（chapterIds 缺省视为 []，visibility 缺省由路由补 'public'） */
+/** POST /api/novels/:novelId/publish（chapterIds 缺省视为 []，visibility 缺省继承作品设置） */
 export const publishNovelSchema = z.object({
   chapterIds: z.array(z.string().min(1)).default([]),
+  bookVisibility: visibilitySchema.optional(),
   visibility: visibilitySchema.optional(),
 })
 

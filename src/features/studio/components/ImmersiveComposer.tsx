@@ -345,7 +345,7 @@ export default function ImmersiveComposer({
       },
       public: {
         title: '确认将可见范围设置为公开',
-        description: '执行后，这一章会对外公开可见。',
+        description: '整书仅自己可见时，本章也仅自己可见。否则，所有读者都可以阅读本章。',
         confirmLabel: '确认设置为公开',
       },
     }

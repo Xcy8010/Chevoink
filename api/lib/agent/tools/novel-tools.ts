@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 
 import { DataAccessError, prisma } from '../../prisma.js'
+import { invalidatePublication, publishInTransaction } from '../../data/publication.js'
 import { recalculateNovelStats } from '../../data/internal.js'
 import { ALL_NOVEL_TAGS, MAX_NOVEL_TAGS, PRIMARY_CATEGORIES } from '../../../../shared/contracts/novel-tags.js'
 import { BOOTSTRAP_NOVEL_SUMMARY, getMissingNovelPublishFields, NOVEL_PUBLISH_FIELDS, novelPublishMetadataMessage } from '../../../../shared/contracts/novel-publish.js'
@@ -32,7 +33,7 @@ export const novelCreateTool = defineTool({
   parameters: z.object({
     title: z.string().min(1).max(120).describe('作品名称'),
     summary: z.string().min(1).max(1000).describe('作品简介'),
-    tags: z.array(z.string().min(1).max(24)).min(1).max(MAX_NOVEL_TAGS).describe(`站内标签，最多 ${MAX_NOVEL_TAGS} 个`),
+    tags: z.array(z.string().min(1).max(24)).min(1).describe(`站内标签，最多 ${MAX_NOVEL_TAGS} 个`),
   }),
   permission: { ...WRITE_PERMISSION, plan: 'allow' },
   readOnly: false,
@@ -64,7 +65,8 @@ export const novelCreateTool = defineTool({
     }
 
     const title = args.title.trim()
-    const summary = args.summary.trim(), tagNames = dedupedTags.slice(0, MAX_NOVEL_TAGS)
+    if (dedupedTags.length > MAX_NOVEL_TAGS) throw new DataAccessError(400, 'INVALID_ARGUMENTS', `标签最多 ${MAX_NOVEL_TAGS} 个`)
+    const summary = args.summary.trim(), tagNames = dedupedTags
     const novelSetupRecap = title && summary && tagNames.length
       ? { title, summary, tagNames, cover: await readNovelSetupCover(db, ctx, novel.coverAssetId), ...setupPreferences } : undefined
     ctx.signal.throwIfAborted()
@@ -122,7 +124,7 @@ export const novelUpdateMetaTool = defineTool({
   parameters: z.object({
     title: z.string().trim().min(1).max(120).optional().describe('作者明确授权采用或修改的当前作品书名'),
     summary: z.string().min(1).max(1000).optional().describe('新的作品简介'),
-    tags: z.array(z.string().min(1).max(24)).max(10).optional().describe(`新的标签列表（整体替换，必须来自站内标签库，最多 ${MAX_NOVEL_TAGS} 个）`),
+    tags: z.array(z.string().min(1).max(24)).optional().describe(`新的标签列表（整体替换，必须来自站内标签库，最多 ${MAX_NOVEL_TAGS} 个）`),
   }),
   permission: { ...WRITE_PERMISSION, plan: 'allow' },
   readOnly: false,
@@ -161,10 +163,10 @@ export const novelUpdateMetaTool = defineTool({
     let rejectedTags: string[] = []
     if (args.tags !== undefined) {
       const deduped = [...new Set(args.tags.map((tag) => tag.trim()).filter(Boolean))]
-      if (baseline && deduped.length > MAX_NOVEL_TAGS) {
+      if (deduped.length > MAX_NOVEL_TAGS) {
         throw new DataAccessError(400, 'INVALID_ARGUMENTS', `站内标签去重后最多 ${MAX_NOVEL_TAGS} 个，请精简后再提交。本次未修改。`)
       }
-      nextTags = deduped.filter((tag) => ALL_NOVEL_TAGS.includes(tag)).slice(0, MAX_NOVEL_TAGS)
+      nextTags = deduped.filter((tag) => ALL_NOVEL_TAGS.includes(tag))
       rejectedTags = deduped.filter((tag) => !ALL_NOVEL_TAGS.includes(tag))
 
       if (completeInitialization && (nextTags.length === 0 || rejectedTags.length > 0) || nextTags.length === 0 && rejectedTags.length > 0) {
@@ -267,8 +269,11 @@ export const coverPromptSetTool = defineTool({
 export const novelPublishTool = defineTool({
   name: 'novel_publish',
   title: '发布作品',
-  description: '把作品切换到公开发布状态。高危操作，需要用户确认。',
+  description: '按作者指定的整书范围和逐章例外发布，未指定范围时沿用作品设置。默认最新保存稿，指定 revision 时使用对应版本。需作者确认。',
   parameters: z.object({
+    bookVisibility: z.enum(['public', 'followers', 'private']).optional(),
+    chapters: z.array(z.object({ id: z.string().min(1), visibility: z.enum(['public', 'followers', 'private']).optional(),
+      revision: z.int().positive().optional() })).optional(),
     confirmTitle: z.string().describe('复述当前书名以确认操作对象'),
   }),
   permission: DANGEROUS_PERMISSION,
@@ -289,10 +294,10 @@ export const novelPublishTool = defineTool({
     const missing = getMissingNovelPublishFields({ ...novel, tags: novel.tagNames })
     if (missing.length) return { outcome: 'failed', output: novelPublishMetadataMessage(missing) }
     ctx.signal.throwIfAborted()
-    await db.novel.update({
-      where: { id: ctx.novelId },
-      data: { status: 'published', publishedAt: new Date() },
-    })
+    const publish = (tx: Prisma.TransactionClient) => publishInTransaction(tx, ctx.userId, ctx.novelId,
+      args.chapters ?? [], args.bookVisibility, false, args.confirmTitle.trim())
+    if (ctx.transaction) await publish(ctx.transaction)
+    else await prisma.$transaction(publish)
 
     return {
       output: `作品《${novel.title}》已发布。`,
@@ -326,7 +331,12 @@ export const novelArchiveTool = defineTool({
     }
     if (args.confirmTitle.trim() !== (novel.displayTitle?.trim() || novel.title)) return { outcome: 'failed', output: '确认书名与当前作品不一致，作品未下架。请核对当前标题后再确认。' }
     ctx.signal.throwIfAborted()
-    await db.novel.update({ where: { id: ctx.novelId }, data: { status: 'archived' } })
+    const archive = async (tx: Prisma.TransactionClient) => {
+      await tx.novel.update({ where: { id: ctx.novelId, authorId: ctx.userId }, data: { status: 'archived' } })
+      await invalidatePublication(tx, ctx.novelId)
+    }
+    if (ctx.transaction) await archive(ctx.transaction)
+    else await prisma.$transaction(archive)
 
     return {
       output: `作品《${novel.title}》已下架。`,

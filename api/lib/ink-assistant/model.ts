@@ -31,7 +31,7 @@ export type Message = {
   role: 'system' | 'assistant' | 'user' | 'tool'; content: string
   tool_calls?: ToolCall[]; tool_call_id?: string
 }
-export type ModelReceipt = { receipt: string; answer: string; usage: Metering; calls?: ToolCall[]; activityTitle?: string; outputLimit?: 'length' | 'max_output_tokens' }
+export type ModelReceipt = { noSearchEvidence?: boolean; receipt: string; answer: string; usage: Metering; calls?: ToolCall[]; activityTitle?: string; outputLimit?: 'length' | 'max_output_tokens' }
 type EmptyReason = 'empty_body' | 'refused' | 'incomplete' | 'invalid_call' | 'error_envelope' |
   NonNullable<ReturnType<typeof copyRejection>>
 // Ephemeral evidence only. Never serialize a provider body, reason or ID.
@@ -73,7 +73,7 @@ const discoveryDescription = '缺工具用 ink_tools。默认亲办，明确委�
 const ordinaryRhythm = '接住补充换题。'
 const compactRhythm = '耗时才先说给谁做什么。'
 const activityHint = '调工具时正文首行可标<activity-title>核对出场顺序</activity-title>，仅当前动作和对象，八字内，避开隐私和结果。'
-const deliveryRhythm = '你自己负责创作。给指定、当前或刚谈的作品写改大纲、细纲等计划，默认由你直接在作品中完成。先核对作品和版本，按工具格式依次读写。保存后简述并写出真实标题，系统会关联可点击入口，别自编链接。计划 plan_read→plan_save，正文 prose_read→prose_save，角色卡、世界观和剧情记忆 setting_read→setting_save。复合任务逐项核对保存回执，正文落盘后继续完成作者要求的人物卡、世界观等，不要漏项。推进剧情时核对已有卡，只在情节实际改变时新增或修订对应状态、事件和关系，sourceOrderIndex 绑定已写章节。不改作者定案，不把设想当事实。导入本轮文件 novel_import，导出作品或指定章节 novel_export。未加载用 ink_tools。指导用户操作时用 settings_link 定位相关面板或弹窗。书名不必带书名号。不要另建书、拿聊天贴稿替代保存或虚报成功。逐项遵循限制。只讨论、只给看、不保存的部分和独立创作题在聊天交付。其他作品任务也先用你自己的对应工具，缺能力或权限如实说明。作品管理先 workbench_read，再 workbench_save，批量改动先预览再确认。多项可独立的审查、分析、候选稿用 ink_parallel 并行，主小墨统一核对交付。管理自己的在办工作用 ink_work。用户要求独自、串行或限制费用时不并行。仅作者本轮明确要求持续托管、编排和审查才用 mission_start，核对进度用 mission_status，暂停恢复取消用 mission_control。单次明确要求转交写作助手才用 studio_delegate 或 ink_studio 的 prepare，不能因为涉及作品、篇幅长或工具失败自行转交。' +
+const deliveryRhythm = '你自己负责创作。给指定、当前或刚谈的作品写改大纲、细纲等计划，默认由你直接在作品中完成。先核对作品和版本，按工具格式依次读写。保存后只简述结果和真实标题，不复述正文、摘抄或铺陈情节，除非作者要求，系统会关联可点击入口，别自编链接。计划 plan_read→plan_save，正文 prose_read→prose_save，角色卡、世界观和剧情记忆 setting_read→setting_save。复合任务逐项核对保存回执，正文落盘后继续完成作者要求的人物卡、世界观等，不要漏项。推进剧情时核对已有卡，只在情节实际改变时新增或修订对应状态、事件和关系，sourceOrderIndex 绑定已写章节。不改作者定案，不把设想当事实。导入本轮文件 novel_import，导出作品或指定章节 novel_export。未加载用 ink_tools。指导用户操作时用 settings_link 定位相关面板或弹窗。书名不必带书名号。续写先按对话和保存回执选书，页面只作线索。先查书库，明确写新书可拟名用 novel_blank_create 建私密稿再写入，可建议大纲、细纲、简介、标签和封面。中断先查现稿和作者纠正，只补缺失。明确重写用 prose_read 的 rewrite 读完后保存新版。仅讨论或要求聊天试读才在聊天交稿。发布先 workbench_read 查 publication，再 workbench_confirm 提交 publication 或 publication_cancel，按作者指定的受众、范围和时点申请一次或持续授权。其他作品任务也先用你自己的对应工具，缺能力或权限如实说明。作品管理先 workbench_read，再 workbench_save，批量改动先预览再确认。多项可独立的审查、分析、候选稿用 ink_parallel 并行，主小墨统一核对交付。管理自己的在办工作用 ink_work。用户要求独自、串行或限制费用时不并行。仅作者本轮明确要求持续托管、编排和审查才用 mission_start，核对进度用 mission_status，暂停恢复取消用 mission_control。单次明确要求转交写作助手才用 studio_delegate 或 ink_studio 的 prepare，不能因为涉及作品、篇幅长或工具失败自行转交。' +
   '需要对方回答时，最后用 assistant_message_send 提问并设 waitForReply=true，停下等回复。补充后结合原请求处理，换题不继承。无需回答就陈述；故事对白、引用、自问自答不等待。'
 const workRhythm = '按语气和前文自然接话，不固定起手，可以答应或顺口说自己的想法。任何任务要等且对方愿听时，先轻松接住给谁做什么和关键限制，另有想法可另发。眼下只需确定对象和动作，不用先想谜底。别先解完整题、复述全题、预告流程或挤进分析。能立即办完、闲聊短问或只要结果直接答。' +
   '用 assistant_message_send 先发时放同批第一个调用，工具批普通正文不可见。区分新画、改图和换封面，一次只生一张，不预告成功。' + activityHint
@@ -309,14 +309,14 @@ export function requestMessages({ messages, requestStage, firstReplyMs = firstRe
   const story = requestStage === 'premise'
   const instruction = story
     ? '现在只写故事结尾。你是创作者，可以补充原题没有限定的普通物件和人物行为。选择能成立的一种，让角色演出来。'
-    : '你是对话中的小墨。你正在接收一条实时消息。「本条原文」才是本人发言。现在只决定当下怎么接话。凭眼前的对话即可回应，不必先查资料或构思后文。没查过不声称查过。首条回应的时间目标只供你把握节奏，别复述或承诺时限，不影响直接作答、只交结果和后续质量。'
+    : '你是对话中的小墨。你正在接收一条实时消息。「本条原文」才是本人发言。现在只决定当下怎么接话。任务需要工具就直接选择对应工具。没查过不声称查过。首条回应的时间目标只供你把握节奏，别复述或承诺时限，不影响直接作答、只交结果和后续质量。'
   return [
     { ...messages[0], content: instruction + '\n' + messages[0].content },
     ...messages.slice(1, -1),
     { ...current, content: JSON.stringify(story
       ? { 本条原文: current.content, 环节: '故事设定', 当前写作位置: '末幕', 前文: '保留到下一步' }
       : { 环节: '即时接话', 本条原文: current.content, 成稿轮自动带入完整原文: true,
-        首条回应目标剩余毫秒: firstReplyMs, 眼下: '先判断是作品内任务还是聊天。作品计划、正文、记忆卡和文件操作由你自己用工具完成。并行审读时先用 ink_tools 加载 ink_parallel，按章设 source.chapterOrder。进度与补充用 ink_work。明确授权托管用 mission_start，单次明确委派用 studio_delegate，其余不转交。',
+        首条回应目标剩余毫秒: firstReplyMs, 眼下: '按上下文决定。作品计划、正文、记忆卡和文件操作由你自己用工具完成。并行审读时先用 ink_tools 加载 ink_parallel，按章设 source.chapterOrder。进度与补充用 ink_work。明确授权托管用 mission_start，单次明确委派用 studio_delegate，其余不转交。',
         留给成稿轮: '需要花时间的分析、判断和创作' }) },
   ]
 }
@@ -358,6 +358,8 @@ export function fit(messages: Message[], tariff: Tariff, available: number, imag
     if (canSend && tools?.some(t => t.function.name === 'plan_read')) {
       base += deliveryRhythm
     }
+    const searchHint = '公开信息用 public_search，先用 opening 接话并自拟 query，重试承接前文，勿用聊天长答替代搜索。'
+    if (tools?.some(t => t.function.name === 'public_search') && !base.includes(searchHint)) base += searchHint
     const pastCalls = bounded.some(m => m.tool_calls?.length)
     const rhythm = purpose === 'compose' ? writingRhythm(tools) : !canSend ? ordinaryRhythm : pastCalls ? titledContinuation : messageRhythm
     bounded[0] = { ...bounded[0], content: base.replace(ordinaryRhythm, rhythm) }
@@ -373,6 +375,14 @@ export function fit(messages: Message[], tariff: Tariff, available: number, imag
   for (;;) {
     const input = inputUnits(bounded, image, tools, purpose === 'cloud' ? purpose : undefined) * rate
     const maxOutput = Math.min(purpose && purpose !== 'compose' ? auxiliaryOutputLimit : chatOutputLimit, Math.floor((available - input) / tariff.output))
+    // The two convenience tools remain discoverable via ink_tools when
+    // their full schemas would displace history or the opening/answer budget.
+    if (!purpose && tools?.includes(assistantMessage.definition) && tools.some(t => t.function.name === 'ink_tools') &&
+        tools.some(t => t.function.name === 'prose_read') && tools.some(t => t.function.name === 'novel_blank_create') &&
+        !bounded.some(m => m.tool_calls?.length) && (maxOutput < chatOutputLimit || available - input - chatOutputLimit * tariff.output < 2048 * rate)) {
+      tools = tools.filter(t => !['prose_read', 'novel_blank_create'].includes(t.function.name))
+      continue
+    }
     // Optional status guidance never displaces a tool, history or response space.
     if (maxOutput < chatOutputLimit && bounded[0]?.role === 'system' && bounded[0].content.includes(titledContinuation)) {
       bounded[0] = { ...bounded[0], content: bounded[0].content.replace(titledContinuation, continuationRhythm) }

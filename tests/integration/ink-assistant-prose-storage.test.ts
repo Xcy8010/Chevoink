@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import * as flags from '../../api/lib/agent2-feature-flags.js'
 import type { InkProseDraft, InkProseView } from '../../api/lib/ink-assistant/prose-storage.js'
+import { rollbackChangeSetData } from '../../api/lib/data/changeset.js'
 import { inJournal } from '../../api/lib/ink-assistant/read-scope.js'
 import { studioBridge } from '../../api/lib/ink-assistant/workspace.js'
 import { prisma } from '../../api/lib/prisma.js'
@@ -20,6 +21,24 @@ const target = (view: InkProseView) => ({
 })
 
 describe.runIf(available)('小墨直接读写章节正文', () => {
+  it('stores exact rewrite history atomically without changing published text, and rolls back only the current revision', () => withWriter(async owner => {
+    const { novelId, second } = await manuscript(owner)
+    const where = { id: second.id }
+    await prisma.chapter.update({ where, data: { publishedContent: '读者可见旧稿', publishedRevision: second.revision } })
+    const view = await read(owner, novelId, 2, undefined, 'existing')
+    const draft = { ...target(view), intent: 'rewrite' as const, content: '潮水退到了石阶下。' }
+    const saved = await save(owner, novelId, draft)
+    await expect(save(owner, novelId, draft)).rejects.toMatchObject({ code: 'CHAPTER_REVISION_CONFLICT' })
+    expect(await prisma.chapter.findUnique({ where })).toMatchObject({ content: draft.content, publishedContent: '读者可见旧稿',
+      publishedRevision: second.revision, revision: second.revision + 1 })
+    const rows = await prisma.changeSet.findMany({ where: { userId: owner, novelId }, include: { patches: true } })
+    expect(rows).toMatchObject([{ status: 'applied', patches: [{ targetId: second.id, field: 'content',
+      before: second.content, after: saved.content, expectedRevision: second.revision, appliedRevision: saved.revision }] }])
+    await rollbackChangeSetData(owner, rows[0].id)
+    expect(await prisma.chapter.findUnique({ where })).toMatchObject({ content: second.content,
+      publishedContent: '读者可见旧稿', revision: saved.revision + 1 })
+  }), 30_000)
+
   it('checks neighboring chapters and the plan revision, then binds the selected future detail to the saved draft', () => withWriter(async owner => {
     const { novelId, second } = await manuscript(owner)
     const outline = await studio.savePlan!(owner, novelId, { title: '总纲', content: '在港口等人。', planKind: 'outline' })

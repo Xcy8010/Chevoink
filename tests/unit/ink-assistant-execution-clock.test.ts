@@ -27,7 +27,7 @@ it('budgets the live acknowledgement against server elapsed time without imposin
     const timed = executionDraft(first, requestedAt + elapsed, { requestedAt, attemptAt })
     const wire = requestMessages(timed)
     expect(timed.maxOutput).toBe(8192)
-    expect(timed.tools).toHaveLength(16)
+    expect(timed.tools).toHaveLength(18)
     expect(timed.messages.at(-1)?.content).toBe(text)
     expect(wire.slice(1, -1)).toEqual(timed.messages.slice(1, -1))
     const event = JSON.parse(wire.at(-1)!.content)

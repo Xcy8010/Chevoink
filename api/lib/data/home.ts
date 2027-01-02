@@ -6,7 +6,7 @@
 import type { NovelCard } from '../../../shared/contracts/index.js'
 import { hotScore, totalScore, RECOMMEND_ALGORITHM_VERSIONS } from '../../../shared/recommend/scoring.js'
 import { prisma } from '../prisma.js'
-import { novelInclude, postInclude, toNovelCard, toPost, toTopic } from './internal.js'
+import { publicCardInclude, postInclude, toNovelCard, toPost, toTopic } from './internal.js'
 import { attachPostViewerFlags, computePostRecommendScore, getViewerPostFlags } from './post.js'
 import { searchableNovelWhere } from './search.js'
 
@@ -16,14 +16,14 @@ async function buildHomePayload() {
   const [recentPool, popularPool, hotTopics, hotPostRecords] = await prisma.$transaction([
     // 候选池通道一：最近更新作品
     prisma.novel.findMany({
-      include: novelInclude,
+      include: publicCardInclude(),
       where: searchableNovelWhere,
       orderBy: [{ lastPublishedAt: 'desc' }, { updatedAt: 'desc' }],
       take: 200,
     }),
     // 候选池通道二：历史热门作品（修复旧版只按更新取 120 本时，热门但久未更新作品进不了首页推荐位）
     prisma.novel.findMany({
-      include: novelInclude,
+      include: publicCardInclude(),
       where: searchableNovelWhere,
       orderBy: [{ viewCount: 'desc' }, { favoriteCount: 'desc' }],
       take: 200,
@@ -104,6 +104,14 @@ export async function getHomePayloadData(viewerUserId?: string | null) {
   }
 
   const payload = homePayloadCache.payload
+  // Cached rankings must lose a withdrawn work immediately, including when
+  // a different worker or scheduler changed its audience.
+  const ids = new Set([...payload.continueReading, ...payload.recommendedNovels, ...payload.latestUpdatedNovels,
+    ...payload.rankingHot, ...payload.rankingNew, ...payload.rankingFinished].map(card => card.id))
+  for (const post of payload.hotPosts) if (post.relatedNovel) ids.add(post.relatedNovel.id)
+  const publicIds = new Set((await prisma.novel.findMany({ where: { ...searchableNovelWhere, id: { in: [...ids] } },
+    select: { id: true } })).map(row => row.id))
+  const readable = (card: NovelCard) => publicIds.has(card.id)
   const flags = await getViewerPostFlags(
     viewerUserId,
     payload.hotPosts.map((post) => post.id),
@@ -111,7 +119,14 @@ export async function getHomePayloadData(viewerUserId?: string | null) {
 
   return {
     ...payload,
-    hotPosts: payload.hotPosts.map((post) => attachPostViewerFlags(post, flags)),
+    continueReading: payload.continueReading.filter(readable),
+    recommendedNovels: payload.recommendedNovels.filter(readable),
+    latestUpdatedNovels: payload.latestUpdatedNovels.filter(readable),
+    rankingHot: payload.rankingHot.filter(readable),
+    rankingNew: payload.rankingNew.filter(readable),
+    rankingFinished: payload.rankingFinished.filter(readable),
+    hotPosts: payload.hotPosts.map(post => attachPostViewerFlags(post.relatedNovel && !publicIds.has(post.relatedNovel.id)
+      ? { ...post, relatedNovel: null } : post, flags)),
   }
 }
 
@@ -137,7 +152,7 @@ export async function listNovelCardsByIdsData(
       id: { in: ids },
       OR: [searchableNovelWhere, ...(viewerUserId && allowOwnerAccess ? [{ authorId: viewerUserId }] : [])],
     },
-    include: novelInclude,
+    include: publicCardInclude(),
   })
 
   const cardById = new Map(records.map((record) => [record.id, toNovelCard(record, viewerUserId)]))

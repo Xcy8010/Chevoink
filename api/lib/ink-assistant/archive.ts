@@ -1,10 +1,12 @@
 import type { InkScope } from '../../../shared/contracts/ink-assistant.js'
+import { digest } from './catalog-access.js'
 import { visibleContext, inheritAccess, privateReceipt } from './history.js'
 import { matchedExcerpt, recallTopicTerms } from './memory-context.js'
 import { relevantNotes, includeNoteSources } from './memory-notebook.js'
 import type { Account, ControlAccount, Journal, Recall, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
 
+export { recoverableWritingTurn } from './memory-context.js'
 export const contextRevision = (a: ControlAccount) => a.memoryRevision ?? a.version
 
 export function advanceMemory(account: Account, previous: number, revoked?: InkScope) {
@@ -43,10 +45,16 @@ export function currentContextRevision(account: ControlAccount, row: RecordEntry
     !row.dependencies?.some(ref => stamp < earliest(account, ref.novelId))
 }
 
+function historyReference(row: RecordEntry) {
+  return digest([row.turn.id, row.turn.at, row.epoch, row.turn.message, row.turn.reply.text]).slice(0, 24)
+}
+
 export function recallExcerpt(matched: RecordEntry[], terms: string[]) {
-  return matched.map(({ turn }) => ({
-    时间: turn.at, 作者: matchedExcerpt(turn.message ?? '', terms, 190), 助理: matchedExcerpt(turn.reply.text, terms, 110),
-  }))
+  return matched.map(row => {
+    const { turn } = row
+    return { 时间: turn.at, 作者: matchedExcerpt(turn.message ?? '', terms, 190), 助理: matchedExcerpt(turn.reply.text, terms, 110),
+      ...(turn.reply.text && { 消息引用: historyReference(row) }) }
+  })
 }
 
 // Deliberate recall is one bounded query: prefer the original literal phrase,
@@ -83,6 +91,10 @@ export async function priorReplyPage(tx: Journal, studio: StudioBridge, owner: s
       !recallable(tx.account, row, entry.scope, namedBook) || !(await visibleContext(studio, owner, [row])).length) return
   const term = keyword.toLowerCase()
   if (![row.turn.message, row.turn.reply.text].some(s => s?.toLowerCase().includes(term))) return
+  return replyPage(entry, row, page)
+}
+
+function replyPage(entry: RecordEntry, row: RecordEntry, page: number) {
   const chars = Array.from(row.turn.reply.text)
   const size = 2800, start = (page - 1) * size
   if (start >= chars.length) return
@@ -91,8 +103,8 @@ export async function priorReplyPage(tx: Journal, studio: StudioBridge, owner: s
     总页数: Math.ceil(chars.length / size), ...(row.outputLimit && { 输出截断: row.outputLimit }) }
 }
 
-export async function recoverConversation(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
-  scope: string | undefined, query: string, namedBook = false) {
+async function matchingHistory(tx: Journal, studio: StudioBridge, owner: string,
+  scope: string | undefined, query: string, namedBook: boolean) {
   if (tx.account.assistantMemoryDisabled) return
   const search = recallTerms(query)
   if (!search) return
@@ -110,6 +122,24 @@ export async function recoverConversation(tx: Journal, studio: StudioBridge, own
     unique.add(key)
     return true
   }).slice(0, 3).reverse()
+  return { matched, terms, search }
+}
+
+export async function matchedReplyPage(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
+  scope: string | undefined, query: string, namedBook: boolean, citation: { ref: string; page: number }) {
+  // Resolve only among fresh, access-checked matches for this same query.
+  const result = await matchingHistory(tx, studio, owner, scope, query, namedBook)
+  const row = result?.matched.find(item => historyReference(item) === citation.ref)
+  if (!row?.context || row.phase !== 'done' || row.communityPrivate || !row.turn.reply.text) return
+  return replyPage(entry, row, citation.page)
+}
+
+export async function recoverConversation(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
+  scope: string | undefined, query: string, namedBook = false) {
+  const result = await matchingHistory(tx, studio, owner, scope, query, namedBook)
+  if (!result) return
+  const { matched, terms, search } = result
+  const { account } = tx
   // A named book is an explicit search boundary, even if it happens to
   // match the current editor. Only ambient recall includes personal notes.
   const notes = await relevantNotes(studio, owner, account.notes.filter(n =>

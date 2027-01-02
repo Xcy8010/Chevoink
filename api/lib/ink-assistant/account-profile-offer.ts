@@ -1,13 +1,14 @@
+import { createHash } from 'node:crypto'
 import { maskAuthorQuotations } from '../../../shared/author-quotation.js'
 import { offer, type ActionOffer } from './action-tools.js'
 import { privateValue, restrictsDisclosure, type Profile } from './account-settings-request.js'
 import type { UndoSettings } from './account-settings.js'
-import { failed, receipt, suppliedText } from './personal-common.js'
+import { failed, receipt } from './personal-common.js'
 import type { PrivateContext } from './private-actions.js'
 import type { Account, RecordEntry } from './store.js'
 import type { ToolContext, ToolResult } from './tool-contract.js'
 
-export type ProfileOffer = { kind: 'publicProfile'; owner: string; origin: string; revision: string; profile: Profile; clearBio?: true }
+export type ProfileOffer = { kind: 'publicProfile'; owner: string; origin: string; source: string; revision: string; profile: Profile; clearBio?: true }
 const label = '修改账号公开资料'
 const describe = ({ nickname, bio }: Profile) => [
   '确认后所有人可见。',
@@ -21,7 +22,7 @@ function valid(text: string, profile: Profile) {
     (profile.nickname === undefined || profile.nickname.length > 0 && profile.nickname.length <= 30 &&
       !/[，,。、；;：:！!]/u.test(profile.nickname)) && (profile.bio === undefined || profile.bio.length <= 200) &&
     Object.values(profile).every(value => value === '' || !/[\p{Cc}\p{Cf}]/u.test(value) &&
-      suppliedText(text, value) && !privateValue(value))
+      !privateValue(value))
 }
 
 // Keep the first preimage and the last compare value for each field. A
@@ -50,7 +51,7 @@ export async function previewProfile(ctx: ToolContext, { clearBio, nickname, bio
   const clear = clearBio ?? (nickname === undefined && bio === '')
   const profile: Profile = { ...(nickname !== undefined && { nickname }),
     ...(clear ? { bio: '' } : bio ? { bio } : {}) }
-  if (!valid(ctx.action.text, profile)) return failed('需要本人提供可公开的完整原文，不能限制公开范围')
+  if (!valid(ctx.action.text, profile)) return failed('请核对公开资料的内容和可见范围')
   const { studio, owner, entry, now } = ctx
   const denial = await studio.access(owner)
   if (denial) return receipt(denial)
@@ -58,7 +59,7 @@ export async function previewProfile(ctx: ToolContext, { clearBio, nickname, bio
   if (!snapshot.profileVersion) return failed(String(snapshot.facts.原因 ?? '无法核对公开资料版本'))
   entry.accountContext = true
   entry.readTools = [...new Set([...(entry.readTools ?? []), 'account_profile'])]
-  const preview = offer(ctx, { kind: 'publicProfile', owner, origin: entry.turn.id, revision: snapshot.profileVersion, profile,
+  const preview = offer(ctx, { kind: 'publicProfile', owner, origin: entry.turn.id, source: createHash('sha256').update(ctx.action.text).digest('hex'), revision: snapshot.profileVersion, profile,
     ...(clear && { clearBio: true }) },
     label, describe(profile))
   return { ...preview, data: { ...preview.data as Record<string, unknown>, fields: Object.keys(profile), clearBio: clear } }
@@ -70,6 +71,7 @@ export async function confirmPublicProfile(ctx: PrivateContext, action: ProfileO
   if (owner !== action.owner || origin.turn.id !== action.origin || origin.phase !== 'done' ||
       action.profile.nickname !== undefined && action.profile.bio === '' && !action.clearBio ||
       action.clearBio && action.profile.bio !== '' ||
+      action.source !== createHash('sha256').update(origin.turn.message ?? '').digest('hex') ||
       !action.revision || !valid(origin.turn.message ?? '', action.profile) ||
       card.label !== label || card.detail !== describe(action.profile) ||
       !await studio.accountAllowed(owner, ['account_profile'])) return

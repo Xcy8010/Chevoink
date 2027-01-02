@@ -10,10 +10,11 @@ import { getPublishableChapters, hasUnpublishedChapterChanges } from '../lib/pub
 type PublishNovelDialogProps = {
   open: boolean
   novelTitle: string
+  bookVisibility: Visibility
   chapters: ChapterListItem[]
   busy?: boolean
   onCancel: () => void
-  onConfirm: (chapterIds: string[], visibility: Visibility) => void
+  onConfirm: (chapterIds: string[], visibility?: Visibility) => void
 }
 
 const VISIBILITY_OPTIONS: Array<{ value: Visibility; label: string; description: string; icon: typeof Globe2 }> = [
@@ -38,13 +39,14 @@ const CHAPTER_VISIBILITY_LABEL: Record<Visibility, string> = {
 export default function PublishNovelDialog({
   open,
   novelTitle,
+  bookVisibility,
   chapters,
   busy = false,
   onCancel,
   onConfirm,
 }: PublishNovelDialogProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [visibility, setVisibility] = useState<Visibility>('public')
+  const [visibility, setVisibility] = useState<Visibility | undefined>()
 
   // 已发布但创作稿有更新的章节必须重新进入列表，显式发布后才同步到阅读区。
   const publishableChapters = useMemo(
@@ -52,11 +54,11 @@ export default function PublishNovelDialog({
     [chapters],
   )
 
-  // 打开弹窗时默认全选待发布章节，且可见范围默认公开
+  // 打开弹窗时默认全选待发布章节，可见范围默认继承作品
   useEffect(() => {
     if (open) {
       setSelectedIds(new Set(publishableChapters.map((chapter) => chapter.id)))
-      setVisibility('public')
+      setVisibility(undefined)
     }
   }, [open, publishableChapters])
 
@@ -64,18 +66,6 @@ export default function PublishNovelDialog({
     () => publishableChapters.length > 0 && publishableChapters.every((chapter) => selectedIds.has(chapter.id)),
     [publishableChapters, selectedIds],
   )
-
-  // 发布后作品必须至少有一个公开章节：要么已有公开已发布章节，要么本次以公开可见范围发布新章节
-  const hasPublicPublishedChapter = useMemo(
-    () => chapters.some(
-      (chapter) =>
-        chapter.status === 'published' &&
-        chapter.visibility === 'public' &&
-        !selectedIds.has(chapter.id),
-    ),
-    [chapters, selectedIds],
-  )
-  const willHavePublicChapter = hasPublicPublishedChapter || (visibility === 'public' && selectedIds.size > 0)
 
   if (typeof document === 'undefined') return null
 
@@ -107,7 +97,7 @@ export default function PublishNovelDialog({
             <div className="space-y-1">
               <h3 className="text-base font-semibold text-[var(--text-primary)]">发布作品</h3>
               <p className="text-sm leading-6 text-[var(--text-secondary)]">
-                《{novelTitle || '未命名作品'}》将以已发布状态对外展示，勾选需要一起发布的章节。
+                《{novelTitle || '未命名作品'}》整书{CHAPTER_VISIBILITY_LABEL[bookVisibility]}，勾选要发布的章节。
               </p>
             </div>
           </div>
@@ -118,6 +108,8 @@ export default function PublishNovelDialog({
 
         <div className="mt-4 space-y-2">
           <p className="text-xs font-medium text-[var(--text-secondary)]">章节可见范围</p>
+          <button type="button" aria-pressed={!visibility} onClick={() => setVisibility(undefined)}
+            className="text-sm text-[var(--text-primary)]">{!visibility && '✓ '}新章跟随作品，已发布章节保留原设置</button>
           <div className="grid gap-2 sm:grid-cols-3">
             {VISIBILITY_OPTIONS.map((option) => {
               const Icon = option.icon
@@ -126,6 +118,7 @@ export default function PublishNovelDialog({
                 <button
                   key={option.value}
                   type="button"
+                  disabled={bookVisibility === 'private' && option.value !== 'private'}
                   onClick={() => setVisibility(option.value)}
                   className={
                     active
@@ -157,7 +150,7 @@ export default function PublishNovelDialog({
           {publishableChapters.length === 0 ? (
             <p className="px-2 py-6 text-center text-sm text-[var(--text-secondary)]">
               {chapters.length > 0
-                ? '所有章节都已公开发布，可直接发布以同步最新的书名、简介与标签等作品设置。'
+                ? '所有章节都已发布，可直接发布以同步最新的书名、简介与标签等作品设置。'
                 : '还没有章节，先写一章再来发布吧。'}
             </p>
           ) : (
@@ -192,29 +185,20 @@ export default function PublishNovelDialog({
         </div>
 
         <div className="mt-5 flex items-center justify-end gap-3">
-          {!willHavePublicChapter ? (
-            <p className="min-w-0 flex-1 text-xs leading-5 text-[var(--text-secondary)]">
-              至少需要一个公开章节，读者才能看到这部作品。请勾选章节并把可见范围设为公开。
-            </p>
-          ) : null}
           <Button onClick={onCancel} variant="ghost" disabled={busy}>
             取消
           </Button>
           <Button
             onClick={() => onConfirm(Array.from(selectedIds), visibility)}
             variant="primary"
-            disabled={busy || !willHavePublicChapter}
+            disabled={busy}
             className="bg-zinc-900 text-white hover:bg-zinc-800"
           >
             {busy
               ? '正在发布...'
-              : !willHavePublicChapter
-                ? selectedIds.size === 0
-                  ? '暂无章节更新，无法发布'
-                  : '需要至少一个公开章节'
-                : selectedIds.size === 0
-                  ? '发布作品设置更新'
-                  : `发布作品与 ${selectedIds.size} 个章节`}
+              : selectedIds.size === 0
+                ? '发布作品设置更新'
+                : `发布作品与 ${selectedIds.size} 个章节`}
           </Button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { MAX_NOVEL_TAGS, uniqueNovelTags } from '../../../shared/contracts/novel-tags.js'
 import { z } from 'zod'
 import { storyCharterSaveInputSchema, readerPromiseInputSchema, sceneTaskInputSchema } from '../../../shared/contracts/story-compiler-contracts.js'
 import { firstThreePrototypeBuildSchema } from '../../../shared/contracts/research-dossier-contracts.js'
@@ -16,6 +17,7 @@ const order = z.int().positive().max(2147483647)
 const ref = z.string().trim().min(1).max(100)
 const name = z.string().trim().min(1).max(128)
 export const panels = {
+  publication: ['novel_get_context', 'chapter_list_summaries', 'chapter_read'],
   structure: ['volume_list', 'chapter_list_summaries', 'structure_outline'],
   validate: ['structure_validate'], metadata: ['novel_get_context'], session: ['task_context_list'],
   plans: ['plan_read'], directives: ['directive_list'], charter: ['story_charter_get'],
@@ -36,6 +38,12 @@ const split = z.strictObject({ action: z.literal('chapter_split'), chapterOrder:
 const emptyVolume = z.strictObject({ action: z.literal('volume_delete'), volumeOrder: order, originalTitle: name })
 export const confirm = z.strictObject({ book: bookName, change: z.discriminatedUnion('action', [
   split, emptyVolume,
+  z.strictObject({ action: z.literal('publication_cancel'), planId: ref, chapterOrders: z.array(order).min(1).optional() }),
+  z.strictObject({ action: z.literal('publication'), visibilityOnly: z.literal(true).optional(), bookVisibility: z.enum(['public', 'followers', 'private']).optional(),
+    chapters: z.array(z.strictObject({ order, revision: order.optional(),
+      visibility: z.enum(['public', 'followers', 'private']).optional() })),
+    startsAt: z.iso.datetime({ offset: true }).optional(), intervalMinutes: order.optional(),
+    expiresAt: z.iso.datetime({ offset: true }).optional(), replacePlanId: ref.optional() }),
   z.strictObject({ action: z.literal('chapter_merge'), chapterOrder: order, sourceOrder: order }),
   z.strictObject({ action: z.literal('plan_delete'), planId: ref }),
   z.strictObject({ action: z.literal('changeset_apply'), changeSetId: ref, selectedPatchIds: z.array(ref).min(1).max(100).optional() }),
@@ -52,7 +60,7 @@ const change = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('session_rename'), title: z.string().trim().min(1).max(160) }),
   z.strictObject({ action: z.literal('plan_rename'), planId: ref, title: z.string().trim().min(2).max(60) }),
   z.strictObject({ action: z.literal('novel_update_meta'), summary: z.string().trim().min(1).max(1000).optional(),
-    tags: z.array(z.string().trim().min(1).max(24)).max(10).optional() }),
+    tags: z.array(z.string().trim().min(1).max(24)).refine(tags => uniqueNovelTags(tags).length <= MAX_NOVEL_TAGS, `标签最多 ${MAX_NOVEL_TAGS} 个`).optional() }),
   z.strictObject({ action: z.literal('cover_prompt_set'), prompt: z.string().trim().min(4).max(2000) }),
   z.strictObject({ action: z.literal('directive_save'), kind: z.enum(['goal', 'must', 'must_not', 'preference', 'decision']),
     text: z.string().trim().min(1).max(500) }),

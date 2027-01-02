@@ -163,6 +163,8 @@ export default function FollowListPage() {
 
     try {
       const payload = await setUserFollow(item.id, next)
+      queryClient.removeQueries({ queryKey: ['reader'] })
+      queryClient.removeQueries({ queryKey: ['novel-detail'] })
       setFollowOverrides((current) => ({ ...current, [item.id]: payload.following }))
       syncFollowCaches(item.id, payload.following)
     } catch {

@@ -31,7 +31,7 @@ export async function inTransaction<T>(db: PrismaClient, write: boolean, run: (t
 
 export async function contentAccess(tx: Db, owner: string, novelId: string, sessionId: string | undefined,
   { mode, tools: required, draft, review }: { mode: 'plan' | 'build'; tools: string[]; draft?: { expectedBookTitle?: string }
-    review?: import('./workbench-input.js').Selection['action'] }) {
+    review?: import('./workbench-input.js').Selection['action'] | 'novel_publish' }) {
   const code = mode === 'plan' ? 'PLAN' : 'CONTENT'
   await assertGovernanceAllowed(owner, 'agent', tx)
   await assertStudioAccountAccess(owner, undefined, tx)

@@ -27,7 +27,7 @@ const VISIBILITY_OPTIONS: {
   {
     value: 'public',
     label: '公开',
-    description: '所有读者都能在作品页阅读本章。',
+    description: '整书非私密时，所有读者都可以阅读本章。',
   },
   {
     value: 'followers',

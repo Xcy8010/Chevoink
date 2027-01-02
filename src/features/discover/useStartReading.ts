@@ -11,7 +11,8 @@ export function useStartReading() {
   const mutation = useMutation({
     mutationFn: async (vars: { novelId: string; navState?: { fromDetailIdx: number } }) => {
       const { novelId } = vars
-      const detail = await queryClient.ensureQueryData({
+      const detail = await queryClient.fetchQuery({
+        staleTime: 0,
         queryKey: ['novel-detail', novelId],
         queryFn: () => getNovelDetailPayload(novelId),
       })

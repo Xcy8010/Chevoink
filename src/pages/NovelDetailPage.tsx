@@ -33,7 +33,7 @@ function NovelDetailContent() {
     )
   }
 
-  if (state.detailQuery.isLoading) {
+  if (state.detailQuery.isLoading || (!state.detail && state.detailQuery.isFetching)) {
     return <NovelDetailSkeleton />
   }
 

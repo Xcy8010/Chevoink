@@ -152,7 +152,7 @@ export function knownDiscovery(call: ToolCall) {
 
 export function nativeTools(loaded: string[] = [], privateOnly = false): OpenAIToolDefinition[] {
   if (privateOnly) return identityTools.filter(t => core.includes(t.definition.function.name)).map(t => t.definition)
-  return [assistantMessage.definition, catalog.definition, search, studioDiscovery, ...[...new Set([...core, 'assistant_custom_instructions_update', 'account_profile_update', 'account_books_count', 'novel_rename', 'plan_read', 'studio_delegate', ...loaded])].flatMap(name => {
+  return [assistantMessage.definition, catalog.definition, search, studioDiscovery, ...[...new Set([...core, 'assistant_custom_instructions_update', 'account_profile_update', 'account_books_count', 'novel_rename', 'plan_read', 'prose_read', 'novel_blank_create', 'studio_delegate', ...loaded])].flatMap(name => {
     const tool = byName.get(name)
     return tool && tool !== assistantMessage ? [tool.definition] : []
   })]
@@ -473,6 +473,11 @@ export function verifiedReply(entry: RecordEntry, text: string, identity?: InkPr
         if (value && look && (!identity || !matchesLook(identity.look, value))) return false
       }
       if (!matches.length) {
+        // A short acknowledgement can refer to verified saved work without
+        // repeating the book, chapter number or a particular success phrase.
+        if (!unresolved && (entry.contentSaved || entry.planSaved) &&
+            [...succeeded].some(name => contentWrites.has(name)) &&
+            [...succeeded].every(name => contentWrites.has(name) || name === 'novel_blank_create')) continue
         const value = /^(?:我|已|已经|刚刚)*(?:改成|改为|改回|换成|更名为)(?:了)?([^。！？!；;]+?)(?:了|啦|哦|呀|呢)?[。！？!；;]*$/u.exec(clause)?.[1]
         const committedName = profileFields.has('name') && succeeded.has('assistant_profile_update') && identity?.name && value === normalize(identity.name)
         const committedLook = profileFields.has('look') && succeeded.has('assistant_look_update') && identity && value && matchesLook(identity.look, value)
@@ -1596,6 +1601,9 @@ export async function continueTools(base: ToolBase,
   }
   const availableTools = !compose && round < (runtime.contentFollowUp ? 16 : 8) && runtime.repeats < 2
     ? nativeTools(runtime.loaded, runtime.privateOnly) : undefined
+  const web = draft.tools?.find(t => t.function.name === 'public_search')
+  if (web && !ledger.private && !entry.noArchive && !runtime.privateOnly && !draft.runtime?.review &&
+      calls.every(call => ['ink_tools', 'assistant_message_send'].includes(call.function.name))) availableTools?.unshift(web)
   const tools = round < 8 ? availableTools : availableTools?.filter(({ function: { name } }) =>
     name === 'ink_tools' || name === 'assistant_message_send' || contentReads.has(name) || contentWrites.has(name))
   if (compose && context !== messages && !draft.image && draft.composition?.format === 'text') {

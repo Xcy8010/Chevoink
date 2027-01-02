@@ -110,6 +110,7 @@ export function useNovelDetailState() {
 
   const detailQuery = useQuery({
     queryKey: ['novel-detail', novelId],
+    staleTime: 0,
     queryFn: () => getNovelDetailPayload(novelId ?? ''),
     enabled: Boolean(novelId),
   })
@@ -120,7 +121,7 @@ export function useNovelDetailState() {
   })
   const { startReading, isStarting, pendingNovelId } = useStartReading()
 
-  const detail = detailQuery.data ?? null
+  const detail = detailQuery.isFetchedAfterMount && !detailQuery.isError ? detailQuery.data ?? null : null
   const chapters = asArray(detail?.chapters)
   const volumes = asArray(detail?.volumes)
   const topComments = asArray(detail?.topComments)

@@ -14,7 +14,7 @@ const metadata = { id: true, displayTitle: true, title: true, tagNames: true, ca
   author: { select: { nickname: true } } } as const
 function describe(book: Prisma.NovelGetPayload<{ select: typeof metadata }>) {
   return { novelId: book.id, title: book.displayTitle || book.title, author: book.author.nickname,
-    category: book.categoryName, tags: book.tagNames.slice(0, 10) }
+    category: book.categoryName, tags: book.tagNames }
 }
 
 export async function searchReleased(db: Prisma.TransactionClient, query: string) {

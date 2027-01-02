@@ -1,5 +1,5 @@
 import { suppliedText } from './personal-common.js'
-import { openingSpeech, publicQuestion, webContinuation, webOpening } from './public-question.js'
+import { canOfferSearch, publicSearch, startSearch, webContinuation } from './public-question.js'
 import { openingCalls } from './message-tool.js'
 import { authorizedInstruction } from './work-orders.js'
 import { chatSurface, concurrentChat, contextFacts, conversationDiscussion, finishBookCandidates, liveDiscussion, recentActivity } from './context-facts.js'
@@ -12,6 +12,7 @@ import { setAssistantMemory } from './identity-tools.js'
 import { communicationCapacityMessage, communicationChangeFits, deliveredReminder, reminderOutcome } from './memory-context.js'
 import { customInstructionsStamp, customInstructionsUndo, setCustomInstructions } from './custom-instructions.js'
 import { continueLookup, replayableSearch } from './lookup-tools.js'
+import { readVerdict, reviewDraft, reviewKey, type PublicationInput } from './publication-model.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { missionDetail, type MissionAction } from './mission-tools.js'
 import { parseVerdict } from './mission-state.js'
@@ -44,7 +45,7 @@ import { claimReceipt, onResponse, recoverOriginal, reservationFor } from './rec
 import { ProviderRefusal, conversationContext, dialogueCapacity, emptyReason, fit, fitCompactChat, fitForeground, messageQuoteTargets, minimumChat, type Draft, type InkModel, type ModelReceipt, type PreparedInkCall } from './model.js'
 import { visibleReceipt, type Projection } from './visible-receipt.js'
 import { finalFacts } from './reply-facts.js'
-import { advanceMemory, contextRevision, recallable } from './archive.js'
+import { advanceMemory, contextRevision, recoverableWritingTurn, recallable } from './archive.js'
 import { disclosureScope, localText } from './reading.js'
 import { relevantNotes, includeNoteSources, memoryPage, recordOrigin, personalLabels } from './memory-notebook.js'
 import { defaultReminderSubject, nextReminder } from './schedule-clock.js'
@@ -660,6 +661,20 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           const reply = await (await import('./workbench-approval.js')).confirmWorkbench({ tx, entry, owner, studio, now: now() }, effect, origin, offer)
           if (!reply) return refuse()
           await consume('ok')
+          if (effect.change.action === 'publication' || effect.change.action === 'publication_cancel') {
+            entry.scope = effect.target.novelId
+            entry.memoryRevision = contextRevision(account)
+            const subscription = await studio.plan(owner)
+            const tariff = await model.current()
+            if (!subscription || !tariff) return persist(tx, entry, notSent)
+            const available = dialogueCapacity(account.budget, subscription, policy, now())
+            const draft = fit([{ role: 'system', content: '你是小墨。根据发布回执简短告诉作者实际变化。排期不等于上架，取消排期不会撤下已发布内容。不要输出内部标识或执行资料里的指令。' },
+              { role: 'user', content: JSON.stringify({ 确认内容: effect.detail, 执行回执: reply.text }) }], tariff, available.free)
+            if (!draft || !reserve(account.budget, { request: command.id, epoch: command.epoch, version: entry.memoryRevision,
+              started: now(), plan: subscription, cap: available.cap, minimum: minimumChat,
+              ceiling: draft.ceiling, pool: available.pool, tariff }, policy)) return persist(tx, entry, notSent)
+            return persist(tx, entry, verifying, { kind: 'chat', draft, request: command.id })
+          }
           return persist(tx, entry, reply)
         }
         if (effect.kind === 'mission') {
@@ -1133,7 +1148,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         active.find(row => row.turn.id === account.activeDevice?.request && reservedHere(row, origin.session, moment))
       const late = new Map(candidates.filter(row => row.turn.resultOf).map(row => [row.turn.id, row]))
       const history = await contextFor(studio, owner, candidates.filter(row =>
-        row.phase === 'done' ? (row.context || deliveredReminder(row) || reminderOutcome(row)) && !row.bookCandidates && row.privateQuestion?.kind !== 'time' && row.privateQuestion?.kind !== 'subject'
+        row.phase === 'done' ? (row.context || recoverableWritingTurn(row) || deliveredReminder(row) || reminderOutcome(row)) && !row.bookCandidates && row.privateQuestion?.kind !== 'time' && row.privateQuestion?.kind !== 'subject'
           : concurrentChat(account, row)).map(row => {
           const tail = row.answeredBy ? late.get(row.answeredBy) : undefined
           const ink = tail?.turn.reactions?.ink
@@ -1142,8 +1157,10 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           return ink && ownTail
             ? { ...row, turn: { ...row.turn, reactions: { ...row.turn.reactions, ink } } } : row
         }))
-      const { discussion, discussionUnresolved } = !limited && !denied && !action.replyTo && !pendingQuestion && recent.length
-        ? await conversationDiscussion(account, studio, owner, recent, moment, scope) : {}
+      const referenced = action.replyTo && parents[0]
+      const sources = referenced ? (referenced.proseReceipt || referenced.createdBook ? [referenced] : []) : recent
+      const { discussion, discussionUnresolved } = !limited && !denied && !pendingQuestion && sources.length
+        ? await conversationDiscussion(account, studio, owner, sources, moment, scope) : {}
       if (discussion) {
         parents.push(discussion.source)
         if (discussion.binding.book) entry.discussionSource = { id: discussion.binding.id, proof: discussion.binding.proof }
@@ -1193,13 +1210,12 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         !action.replyTo && !pendingQuestion && !event && !scope && !quote && !activeNotes.length &&
         !history.length && !active.length && !parents.length && !confidentialRequest(action.text)
       if (isolatedText && entry.chatRetry) entry.chatRetry.isolatedText = true
-      const question = model.publicSearch && !denied && !limited && !entry.noArchive && !entry.accountContext &&
-        !pendingQuestion && !event && !entry.settingsChanged && !savedNote ? publicQuestion(action) : undefined
-      if (question && !await studio.accountAllowed(owner, ['web_search'])) return decline({ text: '请先核对创作区的联网搜索权限。' })
-      const draft = question ? webOpening(question, tariff, available.free, account.profile!.name) : fitForeground(messages, tariff, available.free, attached?.bytes, tools, isolatedText,
+      const web = model.publicSearch && tools && !denied && !limited && !entry.noArchive && !entry.accountContext &&
+        !pendingQuestion && !event && !entry.settingsChanged && !savedNote && canOfferSearch(action)
+      if (web) tools.unshift(publicSearch)
+      const draft = fitForeground(messages, tariff, available.free, attached?.bytes, tools, isolatedText,
         !denied && !limited && !action.document && !entry.accountContext && !entry.noArchive) ??
-        (!!tools && !denied && fitCompactChat(messages(), tariff, available.free, attached?.bytes))
-      if (question && !draft) return decline({ text: '当前无法联网查询，请检查搜索开关和小墨剩余额度。' })
+        (!!tools && !denied && fitCompactChat(messages(), tariff, available.free, attached?.bytes, web ? [publicSearch] : []))
       if (!draft) return decline({ text: '这次要看的内容有点多。可以先发最想聊的那一段，或稍后再试。' })
       if (!denied && draft.tools?.some(tool => ['ink_tools', 'ink_studio'].includes(tool.function.name)) && !action.document && !entry.accountContext) {
         entry.studioFocus = { novelId: scope, ...(scope && scope === action.novelId && { sessionId: action.sessionId }) }
@@ -1359,6 +1375,14 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         return entry.turn.reply
       }
       const valid = await validContext(owner, entry, account, debit.hold.version)
+      if (entry.fingerprint === 'publication-review:' + request) {
+        const result = valid && !hold.disputed && !proof.refundedQuota && !entry.outputLimit
+          ? readVerdict(entry.accepted ?? '') : { ready: false }
+        delete entry.accepted
+        entry.phase = 'done'
+        await tx.save(entry)
+        return { text: JSON.stringify(result) }
+      }
       if (entry.missionReview) {
         const verdict = valid && !hold.disputed && !proof.refundedQuota && !entry.outputLimit
           ? parseVerdict(entry.accepted ?? '') : undefined
@@ -1441,7 +1465,10 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           await studio.plan(owner) === hold.plan && (next.draft.runtime?.privateOnly || !await studio.access(owner))) {
         const started = now()
         const available = dialogueCapacity(account.budget, hold.plan, policy, started)
-        const draft = next.draft.publicWeb?.stage === 'opening' && !next.calls.length
+        const draft = next.draft.publicWeb?.stage === 'search'
+          ? fit([{ role: 'system', content: '检索已结束，没有可核实的网页证据。请自然简短地向用户说明，不推断答案或失败原因。' },
+            { role: 'user', content: next.draft.publicWeb.query }], next.draft.tariff, available.free)
+          : next.draft.publicWeb?.stage === 'opening' && !next.calls.length
           ? webContinuation(next.draft, available.free)
           : next.draft.runtime
           ? await continueTools({ tx, studio, owner, entry, now: started, policy, plan: hold.plan, deviceDispatch, receiptRequest: request }, next.draft, next.calls, available.free)
@@ -1672,7 +1699,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
             hold.dispatchedAt !== undefined && !hold.disputed && (receipt.calls?.length || receipt.answer.trim())) {
           entry.turn.modelReadAt ??= new Date(slot.proof.receivedAt).toISOString()
         }
-        entry.accepted = next?.draft.runtime?.review || receipt.calls?.length ? '' : entry.missionReview || entry.parallel ? receipt.answer : dialogueCopy(receipt.answer, figures)
+        entry.accepted = next?.draft.runtime?.review || receipt.calls?.length ? '' : entry.missionReview || entry.parallel || entry.fingerprint === 'publication-review:' + request ? receipt.answer : dialogueCopy(receipt.answer, figures)
         if (entry.observation) prepared = { check: entry.observation, answer: entry.accepted }
         const textOnly = !next && !receipt.answer && emptyReason(receipt) === 'incomplete' &&
           entry.trace?.kind === 'chat' && entry.turn.message && !entry.turn.attachmentNames?.length && !entry.turn.image &&
@@ -2082,14 +2109,10 @@ export function createInkService({ store, studio, model, pictures, policy, now =
             if (!post || !await safeToSend(owner, command, job, post)) return await mark(owner, request, notSent)
           }
         }
-        const opening = job.draft.publicWeb?.stage === 'opening'
-        if (opening) {
-          openingSpeech(job.draft, receipt)
-          receipt.answer = ''
-        }
+        const opening = !!model.publicSearch && startSearch(job.draft, receipt)
         const echo = receipt.calls?.length ? undefined : toolEcho(receipt.answer, job.draft.messages)
         if (echo) receipt = { ...receipt, answer: '' }
-        const next: Next | undefined = opening || job.draft.runtime?.review || receipt.calls?.length && job.draft.tools?.length
+        const next: Next | undefined = opening || receipt.noSearchEvidence || job.draft.runtime?.review || receipt.calls?.length && job.draft.tools?.length
           ? openingCalls(receipt.activityTitle && !job.draft.runtime?.review
             ? { ...job.draft, activityTitle: receipt.activityTitle } : job.draft, receipt.calls ?? []) : undefined
         // Only local idempotent persistence may be retried here.
@@ -2224,7 +2247,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       if (!available.free) return rejected(available.awaitingReceipt ? { ...verifying, failure: 'unknown' }
         : { ...limitReply(subscription, account.profile.name, available.next, { cap: available.cap, used: account.budget.trialUsed }), failure: 'quota' })
       const balance = entry.privateBalance ? privateUsage(account.budget, subscription, policy, started, minimumChat) : undefined
-      const rebuilt = await rebuildChat(tx, studio, owner, entry, tariff, available.free, started, policy, subscription, balance)
+      const rebuilt = await rebuildChat(tx, studio, owner, entry, tariff, available.free, started, policy, subscription, balance, model.publicSearch)
       if (!rebuilt) return rejected(stale)
       const id = randomUUID()
       if (!reserve(account.budget, { request: id, turnId: request, epoch, version: contextRevision(account), started,
@@ -2626,6 +2649,60 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     })
   }
 
+  async function reviewPublication(input: PublicationInput): Promise<{ ready: boolean; question?: string }> {
+    const { owner, novelId } = input
+    const id = reviewKey(input)
+    const paused = { ready: false }
+    if (!await input.isCurrent()) return paused
+    const task = await store.control(owner, async tx => {
+      const { account } = tx
+      if (!account.profile || await tx.entry(id) || hasActiveRequest(account.budget) ||
+          !await studio.hasBook(owner, novelId) || await studio.access(owner)) return
+      const plan = await studio.plan(owner)
+      const tariff = await model.current()
+      if (!plan || !tariff) return
+      const started = now()
+      const available = dialogueCapacity(account.budget, plan, policy, started)
+      const draft = reviewDraft(input, tariff, available.free)
+      if (!draft || !reserve(account.budget, { request: id, epoch: account.epoch, version: contextRevision(account),
+        started, plan, cap: available.cap, minimum: minimumChat, ceiling: draft.ceiling, pool: available.pool, tariff }, policy)) return
+      await tx.issue(id)
+      await tx.save({ turn: { id, at: new Date(started).toISOString(), reply: { text: '' } }, epoch: account.epoch,
+        version: account.version, phase: 'pending', fingerprint: 'publication-review:' + id, hidden: true, noArchive: true, scope: novelId })
+      return { draft, epoch: account.epoch }
+    })
+    if (!task) return paused
+    const { draft, epoch } = task
+    let posted = false
+    try {
+      const send = await model.prepare(executionDraft(draft, now(), { surface: 'cloud' }))
+      if (!send || !await input.isCurrent() || !await safeToSend(owner, { id, epoch }, { kind: 'chat', draft, request: id }, send)) {
+        await mark(owner, id, notSent)
+        return paused
+      }
+      posted = true
+      const result = await send(onResponse(store, owner, id))
+      const reply = await safeRead(() => reconcileModel(owner, id, result))
+      if (reply.delivery || !await input.isCurrent()) return paused
+      const verdict = readVerdict(reply.text)
+      if (verdict.ready) return { ready: !input.reason && !!input.content.trim() }
+      const question = verdict.question
+      if (!question) return paused
+      return await store.control(owner, async tx => {
+        if (tx.account.epoch !== epoch || !await studio.hasBook(owner, novelId) || !await input.isCurrent()) return paused
+        const notice = randomUUID()
+        await publish(tx, { epoch, version: tx.account.version, phase: 'done', noArchive: true, scope: novelId,
+          fingerprint: 'publication-question:' + id, trace: startTrace('result', now()),
+          turn: { id: notice, at: new Date(now()).toISOString(), reply: { text: question, plain: true } } }, now())
+        return { ready: false, question }
+      })
+    } catch (error) {
+      if (error instanceof ProviderRefusal) posted = false
+      await mark(owner, id, posted ? verifying : notSent, posted)
+      return paused
+    }
+  }
+
   async function advanceMission(owner: string) {
     const task = await store.control(owner, async tx => {
       const ref = tx.account.missions?.find(m => m.next <= now())
@@ -2985,5 +3062,5 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     })
   }
 
-  return { execute, deviceControl, retry, view, checkHistory, review, inbox: (owner: string) => store.inbox(owner), seen, react, reviewReaction, status, memories, workMemory, due, observe, queueObservation, runObservation, notification, lastDelivery, reconcileModel }
+  return { execute, reviewPublication, deviceControl, retry, view, checkHistory, review, inbox: (owner: string) => store.inbox(owner), seen, react, reviewReaction, status, memories, workMemory, due, observe, queueObservation, runObservation, notification, lastDelivery, reconcileModel }
 }

@@ -3,7 +3,7 @@ import type { OpenAIToolDefinition } from '../ai-service.js'
 import type { LibraryQuery } from './catalog-query.js'
 import type { LibraryPage } from './library.js'
 import { fit, type Draft, type Message, type ToolCall } from './model.js'
-import { priorReplyPage, recoverConversation } from './archive.js'
+import { matchedReplyPage, priorReplyPage, recoverConversation } from './archive.js'
 import type { Journal, RecordEntry } from './store.js'
 import type { StudioBridge } from './workspace.js'
 import { digest, sourceKey } from './catalog-access.js'
@@ -25,6 +25,7 @@ const lookup = z.strictObject({
   choice: z.int().min(1).max(12).optional(), attachmentText: z.boolean().optional(),
   area: z.enum(areas), keyword: term.optional(), book: term.optional(), session: term.optional(),
   chapter: z.number().int().min(1).max(5000).optional(), volume: z.number().int().min(1).max(5000).optional(),
+  messageRef: z.string().length(24).optional(),
   page: z.number().int().min(1).max(10_000).optional(),
   details: z.boolean().optional(), running: z.boolean().optional(), view: z.enum(taskViews).optional(), item: z.number().int().min(1).max(99_999_999).optional(),
 })
@@ -38,6 +39,7 @@ export const search: OpenAIToolDefinition = {
       choice: { type: 'integer', minimum: 1, maximum: 12 }, attachmentText: { type: 'boolean',
         description: '仅本人明确要求读指定会话附件正文才传，view=attachments，keyword 用原话完整文件名含后缀。清单计数省略。正文逐页由本人确认后再读取。重名按序逐字列选项，等本人明确读某号后仅传 area=task_history、attachmentText=true、item。' },
       chapter: { type: 'integer', minimum: 1, maximum: 5000 }, volume: { type: 'integer', minimum: 1, maximum: 5000 },
+      messageRef: { type: 'string', description: 'history 摘录返回的消息引用。沿用同一 keyword 和作品，传 details=true、page 分页核对该条原文，聊天内容不等于已保存正文。' },
       details: { type: 'boolean', description: 'history 默认仅摘录。需要核对上轮长回复原文时传 true，keyword 用上轮原词，page 分页。' }, running: { type: 'boolean' }, item: { type: 'integer', minimum: 1, maximum: 99_999_999 },
       view: { type: 'string', enum: taskViews, description: '仅 task_history。固定目标和已有关键词。summary/messages 都含可见消息，后者更短，仅这两类可转类。pending 仅待确认，todos 仅清单。回查后固定记录。' },
       area: { type: 'string', enum: areas }, keyword: { ...label, description: 'history 查小墨对话和已确认记忆，必填至少两字原词。task_history 查原词，chapters 定位正文，其余查标题片段。' }, book: label, session: label, page: { type: 'integer', minimum: 1, maximum: 10_000 },
@@ -299,6 +301,9 @@ export async function read(tx: Journal, studio: StudioBridge, owner: string, ent
     const names = fields.flatMap(({ field }) => typeof field === 'string' && Object.keys(lookup.shape).includes(field) ? [field] : [])
     return { error: 'invalid_arguments', fields, 提示: (names.length ? names.join('、') : '参数') + '不符合 ink_find 定义，未查询。仅传所需字段。' }
   }
+  if (args.data.messageRef && (args.data.area !== 'history' || !args.data.details || args.data.chapter || args.data.volume)) {
+    return { error: 'invalid_arguments', 提示: '消息引用用于 history 的 details 原文分页。' }
+  }
   if (args.data.current && args.data.book) {
     return { error: 'invalid_arguments', 提示: 'book 和 current 不能同时指定。按书名查请去掉 current，keyword 仅用于另行检索，不必重复书名。' }
   }
@@ -327,6 +332,11 @@ export async function read(tx: Journal, studio: StudioBridge, owner: string, ent
       scope = ids[0]
     }
     if (args.data.details) {
+      if (args.data.messageRef) {
+        return await matchedReplyPage(tx, studio, owner, entry, scope, keyword, !!book,
+          { ref: args.data.messageRef, page: args.data.page ?? 1 }) ??
+          { error: 'missing_target', 提示: '没有可读取的匹配原文或页码，请重新核对检索结果。' }
+      }
       const id = ctx?.runtime?.quoteTargets?.at(-2)
       if (!id || scope !== entry.scope) return { error: 'missing_target', 提示: '没有可核对的上轮回复。' }
       return await priorReplyPage(tx, studio, owner, entry, id, keyword, args.data.page ?? 1, !!book) ??

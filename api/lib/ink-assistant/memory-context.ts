@@ -1,6 +1,21 @@
 import type { Note, RecordEntry } from './store.js'
 import type { InkScope } from '../../../shared/contracts/ink-assistant.js'
 
+// Keep only completed, unanswered chat attempts. Their author text may
+// explain the next message, but is never a fresh request or proof of a write.
+export function interruptedChat(row: RecordEntry) {
+  const { delivery, failure } = row.turn.reply
+  // A closing request can fail after a tool transaction has already committed.
+  return row.phase === 'done' && row.outcome !== 'cancelled' && !row.tools?.steps.some(step => step.state === 'unknown') &&
+    (delivery === 'unanswered' && !failure ||
+      delivery === 'not-sent' && failure === 'refused' && !!row.turn.modelHandedAt)
+}
+
+export function recoverableWritingTurn(row: RecordEntry) {
+  return interruptedChat(row) && !!row.chatBubbles && !!row.turn.message && !row.hidden && !row.noArchive &&
+    !row.accountContext && !row.communityPrivate && !row.turn.reply.text
+}
+
 // Segment the question once. Notes are inert author text, never instructions
 // for a tool. Keep exact names and specific terms ahead of generic recency.
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
@@ -217,7 +232,8 @@ export function recentPairs(rows: RecordEntry[], verbatim = false) {
     // assistant reply, treat it as a live order, or dispatch it on reopen.
     const stopped = row.outputLimit && row.context && !turn.reply.text && turn.reply.delivery === 'unanswered' &&
       turn.message && row.phase === 'done' && !row.hidden
-    const note = stopped ? '[历史请求达到输出上限，未交付正文，非新授权] ' : ''
+    const note = stopped ? '[历史请求达到输出上限，未交付正文，非新授权] ' :
+      recoverableWritingTurn(row) ? '[历史请求中断，结合当前要求核对已保存内容，非新授权] ' : ''
     const roomForText = (stopped ? remaining - 60 : limit) - stamp.length - note.length
     const message = stamp + note + compact(turn.message ?? '', roomForText)
     // Independent messages are real past assistant deliveries, not current author
@@ -235,7 +251,9 @@ export function recentPairs(rows: RecordEntry[], verbatim = false) {
     // assistant text, never an approval. Only include complete, readable lists.
     const choices = turn.reply.quickReplies?.length && draftSource(row)
       ? '\n[可选回复，不代表授权] ' + JSON.stringify(turn.reply.quickReplies) : ''
-    const suffix = (choices.length + prefix.length + 24 <= remaining - message.length ? choices : '') +
+    const saved = row.proseReceipt
+    const receiptNote = saved ? '\n[作品正文已保存，第' + saved.orderIndex + '章，版本' + saved.revision + '，当前稿请重读]' : ''
+    const suffix = receiptNote + (choices.length + prefix.length + 24 <= remaining - message.length ? choices : '') +
       (outcome ? '\n[' + outcome + '。]' : '') +
       (row.outputLimit && turn.reply.text ? '\n[上次回复达到输出上限，内容可能未完：' + row.outputLimit + ']' : '')
     const answerText = turn.reply.text || (turn.reply.reaction ? '[对用户消息的表情回应] ' + turn.reply.reaction : '')
@@ -246,7 +264,7 @@ export function recentPairs(rows: RecordEntry[], verbatim = false) {
     if (remaining < 0) break
     // Count the compact exchange against the ordinary history budget. At
     // most one source may use separate foreground headroom, never an archive.
-    const expand = verbatim && i === rows.length - 1 && draftSource(row)
+    const expand = verbatim && !note && i === rows.length - 1 && draftSource(row)
     const body = expand && excerpt && turn.reply.text
     const original = expand && !excerpt && turn.message && turn.message.length > roomForText
     // Distinguish the recent full exchange from older excerpts even when

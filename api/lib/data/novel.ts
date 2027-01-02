@@ -7,17 +7,18 @@ import { studioCommitted } from '../agent/studio-events.js'
  */
 import type { Prisma, Visibility as PrismaVisibility } from '@prisma/client'
 import type { CreateNovelRequest, Novel, NovelCard, NovelDetailPayload, UpdateNovelRequest, Visibility } from '../../../shared/contracts/index.js'
-import { NOVEL_TAG_GROUPS, PRIMARY_CATEGORIES } from '../../../shared/contracts/novel-tags.js'
+import { MAX_NOVEL_TAGS, NOVEL_TAG_GROUPS, PRIMARY_CATEGORIES, uniqueNovelTags } from '../../../shared/contracts/novel-tags.js'
 import { isNovelPublicationTransition } from '../../../shared/contracts/novel-publish.js'
 import { hotScore, RECOMMEND_ALGORITHM_VERSIONS } from '../../../shared/recommend/scoring.js'
 import { storeNovelCoverDataUrl, storeNovelCoverFromRemoteUrl } from '../novel-cover-storage.js'
 import { requireNovelPublishMetadata } from '../novel-publish.js'
 import { DataAccessError, prisma } from '../prisma.js'
-import { buildPagination, buildSlug, chapterListItemSelect, commentInclude, ensureNonEmptyText, ensureNovelOwner, ensureUserExists, novelInclude, recalculateNovelStats, toComment, toNovel, toNovelCard, toPublishedChapterListItem, toPublishedVolumeListItem } from './internal.js'
-import { publicChapterWhere } from './chapter.js'
+import { buildPagination, buildSlug, chapterListItemSelect, commentInclude, ensureNonEmptyText, ensureNovelOwner, ensureUserExists, novelInclude, publicCardInclude, toComment, toNovel, toNovelCard, toPublishedChapterListItem, toPublishedVolumeListItem } from './internal.js'
 import { searchableNovelWhere } from './search.js'
 import { DEFAULT_VOLUME_TITLE } from './volume.js'
-import { activeChapterScope, activeVolumeWhere, updateActiveChapter } from './internal.js'
+import { changeAudience, invalidatePublication, publishInTransaction, viewerPublication } from './publication.js'
+import { lockNovelActiveScope } from './novel-write-lock.js'
+import { activeChapterScope, activeVolumeWhere } from './internal.js'
 
 
 
@@ -32,9 +33,9 @@ export async function listNovelsData(
   }
   if (options?.publishedOnly) {
     where.visibility = 'public'
-    where.status = { in: ['published', 'completed', 'archived'] }
+    where.status = { in: ['published', 'completed'] }
     // 没有任何公开章节的作品不对外展示（例如发布后又全部改成仅自己可见）
-    where.chapters = { some: publicChapterWhere }
+    where.chapters = { some: publicCardInclude().chapters.where }
   }
   if (options?.tag) {
     where.tagNames = { has: options.tag }
@@ -42,7 +43,7 @@ export async function listNovelsData(
 
   const [items, total] = await prisma.$transaction([
     prisma.novel.findMany({
-      include: novelInclude,
+      include: options?.publishedOnly ? publicCardInclude() : novelInclude,
       where,
       orderBy: [{ updatedAt: 'desc' }],
       skip: (page - 1) * pageSize,
@@ -90,6 +91,12 @@ export async function insertPrivateStudioDraft(tx: Prisma.TransactionClient, use
   return { novelId: book.id, title: book.title, ...(savedGenre && { genre: savedGenre }) }
 }
 
+function checkedTags(tags: string[]) {
+  const normalized = uniqueNovelTags(tags)
+  if (normalized.length > MAX_NOVEL_TAGS) throw new DataAccessError(400, 'INVALID_ARGUMENTS', `标签最多 ${MAX_NOVEL_TAGS} 个`)
+  return normalized
+}
+
 async function insertNovel(tx: Prisma.TransactionClient, userId: string, input: CreateNovelRequest, id?: string) {
   const baseSlug = buildSlug(input.title)
   // 靠 count 推算后缀会撞车：删过中间的作品后，count+1 可能正好是还存在的 slug（唯一约束报错）。
@@ -116,7 +123,7 @@ async function insertNovel(tx: Prisma.TransactionClient, userId: string, input: 
       summary: ensureNonEmptyText(input.summary, 'summary'),
       categoryId: input.categoryId ?? null,
       categoryName: null,
-      tagNames: input.tags ?? [],
+      tagNames: checkedTags(input.tags ?? []),
       visibility: input.visibility ?? 'public',
       status: input.status ?? 'draft',
       authorId: userId,
@@ -158,6 +165,7 @@ export async function updateNovelData(
     return null
   }
 
+  if (input.tags) input = { ...input, tags: JSON.stringify(input.tags) === JSON.stringify(existing.tagNames) ? undefined : checkedTags(input.tags) }
   if ((input.visibility ?? existing.visibility) !== 'private' && (input.status ?? existing.status) !== 'draft') await assertGovernanceAllowed(userId, 'novel_publish')
   if (isNovelPublicationTransition(existing.status, input.status)) {
     requireNovelPublishMetadata({
@@ -187,27 +195,40 @@ export async function updateNovelData(
     await recoverCoverAssetStorageData(userId, selected.id)
   }
 
-  const updated = await prisma.novel.update({
-    where: { id: novelId },
-    data: {
-      title: nextTitle,
-      displayTitle: nextDisplayTitle,
-      summary: input.summary === undefined ? undefined : ensureNonEmptyText(input.summary, 'summary'),
-      categoryId: input.categoryId === undefined ? undefined : input.categoryId,
-      tagNames: input.tags ?? undefined,
-      visibility: input.visibility ?? undefined,
-      status: input.status ?? undefined,
-      pinnedAt: input.pinned === undefined ? undefined : input.pinned ? new Date() : null,
-      coverAssetId: input.coverAssetId === undefined ? undefined : input.coverAssetId,
-      coverPrompt: input.coverPrompt === undefined ? undefined : input.coverPrompt,
-      publishedAt:
-        input.status === 'published'
-          ? existing.publishedAt ?? new Date()
-          : input.status === 'draft'
-            ? null
-            : undefined,
-    },
-    include: novelInclude,
+  const updated = await prisma.$transaction(async tx => {
+    await lockNovelActiveScope(tx, novelId)
+    const current = await ensureNovelOwner(userId, novelId, tx)
+    if ((input.visibility ?? current.visibility) !== 'private' && (input.status ?? current.status) !== 'draft') {
+      await assertGovernanceAllowed(userId, 'novel_publish', tx)
+    }
+    if (isNovelPublicationTransition(current.status, input.status)) requireNovelPublishMetadata({
+      coverAssetId: input.coverAssetId === undefined ? current.coverAssetId : input.coverAssetId,
+      summary: input.summary ?? current.summary, tagNames: input.tags ?? current.tagNames,
+    })
+    if (input.visibility && input.visibility !== current.visibility) await changeAudience(tx, novelId, input.visibility)
+    if (input.status !== current.status && (input.status === 'archived' || input.status === 'draft')) await invalidatePublication(tx, novelId)
+    return tx.novel.update({
+      where: { id: novelId },
+      data: {
+        title: nextTitle,
+        displayTitle: nextDisplayTitle,
+        summary: input.summary === undefined ? undefined : ensureNonEmptyText(input.summary, 'summary'),
+        categoryId: input.categoryId === undefined ? undefined : input.categoryId,
+        tagNames: input.tags ?? undefined,
+        visibility: input.visibility ?? undefined,
+        status: input.status ?? undefined,
+        pinnedAt: input.pinned === undefined ? undefined : input.pinned ? new Date() : null,
+        coverAssetId: input.coverAssetId === undefined ? undefined : input.coverAssetId,
+        coverPrompt: input.coverPrompt === undefined ? undefined : input.coverPrompt,
+        publishedAt:
+          input.status === 'published'
+            ? existing.publishedAt ?? new Date()
+            : input.status === 'draft'
+              ? null
+              : undefined,
+      },
+      include: novelInclude,
+    })
   })
 
   // 封面变更同步云端书架快照：ReadingProgress.coverUrl 是各设备书架的封面来源，
@@ -228,73 +249,11 @@ export async function publishNovelData(
   userId: string,
   novelId: string,
   chapterIds: string[],
-  visibility: Visibility = 'public',
+  visibility?: Visibility,
+  bookVisibility?: Visibility,
 ): Promise<{ novel: Novel; publishedChapterIds: string[] } | null> {
-  await assertGovernanceAllowed(userId, 'novel_publish')
-  const now = new Date()
-
-  const updated = await prisma.$transaction(async (tx) => {
-    const existing = await ensureNovelOwner(userId, novelId, tx)
-    requireNovelPublishMetadata(existing)
-
-    if (chapterIds.length > 0) {
-      const selectedChapters = await tx.chapter.findMany({
-        where: { ...activeChapterScope(novelId), id: { in: chapterIds } },
-        select: {
-          id: true,
-          title: true,
-          summary: true,
-          content: true,
-          wordCount: true,
-          revision: true,
-          publishedAt: true,
-        },
-      })
-      if (selectedChapters.length !== new Set(chapterIds).size) {
-        throw new DataAccessError(409, 'CHAPTER_REVISION_CONFLICT', '所选章节已归档、已删除或不属于当前作品，请刷新后重新选择。')
-      }
-      await Promise.all(
-        selectedChapters.map((chapter) =>
-          updateActiveChapter(tx, { id: chapter.id, novelId, revision: chapter.revision }, {
-            status: 'published',
-            visibility,
-            publishedTitle: chapter.title,
-            publishedSummary: chapter.summary,
-            publishedContent: chapter.content,
-            publishedWordCount: chapter.wordCount,
-            publishedRevision: chapter.revision + 1,
-            revision: { increment: 1 },
-            publishedAt: chapter.publishedAt ?? now,
-          }),
-        ),
-      )
-    }
-
-    // 发布前置校验：作品至少要有一个公开的已发布章节，否则 0 章节/全私密的作品会对外展示空壳
-    const publicChapterCount = await tx.chapter.count({
-      where: { novelId, ...publicChapterWhere },
-    })
-    if (publicChapterCount === 0) {
-      throw new DataAccessError(
-        400,
-        'VALIDATION_ERROR',
-        '发布失败：请至少选择一个章节并设为公开，读者才能看到这部作品。',
-      )
-    }
-
-    const novel = await tx.novel.update({
-      where: { id: novelId },
-      data: {
-        status: 'published',
-        visibility: existing.visibility === 'private' ? 'public' : undefined,
-        publishedAt: existing.publishedAt ?? now,
-      },
-      include: novelInclude,
-    })
-
-    await recalculateNovelStats(tx, novelId)
-    return novel
-  })
+  const updated = await prisma.$transaction(tx => publishInTransaction(tx, userId, novelId,
+    chapterIds.map(id => ({ id, visibility })), bookVisibility))
 
   const { recordWritingSignal } = await import('../agent/writing-experiments.js')
   await recordWritingSignal(userId, novelId, 'chapter_published', chapterIds.length)
@@ -419,19 +378,9 @@ export async function getNovelDetailData(
 
   const isOwner = allowOwnerAccess && Boolean(viewerUserId && novel.authorId === viewerUserId)
 
-  // 非作者只能看公开的已发布/已完结作品，与首页榜单候选池口径保持一致
-  if (!isOwner && (novel.visibility !== 'public' || (novel.status !== 'published' && novel.status !== 'completed'))) {
-    return null
-  }
-
-  const chapterWhere: Prisma.ChapterWhereInput = isOwner
-    ? activeChapterScope(novelId)
-    : {
-        novelId,
-        status: 'published',
-        visibility: 'public',
-        OR: [{ publishedAt: null }, { publishedAt: { lte: new Date() } }],
-      }
+  const access = isOwner ? null : await viewerPublication(prisma, novel, viewerUserId)
+  if (!isOwner && !access?.scope) return null
+  const chapterWhere: Prisma.ChapterWhereInput = isOwner ? activeChapterScope(novelId) : { novelId, ...access?.scope }
 
   const [chapterRecords, volumeRecords, commentRecords, relatedPoolRecords, authorNovelRecords, authorPublicNovelCount, ratingAggregate] = await prisma.$transaction([
     prisma.chapter.findMany({
@@ -464,7 +413,7 @@ export async function getNovelDetailData(
         id: { not: novelId },
         ...searchableNovelWhere,
       },
-      include: novelInclude,
+      include: publicCardInclude(),
       orderBy: [{ updatedAt: 'desc' }],
       take: RELATED_CANDIDATE_LIMIT,
     }),
@@ -475,7 +424,7 @@ export async function getNovelDetailData(
         authorId: novel.authorId,
         ...searchableNovelWhere,
       },
-      include: novelInclude,
+      include: publicCardInclude(),
       orderBy: [{ updatedAt: 'desc' }],
       take: 20,
     }),
@@ -491,6 +440,7 @@ export async function getNovelDetailData(
     }),
   ])
 
+  if (!isOwner && !access?.follower && novel.visibility === 'followers' && !chapterRecords.length) return null
   const viewerFavorite = viewerUserId
     ? await prisma.novelFavorite.findUnique({
         where: { novelId_userId: { novelId, userId: viewerUserId } },
@@ -506,6 +456,14 @@ export async function getNovelDetailData(
   const relatedRecords = rankRelatedNovels(novel, [...relatedCandidates.values()])
 
   const novelPayload = toNovel(novel, viewerUserId)
+  if (!isOwner) {
+    const readable = chapterRecords.map(toPublishedChapterListItem)
+    novelPayload.chapterCount = readable.length
+    novelPayload.wordCount = readable.reduce((n, c) => n + c.wordCount, 0)
+    novelPayload.lastChapterTitle = readable.at(-1)?.title ?? null
+    novelPayload.lastPublishedAt = readable.at(-1)?.publishedAt ?? null
+    novelPayload.coverPrompt = null
+  }
   novelPayload.author.novelCount = authorPublicNovelCount
   novelPayload.ratingCount = ratingAggregate._count.rating
   novelPayload.ratingAverage =
@@ -516,7 +474,7 @@ export async function getNovelDetailData(
     novel: novelPayload,
     // 统一读发布态：作者与读者走同一份最近发布快照映射（标题/字数/卷内统计），
     // 创作稿只在创作区展示，避免作者在阅读链路看到的与实际发布不一致
-    volumes: volumeRecords.map(toPublishedVolumeListItem),
+    volumes: volumeRecords.filter(v => isOwner || v.chapters.length > 0).map(toPublishedVolumeListItem),
     chapters: chapterRecords.map(toPublishedChapterListItem),
     topComments: commentRecords.map(toComment),
     relatedNovels: relatedRecords.map((record) => toNovelCard(record)),
@@ -580,6 +538,7 @@ async function purgeNovelData(novelId: string, authorId: string): Promise<void> 
  * any retained accounting identities. This helper grants no deletion authority.
  * Existing HTTP/admin wrappers keep their original transaction semantics. */
 export async function purgeNovelDataInTransaction(tx: Prisma.TransactionClient, novelId: string, authorId: string, retainAccounting = false) {
+    await tx.publicationJob.deleteMany({ where: { novelId } })
     const chapters = await tx.chapter.findMany({
       where: { novelId },
       select: { id: true },
@@ -694,9 +653,9 @@ export async function setNovelFavoriteData(
 /** 我收藏的作品列表（按收藏时间倒序，只返回仍对外可见的作品） */
 export async function listFavoriteNovelsData(userId: string): Promise<NovelCard[]> {
   const favorites = await prisma.novelFavorite.findMany({
-    where: { userId, novel: { visibility: 'public' } },
+    where: { userId, novel: searchableNovelWhere },
     orderBy: { createdAt: 'desc' },
-    include: { novel: { include: novelInclude } },
+    include: { novel: { include: publicCardInclude() } },
     take: 100,
   })
 

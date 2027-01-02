@@ -301,7 +301,7 @@ export default function ReaderMobile({ state }: ReaderMobileProps) {
     const result = getPaginationCache(cacheKey)
     if (!result || result.pages.length === 0) return null
     // 段落切分结果按章节缓存：避免每次渲染重切整章
-    const cacheId = `${targetId}|${payload.currentChapter.wordCount ?? 0}`
+    const cacheId = `${targetId}|${payload.currentChapter.revision}|${payload.currentChapter.wordCount ?? 0}`
     let neighborParagraphs = neighborParagraphsCacheRef.current.get(cacheId)
     if (!neighborParagraphs) {
       neighborParagraphs = splitReaderParagraphs(payload.currentChapter.content)

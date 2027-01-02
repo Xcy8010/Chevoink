@@ -197,7 +197,7 @@ type PostRecord = {
   excerpt: string
   topic?: TopicRecord | null
   imageUrls?: string[] | null
-  relatedNovel?: { id: string; title: string; coverAsset?: { imageUrl?: string | null } | null } | null
+  relatedNovel?: { id: string; title: string; visibility?: string; status?: string; coverAsset?: { imageUrl?: string | null } | null } | null
   sharedUser?: { id: string; nickname: string; avatarUrl?: string | null; bio?: string | null } | null
   likeCount?: number | null
   commentCount?: number | null
@@ -468,8 +468,23 @@ export function toNovel(record: NovelRecord, viewerUserId?: string | null): Nove
 
 
 
-export function toNovelCard(record: NovelRecord, viewerUserId?: string | null): NovelCard {
+export function publicCardInclude() {
+  return { ...novelInclude, chapters: {
+    where: { status: 'published', visibility: 'public', OR: [{ publishedAt: null }, { publishedAt: { lte: new Date() } }] },
+    select: { wordCount: true, publishedWordCount: true, publishedRevision: true, publishedAt: true },
+  } } satisfies Prisma.NovelInclude
+}
+
+type CardChapter = { wordCount: number; publishedWordCount: number | null; publishedRevision: number | null; publishedAt: Date | null }
+export function toNovelCard(record: NovelRecord & { chapters?: CardChapter[] }, viewerUserId?: string | null): NovelCard {
   const novel = toNovel(record, viewerUserId)
+  if (record.chapters) {
+    novel.chapterCount = record.chapters.length
+    novel.wordCount = record.chapters.reduce((total, c) =>
+      total + (c.publishedRevision == null ? c.wordCount : (c.publishedWordCount ?? 0)), 0)
+    novel.lastPublishedAt = toIso(record.chapters.reduce<Date | null>((last, c) =>
+      c.publishedAt && (!last || c.publishedAt > last) ? c.publishedAt : last, null))
+  }
 
   return {
     id: novel.id,
@@ -698,7 +713,8 @@ export function toPost(record: PostRecord): Post {
     excerpt: record.excerpt,
     topic: record.topic ? toTopic(record.topic) : null,
     imageUrls: record.imageUrls ?? [],
-    relatedNovel: record.relatedNovel
+    relatedNovel: record.relatedNovel && record.relatedNovel.visibility === 'public' &&
+      (record.relatedNovel.status === 'published' || record.relatedNovel.status === 'completed')
       ? {
           id: record.relatedNovel.id,
           title: record.relatedNovel.title,

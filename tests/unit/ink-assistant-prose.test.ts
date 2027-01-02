@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { InkProseView, InkStoredProse } from '../../api/lib/ink-assistant/prose-storage.js'
+import { conversationDiscussion } from '../../api/lib/ink-assistant/context-facts.js'
 import { proseTools } from '../../api/lib/ink-assistant/prose-tools.js'
 import { modelReply, emptyReason, ProviderRefusal } from '../../api/lib/ink-assistant/model.js'
 import type { StudioBridge } from '../../api/lib/ink-assistant/workspace.js'
@@ -28,6 +29,85 @@ describe('小墨正文操作', () => {
     queueTools(f, [[nativeCall('prose_read', { book, intent: 'read', orderIndex: 2, link: true })]], '点标题打开。')
     const reply = await f.say('帮我打开雾港来信的' + chapter.title)
     expect(reply.links).toContainEqual({ kind: 'chapter', novelId: 'book', chapterId: chapter.id, title: chapter.title })
+    expect(saveProse).not.toHaveBeenCalled()
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
+
+  it('核对整章后重写并返回原章节入口，保留服务器版本约束', async () => {
+    const { f, saveProse } = await setup()
+    queueTools(f, [[read('rewrite', { orderIndex: 2 })], [save()]], '第二章已保存。')
+    const reply = await f.say('按我纠正的设定重写第二章。')
+    expect(saveProse).toHaveBeenCalledWith('a', 'book', expect.objectContaining({
+      intent: 'rewrite', chapterId: chapter.id, expectedRevision: chapter.revision, manuscriptRevision: 1,
+    }), undefined)
+    expect(reply.links).toContainEqual({ kind: 'chapter', novelId: 'book', chapterId: chapter.id, title: chapter.title })
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
+
+  it('建书后在同一轮绑定新作写章，切换页面后只保留有权查阅的版本回执', async () => {
+    const { f, readProse, saveProse } = await setup()
+    Object.assign(f.studio, { createBlankBook: vi.fn(async () => ({ kind: 'created', book: { novelId: 'book', title: book } })) })
+    readProse.mockResolvedValue({ ...view, chapter: null, nextOrderIndex: 1 })
+    saveProse.mockResolvedValue({ ...chapter, orderIndex: 1, revision: 1 })
+    queueTools(f, [[nativeCall('novel_blank_create', { title: book, titleSource: 'suggested' })],
+      [nativeCall('prose_read', { created: true, intent: 'write' })], [save({ orderIndex: 1, title: chapter.title })]], '第一章已保存。')
+    const cmd = command({ kind: 'chat', text: '帮我建一本海港题材的新书，取个书名，接着写第一章。' })
+    const reply = await f.service.execute('a', cmd)
+    expect(saveProse).toHaveBeenCalledWith('a', 'book', expect.objectContaining({ intent: 'create', orderIndex: 1 }), undefined)
+    expect(reply.links).toContainEqual({ kind: 'chapter', novelId: 'book', chapterId: chapter.id, title: chapter.title })
+    expect(reply.text).toBe('第一章已保存。')
+    const { account, entries } = f.store.read()
+    const resume = () => conversationDiscussion(account, f.studio, 'a', [entries.get(cmd.id)!], f.state.now + 5, 'other')
+    expect((await resume()).discussion?.hint).toMatchObject({ 作品名: book, 指代: expect.stringContaining('第1章已写入版本1') })
+    f.state.allowed = false
+    expect(await resume()).toEqual({ discussionUnresolved: true })
+  })
+
+  it('第三章沿用上一轮已保存章节，聊天试写不改变该版本', async () => {
+    const { f, saveProse } = await setup()
+    queueTools(f, [[read('rewrite', { orderIndex: 2 })], [save()]], '第二章已保存。')
+    await f.say('按我纠正的设定重写第二章。')
+    queueTools(f, [], '试读片段。')
+    await f.say('第三章先在聊天里试写几句。')
+    const messages = f.model.prepare.mock.calls.at(-1)![0].messages
+    expect(messages.at(-1)?.content).toBe('第三章先在聊天里试写几句。')
+    expect(messages[1].content).toContain('第2章已写入版本8')
+    expect(saveProse).toHaveBeenCalledTimes(1)
+    queueTools(f, [[nativeCall('prose_read', { intent: 'write' })], [save({ orderIndex: 3, title: '起雾' })]], '第三章已保存。')
+    saveProse.mockResolvedValueOnce({ ...chapter, title: '起雾', orderIndex: 3, id: 'chapter-3', revision: 1 })
+    await f.say('第三章')
+    const resumed = f.model.prepare.mock.calls.at(-1)![0].messages
+    expect(resumed.some(item => item.content.includes('试读片段。'))).toBe(true)
+    expect(saveProse).toHaveBeenLastCalledWith('a', 'book', expect.objectContaining({ intent: 'create', orderIndex: 3 }), undefined)
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
+
+  it('再次改写同一章后，已核对的新版不会让本轮后续工具和回复失效', async () => {
+    const { f, saveProse, readProse } = await setup()
+    queueTools(f, [[read('rewrite')], [save()]], '第二章已保存。')
+    await f.say('重写雾港来信的第二章。')
+    readProse.mockResolvedValue({ ...view, chapter: { ...chapter, revision: 8 } })
+    saveProse.mockImplementationOnce(async () => {
+      f.studio.readable.mockResolvedValue({ books: new Set(['book']), sessions: new Map(),
+        chapters: new Map([[chapter.id, { novelId: 'book', savedAt: origin + 1 }]]) })
+      return { ...chapter, revision: 9, updatedAt: new Date(origin + 1) }
+    })
+    queueTools(f, [[read('rewrite')], [save({ content: '船已靠岸。' })]], '新版改好了。')
+    const result = await f.say('再改一版，结尾停在靠岸。')
+    expect(saveProse).toHaveBeenCalledTimes(2)
+    expect(result.text).toBe('新版改好了。')
+  })
+
+  it('写入前中断仍可核对作者纠正，短指代不会自动重发原操作', async () => {
+    const { f, saveProse } = await setup()
+    queueTools(f, [[read('rewrite', { orderIndex: 2 })]])
+    f.post.mockRejectedValueOnce(new ProviderRefusal(403))
+    await f.say('第二章设定纠正，角色戴眼罩仍能看见。按此重写。')
+    queueTools(f, [], '我先核对。')
+    await f.say('第三章')
+    const messages = f.model.prepare.mock.calls.at(-1)![0].messages
+    expect(messages.some(item => item.role === 'user' && item.content.includes('历史请求中断') &&
+      item.content.includes('戴眼罩仍能看见'))).toBe(true)
     expect(saveProse).not.toHaveBeenCalled()
     expect(f.studio.send).not.toHaveBeenCalled()
   })
@@ -67,6 +147,10 @@ describe('小墨正文操作', () => {
       intent: 'create', orderIndex: 3, title: '起雾', tailVersion: view.tailVersion,
     }), undefined)
     expect(reply.contentSaved).toMatchObject({ novelId: 'book' })
+    queueTools(f, [], '我先核对。')
+    await f.say('继续')
+    expect(f.model.prepare.mock.calls.at(-1)![0].messages[1].content).toContain('第3章已写入版本7')
+    expect(saveProse).toHaveBeenCalledTimes(1)
     expect(f.studio.send).not.toHaveBeenCalled()
   })
 
@@ -87,6 +171,7 @@ describe('小墨正文操作', () => {
     ['append', { orderIndex: 1 }, '续写雾港来信第二章。'], ['edit', {}, '局改第二章。'],
     ['append', { book: '错书' }, '续写第二章。'], ['append', { content: '待补充' }, '续写第二章。'],
     ['write', { orderIndex: 3, title: '雾起' }, '写雾港来信下一章，先给我看，不要写入。'],
+    ['rewrite', {}, '先讨论第二章的重写方向，不要覆盖。'],
     ['append', { expectedRevision: 8 }, '续写第二章。'],
   ] as const)('rejects an unbound or held save with %s %j', async (intent, fields, text) => {
     const { f, saveProse } = await setup()

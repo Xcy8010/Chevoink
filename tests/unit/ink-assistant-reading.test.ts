@@ -169,7 +169,7 @@ describe('scoped reading and task progress', () => {
       expect(draft.tools?.map(t => t.function.name)).toEqual(expect.arrayContaining([
         'begin_long_answer', 'compare_materials', 'assistant_message_send', 'studio_delegate', 'ink_tools',
       ]))
-      expect(draft.tools).toHaveLength(16)
+      expect(draft.tools).toHaveLength(18)
       expect(withoutWorkspace(text)).toBe(false)
       expect((await f.view()).turns.filter(t => t.modelMessageOf).map(t => t.reply.text)).toEqual(['我来看看父女之间的事。', '原稿先不动。'])
       expect(f.studio.send).not.toHaveBeenCalled()

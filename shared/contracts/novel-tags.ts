@@ -96,7 +96,11 @@ export const ALL_NOVEL_TAGS: string[] = [...new Set(NOVEL_TAG_GROUPS.flatMap((gr
 export const PRIMARY_CATEGORIES: string[] = [...NOVEL_TAG_GROUPS[0].tags, ...NOVEL_TAG_GROUPS[1].tags]
 
 /** 单部作品最多可选标签数 */
-export const MAX_NOVEL_TAGS = 6
+export const MAX_NOVEL_TAGS = 12
+
+export function uniqueNovelTags(tags: string[]) {
+  return [...new Set(tags.map(tag => tag.trim()).filter(Boolean))]
+}
 
 /** 与后端一致的标签文本解析规则（"、 / 空格"分隔） */
 export function parseTagsText(tagsText: string): string[] {

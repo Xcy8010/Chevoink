@@ -70,6 +70,29 @@ describe('小墨作品管理与全书检索', () => {
     expect(save.normalize({ book, change: { action: 'cover_prompt_set', prompt: '月色下的旧港口' } })).toBeDefined()
   })
 
+  it.each(['actionConfirm', 'actionCancel'] as const)('honours the publication card on %s and sends only a model-generated receipt', async kind => {
+    const { f } = await setup()
+    const review = { label: '确认发布', detail: '第一章，关注可见，北京时间 8 点。', fingerprint: 'observed' }
+    const workbenchCommit = vi.fn(async () => ({ data: { scheduled: 1, planId: 'private-id' } }))
+    Object.assign(f.studio, { workbenchReview: vi.fn(async () => review), workbenchCommit })
+    const request = command({ kind: 'chat', text: '第一章明早八点给关注我的人看。' })
+    const publication = { action: 'publication', chapters: [{ order: 1, visibility: 'followers' }], startsAt: '2030-01-02T08:00:00+08:00' }
+    queueTools(f, [[view('publication')], [nativeCall('workbench_confirm', { book, change: publication })]], '按这个时间发吗？')
+    const proposal = await f.service.execute('a', request)
+    expect(proposal.component, proposal.text).toMatchObject({ kind: 'action', detail: review.detail })
+    expect(workbenchCommit).not.toHaveBeenCalled()
+    const decision = command({ kind, offerId: request.id })
+    queueTools(f, [], '已经排好，明早八点发布第一章。')
+    const result = await f.service.execute('a', decision)
+    expect(await f.boot().execute('a', decision)).toEqual(result)
+    if (kind === 'actionConfirm') {
+      expect(workbenchCommit).toHaveBeenCalledExactlyOnceWith('a', expect.objectContaining({ ...review, change: publication, origin: request.id }))
+      expect(result.text).toContain('明早八点发布第一章')
+      expect(result.text).not.toContain('private-id')
+    } else expect(workbenchCommit).not.toHaveBeenCalled()
+    expect(f.studio.send).not.toHaveBeenCalled()
+  })
+
   it.each(['actionConfirm', 'actionCancel'] as const)('only commits the displayed action on %s', async kind => {
     const { f, workbenchSave } = await setup()
     const review = { label: '合并章节', detail: '把第二章追加到第一章，删除原第二章。', fingerprint: 'observed' }

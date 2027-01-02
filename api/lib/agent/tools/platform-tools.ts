@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 
+import { publicCardInclude } from '../../data/internal.js'
 import { novelKeywordOr, searchableNovelWhere } from '../../data/search.js'
 import { prisma } from '../../prisma.js'
 import {
@@ -17,7 +18,7 @@ import { observePlatformNovel } from './platform-observation.js'
  * 站内作品查看工具：按书名定位站内已上架作品（任何作者）与本作者未公开作品，
  * 读取介绍/分类/标签/章节列表/正文，用于参考站内作品二创、修改、写序章。
  * 可见性硬闸全部落在 DB where 子句，与作品详情页公开口径（getNovelDetailData）逐字一致：
- * - 他人作品：visibility='public' 且 status!=='draft'；章节限 published/public 且已到发布时间
+ * - 他人作品仅用于公开参考，不能因作者关注关系把受限正文带入创作上下文。
  * - 本人作品（authorId === ctx.userId）：全状态可读（含草稿），输出标注「我的·未公开」
  */
 
@@ -93,6 +94,7 @@ export const platformNovelSearchTool = defineTool({
           orderBy: [{ viewCount: 'desc' }, { favoriteCount: 'desc' }, { lastPublishedAt: 'desc' }],
           take: 8,
           select: {
+            chapters: publicCardInclude().chapters,
             id: true,
             authorId: true,
             title: true,
@@ -108,7 +110,8 @@ export const platformNovelSearchTool = defineTool({
       // 合并去重：本人作品优先（同书在平台池也出现时以本人视角的状态为准）
       const merged = new Map<string, (typeof ownNovels)[number]>()
       for (const novel of publicNovels) {
-        merged.set(novel.id, novel)
+        merged.set(novel.id, { ...novel, wordCount: novel.chapters.reduce((n, c) =>
+          n + (c.publishedRevision == null ? c.wordCount : c.publishedWordCount ?? 0), 0) })
       }
       for (const novel of ownNovels) {
         merged.set(novel.id, novel)
@@ -224,6 +227,7 @@ async function readPlatformNovel(
       visibility: true,
       wordCount: true,
       chapterCount: true,
+      chapters: publicCardInclude().chapters,
       author: { select: { nickname: true } },
     },
   })
@@ -238,13 +242,17 @@ async function readPlatformNovel(
 
   // 可见性硬闸（镜像作品详情页 getNovelDetailData 的公开口径）：
   // 非作者只能看 public 且非草稿的作品
-  if (!isOwner && (novel.visibility !== 'public' || novel.status === 'draft')) {
+  if (!isOwner && (novel.visibility !== 'public' || !published || !novel.chapters.length)) {
     return {
-      output: `该作品《${title}》未公开，仅作者本人可查看。请换一个已上架的作品参考，或基于既有知识继续。`,
-      summary: `作品《${title}》未公开`,
+      output: '该作品没有可公开参考的章节。',
+      summary: '作品不可见',
     }
   }
 
+  if (!isOwner) {
+    novel.chapterCount = novel.chapters.length
+    novel.wordCount = novel.chapters.reduce((n, c) => n + (c.publishedRevision == null ? c.wordCount : c.publishedWordCount ?? 0), 0)
+  }
   // 章节可见性硬闸（同口径）：非作者限已发布/公开/已到发布时间的章节
   const chapterWhere: Prisma.ChapterWhereInput = isOwner
     ? { novelId: novel.id }

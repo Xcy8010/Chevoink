@@ -66,8 +66,8 @@ describe('isolated action confirmation and work hand-off', () => {
     expect(g.studio.send).not.toHaveBeenCalled()
   })
 
-  it('does not send user data to the public query or accept invented web questions', async () => {
-    const f = await proposal('web_search', { current: true, query: 'invented' }, '看看本书最新进度')
+  it('does not send user data to the public query or accept private identifiers', async () => {
+    const f = await proposal('web_search', { current: true, query: 'private@example.com' }, '看看本书最新进度')
     expect(f.reply.component).toBeUndefined()
     await f.accept()
     expect(f.studio.send).not.toHaveBeenCalled()

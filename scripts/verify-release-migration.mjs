@@ -139,6 +139,10 @@ fullHistoryPlans.add(appReleaseReadsMigrationName)
 const inkMigration = '20261227080000_ink_assistant'
 reviewed.set(inkMigration, 'b572cea8db7ebb531272c0ed46a4ff87dc47d9303ba0393ea105eab030764d37')
 fullHistoryPlans.add(inkMigration)
+const publicationMigration = '20270102090000_publication_jobs'
+const publicationSchema = '402f36e5cda58ee67387ca85937ebf649b26dd3b265192d0d39f22cbe173853b'
+reviewed.set(publicationMigration, '29ab94d3ea1ac1087c28e6af83dbda5fbf55e4d02d914aabeed0fab65d3f918b')
+fullHistoryPlans.add(publicationMigration)
 const workbench = '20261220000100_admin_workbench'
 reviewed.set(workbench, 'd24127df0ee2c5d8f6a28edea59194f07a60d738f965062399c5e77b9ac31bb8')
 fullHistoryPlans.add(workbench)
@@ -170,6 +174,13 @@ export function releaseMigrationPlan(candidate, baseline) {
   const oldFiles = files(path.join(baseline, 'prisma/migrations'))
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
   const inkTarget = inkMigration + '/migration.sql'
+  const publicationTarget = publicationMigration + '/migration.sql'
+  if (digest(previous.replaceAll('\r\n', '\n')) === appReleaseReadsCandidateSchema
+    && digest(next.replaceAll('\r\n', '\n')) === publicationSchema
+    && oldFiles.find(([name]) => name === inkTarget)?.[1] === reviewed.get(inkMigration)
+    && !oldFiles.some(([name]) => name === publicationTarget)
+    && JSON.stringify(currentFiles.filter(([name]) => name !== publicationTarget)) === JSON.stringify(oldFiles)
+    && currentFiles.find(([name]) => name === publicationTarget)?.[1] === reviewed.get(publicationMigration)) return publicationMigration
   if (next === previous && digest(previous.replaceAll('\r\n', '\n')) === appReleaseReadsCandidateSchema
     && !oldFiles.some(([name]) => name === inkTarget)
     && JSON.stringify(currentFiles.filter(([name]) => name !== inkTarget)) === JSON.stringify(oldFiles)
@@ -625,6 +636,48 @@ export async function verifyInkCatalog(tx, phase, before) {
     }
   }
   return { ...catalog, emptyTables: Object.keys(inkTables).length, indexes: indexes.size }
+}
+
+const publicationTable = {
+  tables: [{ name: 'publication_jobs', kind: 'r' }],
+  columns: [
+    ...['id', 'plan_id', 'owner', 'novel_id', 'chapter_id', 'state'].map(name => ({ name, type: 'text', required: true, defaultValue: null })),
+    ...['due_at', 'updated_at'].map(name => ({ name, type: 'timestamp(3) without time zone', required: true, defaultValue: null })),
+    { name: 'generation', type: 'integer', required: true, defaultValue: '1' },
+    { name: 'details', type: 'jsonb', required: true, defaultValue: null },
+    { name: 'receipt', type: 'jsonb', required: false, defaultValue: null },
+  ],
+  constraints: [{ name: 'publication_jobs_pkey', kind: 'p', definition: 'PRIMARY KEY (id)', valid: true }],
+  indexes: [
+    ['pkey', true, ['id']], ['plan_id_chapter_id_due_at_key', true, ['plan_id', 'chapter_id', 'due_at']],
+    ['owner_novel_id_state_idx', false, ['owner', 'novel_id', 'state']], ['state_due_at_idx', false, ['state', 'due_at']],
+  ].map(([suffix, unique, columns]) => {
+    const name = 'publication_jobs_' + suffix
+    return { name, unique, columns, valid: true, ready: true, partial: false, expression: false,
+      definition: 'CREATE ' + (unique ? 'UNIQUE ' : '') + 'INDEX ' + name + ' ON public.publication_jobs USING btree (' + columns.join(', ') + ')' }
+  }),
+  rowCount: 0,
+}
+
+export async function verifyPublicationCatalog(tx, phase, before) {
+  const jobs = await readAddedTableState(tx, phase, 'publication_jobs')
+  assertAddedTableState(jobs, phase, before?.jobs, publicationTable, 'Publication jobs')
+  const [chapter] = await tx.$queryRawUnsafe(`SELECT count(*)::int AS tables,
+    count(a.attname)::int AS fields,
+    count(*) FILTER (WHERE a.atttypid='text'::regtype AND NOT a.attnotnull AND NOT a.atthasdef AND a.attgenerated='')::int AS nullable
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='publication_scope' AND a.attnum>0 AND NOT a.attisdropped
+    WHERE n.nspname=current_schema() AND c.relname='chapters' AND c.relkind='r'`)
+  const expected = phase === 'before' ? 0 : 1
+  if (chapter.tables !== 1 || chapter.fields !== expected || chapter.nullable !== expected ||
+      (phase === 'after' && (before?.chapter?.tables !== 1 || before.chapter.fields !== 0 || before.chapter.nullable !== 0))) {
+    throw Error('Unexpected chapter publication scope')
+  }
+  if (phase === 'after') {
+    const [legacy] = await tx.$queryRawUnsafe('SELECT EXISTS (SELECT 1 FROM chapters WHERE publication_scope IS NOT NULL) AS changed')
+    if (legacy.changed !== false) throw Error('Legacy chapter audience changed during migration')
+  }
+  return { jobs, chapter }
 }
 
 const appReleaseReadsState = {
@@ -1791,6 +1844,10 @@ async function main() {
       if (plan === emailAccountMigrationName) {
         const emailAccounts = await readEmailAccountMigrationState(tx, phase, before?.emailAccounts)
         return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, emailAccounts }
+      }
+      if (plan === publicationMigration) {
+        const publication = await verifyPublicationCatalog(tx, phase, before?.publication)
+        return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, publication }
       }
       if (plan === inkMigration) {
         const ink = await verifyInkCatalog(tx, phase, before?.ink)

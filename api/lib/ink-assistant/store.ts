@@ -191,6 +191,8 @@ export type RecordEntry = {
   /** A delivered question, distinct from the eventual answer. */
   replyQuestionId?: string
   contentSaved?: { novelId: string; chapterId?: string }
+  proseReceipt?: { novelId: string; title: string; chapterId: string; orderIndex: number; revision: number
+    savedAt: number; intent: import('./prose-storage.js').InkProseDraft['intent'] }
   planSaved?: { novelId: string }
   asked?: boolean
   imageQuestion?: ImageQuestion

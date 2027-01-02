@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { assertMigrationEnvironment, assertDatabaseIdentity, assertFindingIndex, assertMigrationState, migrationChecksum, migrationName, releaseMigrationPlan,
+import { verifyPublicationCatalog, assertMigrationEnvironment, assertDatabaseIdentity, assertFindingIndex, assertMigrationState, migrationChecksum, migrationName, releaseMigrationPlan,
   fetchMigrationName, fetchMigrationChecksum, fetchSeedEvidence, assertFetchSeed,
   webToolBillingMigrationName, webToolBillingMigrationChecksum, assertWebToolBillingState,
   adminModelLifecycleMigrationName, adminModelLifecycleMigrationChecksum, lifecycleColumns, lifecycleIndexes, assertAdminModelLifecycleState,
@@ -159,10 +159,58 @@ function fixture() {
 }
 
 describe('exact reviewed production migration', () => {
-  const releaseReadsSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const publicationSchema = () => readFileSync('prisma/schema.prisma', 'utf8').replaceAll('\r\n', '\n')
+  const releaseReadsSchema = () => publicationSchema()
+    .replace(/^model PublicationJob \{\n[\s\S]*?^\}\n\n/m, '')
+    .replace(/^ {2}publicationScope [^\n]*\n/m, '')
   const workbenchSchema = () => releaseReadsSchema()
     .replace(/^ {2}releaseReads[^\n]*\n/gm, '')
     .replace(/^model AppReleaseRead \{\n[\s\S]*?^\}\n\n/gm, '')
+  it('permits only the exact publication schema and SQL on top of the existing assistant journal', () => {
+    const { baseline, candidate } = fixture()
+    const name = '20270102090000_publication_jobs'
+    const old = 'prisma/migrations/20261227080000_ink_assistant/migration.sql'
+    const sql = 'prisma/migrations/' + name + '/migration.sql'
+    const file = path.join(candidate, sql)
+    const schema = path.join(candidate, 'prisma/schema.prisma')
+    writeFileSync(path.join(baseline, 'prisma/schema.prisma'), releaseReadsSchema())
+    writeFileSync(schema, publicationSchema())
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, readFileSync(sql))
+    expect(() => releaseMigrationPlan(candidate, baseline)).toThrow()
+    for (const folder of [baseline, candidate]) {
+      mkdirSync(path.dirname(path.join(folder, old)), { recursive: true })
+      writeFileSync(path.join(folder, old), readFileSync(old))
+    }
+    expect(releaseMigrationPlan(candidate, baseline)).toBe(name)
+    const deploy = readFileSync('deploy/deploy-production.sh', 'utf8')
+    expect(deploy).toContain('"' + name + '" && "$PUBLICATION" != api-only')
+    expect(deploy).toContain('"' + name + '" ||')
+    writeFileSync(file, readFileSync(sql, 'utf8') + 'SELECT 1;')
+    expect(() => releaseMigrationPlan(candidate, baseline)).toThrow()
+    writeFileSync(file, readFileSync(sql))
+    writeFileSync(schema, publicationSchema() + '\n')
+    expect(() => releaseMigrationPlan(candidate, baseline)).toThrow()
+    writeFileSync(schema, publicationSchema())
+    writeFileSync(path.join(candidate, old), 'SELECT 1;')
+    expect(() => releaseMigrationPlan(candidate, baseline)).toThrow()
+  })
+
+  it('rejects an existing scope column or queue and requires historical migration evidence', async () => {
+    const db = (rows: unknown[]) => ({ $queryRawUnsafe: async () => rows.shift() })
+    const chapter = { tables: 1, fields: 0, nullable: 0 }
+    await expect(verifyPublicationCatalog(db([[], [], [], [], [chapter]]), 'before', undefined)).resolves.toMatchObject({ chapter })
+    await expect(verifyPublicationCatalog(db([[], [], [], [], [{ ...chapter, fields: 1 }]]), 'before', undefined)).rejects.toThrow()
+    await expect(verifyPublicationCatalog(db([[{}], [], [], []]), 'before', undefined)).rejects.toThrow()
+    const name = '20270102090000_publication_jobs'
+    const checksum = '29ab94d3ea1ac1087c28e6af83dbda5fbf55e4d02d914aabeed0fab65d3f918b'
+    const sums = [['old', 'a'.repeat(64)], [name, checksum]]
+    const old = { migration_name: 'old', checksum: sums[0][1], finished_at: new Date(), rolled_back_at: null, applied_steps_count: 1, historyHash: 'b'.repeat(32) }
+    const done = { ...old, migration_name: name, checksum }
+    expect(() => assertMigrationState([old, done], sums, 'after', [old], name)).not.toThrow()
+    expect(() => assertMigrationState([{ ...old, historyHash: 'c'.repeat(32) }, done], sums, 'after', [old], name)).toThrow()
+  })
+
   it('only admits the exact seven-table assistant journal on the unchanged API schema', () => {
     const { baseline, candidate } = fixture()
     const name = '20261227080000_ink_assistant'

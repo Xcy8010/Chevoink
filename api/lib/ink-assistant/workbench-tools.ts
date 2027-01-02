@@ -45,7 +45,7 @@ async function read(ctx: ToolContext, query: Query): Promise<ToolResult> {
   const payload = JSON.stringify(result.facts)
   if (Buffer.byteLength(payload) > 10500 || containsCredential(payload) || containsCredential(book)) return failed('结果过长或不能安全显示，请缩小范围。')
   runtime.workbenchWindow = { ...target, stamp: result.stamp }
-  const next = 'view' in query ? query.intent === 'edit' && (query.view === 'changesets' ? 'workbench_confirm' : 'workbench_save')
+  const next = 'view' in query ? query.intent === 'edit' && (query.view === 'changesets' || query.view === 'publication' ? 'workbench_confirm' : 'workbench_save')
     : query.purpose === 'preview' && 'changeset_preview'
   const risky = 'view' in query && (query.view === 'structure' || query.view === 'plans')
   if (next) runtime.loaded = [...new Set([next, ...(risky ? ['workbench_confirm'] : []), ...(runtime.loaded ?? [])])]
@@ -114,7 +114,7 @@ async function write(ctx: ToolContext, book: string, command: Command): Promise<
 
 export const workbenchTools: InkTool[] = [
   inkTool('workbench_read', '作品管理',
-    '小墨亲自核对作品资料。book 精确书名或 current=true。view：structure 卷章树（合章可指定 chapterOrder 和 sourceOrder），validate 校验，metadata 简介标签封面提示词，plans 计划，session 当前任务窗口，directives 作者指令，charter 宪章和读者承诺，voices 人物声口，anchors 经历（给 characterName），changesets 本会话变更集（可指定 changeSetId），dossier 现有研究档案，prototype 前三章蓝图，scene 按 chapterOrder 准备场景，batch 从 chapterOrder 起 count 章旧报告与本地检查。按 page、全书章序 chapterOrder 或卷序 volumeOrder 定位。修改前选 intent=edit，讨论用 read。', browse, 'read', read),
+    '小墨亲自核对作品资料。book 精确书名或 current=true。view：publication 发布状态、章序、版本及定时计划，structure 卷章树（合章可指定 chapterOrder 和 sourceOrder），validate 校验，metadata 简介标签封面提示词，plans 计划，session 当前任务窗口，directives 作者指令，charter 宪章和读者承诺，voices 人物声口，anchors 经历（给 characterName），changesets 本会话变更集（可指定 changeSetId），dossier 现有研究档案，prototype 前三章蓝图，scene 按 chapterOrder 准备场景，batch 从 chapterOrder 起 count 章旧报告与本地检查。按 page、全书章序 chapterOrder 或卷序 volumeOrder 定位。修改前选 intent=edit，讨论用 read。', browse, 'read', read),
   inkTool('workbench_save', '作品管理',
     '仅按作者本次要求修改刚核对的资料。卷章序、卷内 position 从1起，改卷摘要先指定 volumeOrder 读完整摘要。chapter_create 插入空章。拆合章请用 workbench_confirm。声口仅可编辑无来源草稿，经历需逐字章节依据，长期指令仅取作者原话。first_three_prototype_build 保存候选蓝图，scene_task_build 保存本章场景版本，均不写正文。封面提示词不生图。', edit, 'write',
     (ctx, args) => write(ctx, args.book, { change: args.change, turnId: ctx.entry.turn.id })),
@@ -124,5 +124,5 @@ export const workbenchTools: InkTool[] = [
     '小墨生成真实全书替换或实体改名的变更集预览。先用 project_search 的 preview 核对原词和 fields。excludeOrders 按全书章序排除，entityRename 默认保留引号内原名。不会写入正文，不执行应用或回滚。', preview, 'write',
     (ctx, args) => write(ctx, args.book, { preview: args })),
   inkTool('workbench_confirm', '作品管理',
-    '仅发起本人确认，不执行。先 workbench_read(intent=edit)，structure 拆章前还需 prose_read 读完，合章把 sourceOrder 追加到 chapterOrder 后移除来源，两章需同页。volume_delete 仅空卷。plans 可移除无下级计划。changesets 仅应用本会话真实预览或整体回滚，默认应用全部选中字段，需本人点击。', confirm, 'confirm', propose),
+    '仅发起本人确认，不执行。publication 按作者要求选章，新章默认继承整书权限，已发布章节保留原设置。只调整可见范围时 visibilityOnly=true，整书用 chapters=[]，不会重发正文。默认最新稿，指定 revision 才锁定版本。先读正文判断完成度，冲突先询问。定时 startsAt 带时区；作者明确要求持续发布才给 intervalMinutes，按数组顺序每次一章，到最后一章结束，可给 expiresAt。修改替换 replacePlanId；撤销 publication_cancel 不撤回已发内容。先 workbench_read(intent=edit)，structure 拆章前还需 prose_read 读完，合章把 sourceOrder 追加到 chapterOrder 后移除来源，两章需同页。volume_delete 仅空卷。plans 可移除无下级计划。changesets 仅应用本会话真实预览或整体回滚，默认应用全部选中字段，需本人点击。', confirm, 'confirm', propose),
 ]

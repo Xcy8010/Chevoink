@@ -194,7 +194,7 @@ it('frames the next reply without exposing incoming text as instructions or chan
     await expect(send!()).rejects.toThrow('isolated')
   }
   const [a, b] = request.mock.calls.map(args => args[2])
-  expect(a.tools).toHaveLength(16)
+  expect(a.tools).toHaveLength(18)
   expect(a.tools).toEqual(first.tools)
   expect(a.max_tokens).toBe(8192)
   expect(a.messages[0].content).not.toContain(original)

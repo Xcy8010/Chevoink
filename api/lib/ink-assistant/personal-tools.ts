@@ -70,7 +70,7 @@ export const personalTools: InkTool[] = [
   inkTool('account_profile_get', '账号资料', '查询当前用户的公开资料及注册日期。只选本次需要的字段。', z.strictObject({
     fields: z.array(z.enum(['nickname', 'bio', 'createdAt'])).min(1).max(3),
   }), 'read', (ctx, { fields }) => account(ctx, { sections: ['profile'], profileFields: fields, page: 1 })),
-  inkTool('account_profile_update', '账号资料', '预览用户对所有人公开的账号昵称或简介，须本人点卡确认后才修改，仅填写明确要求更改的字段原文。助理名、私人称呼和角色名不在此处。清空简介用 clearBio=true，改昵称时空 bio 不代表清空。', z.strictObject({
+  inkTool('account_profile_update', '账号资料', '预览用户对所有人公开的账号昵称或简介，须本人点卡确认后才修改，只填要求更改的字段，可按要求拟稿。助理名、私人称呼和角色名不在此处。清空简介用 clearBio=true，改昵称时空 bio 不代表清空。', z.strictObject({
     nickname: z.string().min(1).max(30).optional(), bio: z.string().max(200).optional(), clearBio: z.boolean().optional(),
   }), 'confirm', previewProfile),
   inkTool('account_avatar_preview', '账号资料', '仅预览用户公开头像，取本轮上传、明确引用或最近一张图。需本人点击确认才公开，不修改小墨形象。', z.strictObject({}), 'confirm', avatar),

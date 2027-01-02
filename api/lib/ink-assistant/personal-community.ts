@@ -99,7 +99,7 @@ const draft = z.strictObject({
 })
 async function preview(ctx: ToolContext, { destination, content, index, nickname, conversation }: z.infer<typeof draft>) {
   if (!ctx.studio.communitySend) return failed('当前环境无法生成发送预览')
-  if (!validCommunityText(content) || !supplied(ctx, content)) return failed('预览需要本轮由本人提供的完整正文')
+  if (!validCommunityText(content) || !supplied(ctx, content) && protectedCopy(content)) return failed('请提供适合发送的正文')
   if (conversation && (destination !== 'direct' || nickname || index)) return stale()
   let request: Extract<CommunitySendRequest, { kind: 'preview' }>
   if (destination === 'post' && !index && !nickname) {
@@ -132,7 +132,7 @@ export const communityTools: InkTool[] = [
     area: markArea.optional(),
   }), 'read', (ctx, { area }) => read(ctx, { action: 'summary', area })),
   inkTool('community_mark_read', group, '按本人明确指定的范围标记已读。all 仅用于明确全部，page 为刚才一页，item 按序号，conversation 按消息序号标整个会话，peer 按私信昵称。', mark, 'write', markRead),
-  inkTool('community_send_preview', group, '仅生成帖子、评论、回复或私信预览。正文须来自本轮本人原文。评论/回复按刚才列表序号，私信指定明确昵称、序号或 conversation=true 回复当前会话。仅本人点击卡片后提交。', draft, 'confirm', preview),
+  inkTool('community_send_preview', group, '仅生成帖子、评论、回复或私信预览。按用户要求拟稿或沿用其原文。评论/回复按刚才列表序号，私信指定明确昵称、序号或 conversation=true 回复当前会话。仅本人点击卡片后提交。', draft, 'confirm', preview),
   inkTool('community_send_cancel', group, '取消最近尚未确认的社区发送预览，不能撤回已发送的消息。', z.strictObject({}), 'write', async ctx => {
     const prior = await previous(ctx)
     const offer = prior?.communitySendOffer

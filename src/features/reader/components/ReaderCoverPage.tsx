@@ -45,14 +45,15 @@ export default function ReaderCoverPage({
     queryKey: ['novel-detail', novelId],
     queryFn: () => getNovelDetailPayload(novelId),
     enabled: Boolean(novelId),
-    staleTime: 5 * 60_000,
+    staleTime: 0,
   })
 
-  const novel = detailQuery.data?.novel ?? null
+  const detail = detailQuery.isFetchedAfterMount && !detailQuery.isError ? detailQuery.data : null
+  const novel = detail?.novel ?? null
   const title = novel ? getDisplayTitle(novel) : fallbackTitle
   const coverUrl = novel?.coverUrl ?? fallbackCoverUrl
   const tags = asArray(novel?.tags).slice(0, 3)
-  const topComments = asArray(detailQuery.data?.topComments).slice(0, 2)
+  const topComments = asArray(detail?.topComments).slice(0, 2)
   const author = novel?.author ?? null
 
   const softBorder = 'color-mix(in srgb, currentColor 14%, transparent)'

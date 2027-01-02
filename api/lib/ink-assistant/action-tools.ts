@@ -13,6 +13,7 @@ import { publicWebQuestionSchema } from '../../../shared/contracts/public-web-re
 import { asksAboutWorkCost, privateAttachment, refusesSpending, workOnHold } from '../../../shared/ink-work-intent.js'
 import { readCreditResetCardCommand } from '../../../shared/credit-reset-card-command.js'
 import { contextRevision } from './archive.js'
+import { publicQueryAllowed } from './public-question.js'
 import { openBlankBook } from './blank-book.js'
 import { renameBookReceipt } from './book-rename.js'
 import { closedSelection, coverDialogue } from './cover-dialogue.js'
@@ -20,7 +21,7 @@ import { confidentialRequest, containsCredential } from './disclosure.js'
 import { stopDrawing } from './drawing-steer.js'
 import { studioProgressTool } from './studio-progress-tool.js'
 import { readableSource } from './history.js'
-import { failed, label, previous, receipt, supplied } from './personal-common.js'
+import { failed, label, previous, receipt } from './personal-common.js'
 import type { Draw } from './pictures.js'
 import { uploadPath, validPreview } from './private-art.js'
 import type { Delivery } from './store.js'
@@ -314,7 +315,9 @@ export const actionTools: InkTool[] = [
     if (ctx.entry.createdBook) return { unchanged: true, data: { created: true, alreadyCreated: true } }
     const reply = await openBlankBook(ctx, title, false, genre)
     const saved = ctx.entry.createdBook ? ctx.entry.bookReference : undefined
-    return receipt(reply, !!saved, { created: !!saved, ...(saved?.genre && { genre: saved.genre }) },
+    return receipt(reply, !!saved, { created: !!saved, ...(saved && { title: saved.title,
+      next: '若作者要求写章，下一步直接 prose_read({created:true,intent:"write"})，获取空章或末章位置后再 prose_save。' }),
+      ...(saved?.genre && { genre: saved.genre }) },
       reply.component?.kind === 'draftBook' && ctx.entry.confirmBookTitle === title)
   }),
   inkTool('novel_rename', '作品管理', '直接修改本人私有草稿作品的书名，不修改角色、助手、公开昵称，不派发创作任务、不消耗创作额度。指定真实作品书名 book 或 current=true 当前作品，title 是新书名。若账号设为每次询问，用实际确认卡；公开或非草稿作品不会由此工具直接改动。', z.strictObject({
@@ -345,12 +348,12 @@ export const actionTools: InkTool[] = [
       const draft = initialization(instruction, ctx.tx.account.profile!.name, title)
       return submit(ctx, draft, '新建作品并初始化', (title ? '《' + title + '》' : '新作品') + '，创建写作任务')
     }),
-  inkTool('web_search', '网站检索', '仅在作者明确要求写作助手联网核查时使用，检索本人明确提供的公开问题，带来源，需创作区会话和本人确认。禁止将私稿拼接为查询。', z.strictObject({
+  inkTool('web_search', '网站检索', '仅在作者明确要求写作助手联网核查时使用，根据上下文拟定公开检索词，带来源，需创作区会话和本人确认。禁止将私稿拼接为查询。', z.strictObject({
     ...destination, query: publicWebQuestionSchema,
   }), 'confirm', async (ctx, { query, ...params }) => {
     const explicit = ctx.action.contextRefs?.find(r => r.kind === 'web')
     if (explicit && ctx.action.text.slice(explicit.start, explicit.end).trim() !== query) return failed('只能检索明确圈选的公开内容')
-    if (!supplied(ctx, query) || !canForward(ctx)) return failed('只能检索本人本轮明确输入的公开问题')
+    if (!publicQueryAllowed(ctx.action, query) || !canForward(ctx)) return failed('请仅提供可公开检索的关键词')
     const selected = await destinationFor(ctx, params)
     if (!selected) return expired()
     if ('text' in selected) return selected.options && !ctx.action.replyTo && !ctx.action.image && !ctx.action.document && !ctx.action.attachments

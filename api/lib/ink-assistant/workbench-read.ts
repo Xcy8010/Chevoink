@@ -131,6 +131,10 @@ export async function observe(tx: Db, owner: string, target: Target) {
       const report = await getStructureReportData(owner, novelId, tx)
       return result({ valid: report.valid, issues: pageOf(report.issues.map(({ code, message }) => ({ code, message })), q.page) })
     }
+    case 'publication': {
+      const { publicationView } = await import('./publication-plan.js')
+      return result(await publicationView(tx, owner, novelId, q.page ?? 1))
+    }
     case 'metadata': {
       const novel = await tx.novel.findFirstOrThrow({ where: { id: novelId, ...owned(owner) },
         select: { summary: true, categoryName: true, tagNames: true, coverPrompt: true, displayTitle: true, updatedAt: true } })

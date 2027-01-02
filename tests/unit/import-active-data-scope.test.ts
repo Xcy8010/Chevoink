@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   volume: { findFirst: vi.fn(), findFirstOrThrow: vi.fn(), findMany: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn(), create: vi.fn() },
   novel: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
   coverAsset: { findMany: vi.fn() },
+  publicationJob: { updateMany: vi.fn() },
   $transaction: vi.fn(),
   $queryRaw: vi.fn(),
   $executeRaw: vi.fn(),
@@ -329,7 +330,7 @@ describe('import archival: bounded creative data scope', () => {
     db.novel.findUnique.mockResolvedValue({ ...novel, coverAssetId: 'cover', summary: 'Story', tagNames: ['科幻'] })
     db.chapter.findMany.mockResolvedValue([chapter])
     await expect(publishNovelData('u', 'n', ['c', 'old'])).rejects.toMatchObject({ status: 409 })
-    expect(db.chapter.findMany.mock.calls[0][0].where).toEqual({ ...activeChapterScope('n'), id: { in: ['c', 'old'] } })
+    expect(db.chapter.findMany.mock.calls[0][0].where).toEqual({ ...activeChapterScope('n'), authorId: 'u', id: { in: ['c', 'old'] } })
     expect(db.chapter.updateMany).not.toHaveBeenCalled()
     expect(db.novel.update).not.toHaveBeenCalled()
   })

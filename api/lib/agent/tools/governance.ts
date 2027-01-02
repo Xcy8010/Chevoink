@@ -147,7 +147,7 @@ export const AGENT_TOOL_GOVERNANCE = {
   cover_prompt_set: { category: 'write', risk: 'medium', postconditions: ['novel_scope_verified', 'rollback_snapshot_created'] },
   cover_generate: { category: 'write', risk: 'medium', postconditions: ['asset_owner_verified', 'cover_asset_created'] },
   cover_apply: { category: 'write', risk: 'medium', postconditions: ['asset_owner_verified', 'rollback_snapshot_created'] },
-  novel_publish: { category: 'high_risk', risk: 'high', postconditions: ['explicit_confirmation', 'public_chapter_exists'] },
+  novel_publish: { category: 'high_risk', risk: 'high', postconditions: ['explicit_confirmation', 'author_selected_audience', 'owned_release_snapshots'] },
   novel_archive: { category: 'high_risk', risk: 'high', postconditions: ['explicit_confirmation', 'rollback_snapshot_created'] },
   novel_delete: { category: 'high_risk', risk: 'high', postconditions: ['explicit_confirmation', 'novel_deleted'] },
   memory_save: { category: 'write', risk: 'medium', postconditions: ['novel_scope_verified', 'memory_source_recorded'] },

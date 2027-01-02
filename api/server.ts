@@ -93,11 +93,24 @@ const server = app.listen(env.port, '127.0.0.1', () => {
   recoverSavedTasks()
 })
 
+let publicationRunning = false
+function publishDue() {
+  if (publicationRunning) return
+  publicationRunning = true
+  void import('./lib/ink-assistant/publication-sweep.js')
+    .then(({ sweepPublications }) => sweepPublications(prisma, input => ink.service.reviewPublication(input)))
+    .catch(() => console.error('[publication] 待发布计划核对失败'))
+    .finally(() => { publicationRunning = false })
+}
+const publicationTimer = setInterval(publishDue, 15000).unref()
+publishDue()
+
 const assistant = createInkDispatch(prisma, ink.service, owner => assertGovernanceAllowed(owner, 'agent'), Date.now, ink.notices.tick)
 const unsubscribeAssistant = onChapterSaved(assistant.saved)
 const assistantTimer = setInterval(() => { void assistant.tick() }, 15_000).unref()
 function stopAssistant() {
   clearInterval(assistantTimer)
+  clearInterval(publicationTimer)
   unsubscribeAssistant()
   assistant.stop()
 }

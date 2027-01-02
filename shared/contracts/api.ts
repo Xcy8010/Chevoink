@@ -234,6 +234,7 @@ export type DeleteNovelResponse = ApiSuccess<{
 }>
 
 export type PublishNovelRequest = {
+  bookVisibility?: Visibility
   chapterIds: string[]
   visibility?: Visibility
 }

@@ -152,7 +152,7 @@ it('adds a category without dropping existing site tags and reports cover candid
 })
 it('rejects excess unique tags before writing any fields but accepts duplicates within the site limit', async () => {
   admitExisting({ ...named, tagNames: [] })
-  const tags = ['玄幻', '系统', '修真', '御兽', '重生', '穿越']
+  const tags = ['玄幻', '系统', '修真', '御兽', '重生', '穿越', '都市', '武侠', '历史', '军事', '科幻', '悬疑']
   await expect(novelUpdateMetaTool.execute(context(), { summary: fields.summary, tags: [...tags, '高武'] }))
     .rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
   expect(mocks.db.novel.updateMany).not.toHaveBeenCalled()

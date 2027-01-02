@@ -1,6 +1,7 @@
-import { contextRevision, currentContextRevision, recallable } from './archive.js'
+import { contextRevision, currentContextRevision, recallable, recoverableWritingTurn } from './archive.js'
+import { interruptedChat } from './memory-context.js'
 import { reservations } from './allowance.js'
-import { digest } from './catalog-access.js'
+import { digest, sourceKey } from './catalog-access.js'
 import { recordReadTools } from './read-policy.js'
 import { deviceUndo } from './device-tools.js'
 import { visibleContext } from './history.js'
@@ -133,28 +134,47 @@ export function finishBookCandidates(row: RecordEntry) {
 // A verified creation or exact single-work receipt may span midnight.
 // Never refresh its clock on follow-up, or disclose its conversation or IDs.
 export async function recentDiscussion(account: ControlAccount, studio: StudioBridge, owner: string,
-  row: RecordEntry | null | undefined, at: number, scope?: string) {
-  const book = row?.bookReference
+  row: RecordEntry | null | undefined, at: number, scope?: string, updates?: DiscussionBinding['updates']) {
+  const saved = row?.proseReceipt
+  const book = saved ?? row?.bookReference
+  const interrupted = row && (saved || row.createdBook) && interruptedChat(row)
   const query = row?.library
   if (!row ||
-      row.phase !== 'done' || !row.context || row.turn.reply.delivery || row.answeredBy || row.turn.resultOf ||
+      row.phase !== 'done' || !interrupted && (!row.context || row.turn.reply.delivery) || row.answeredBy || row.turn.resultOf ||
       row.outcome === 'cancelled' || row.version !== account.version ||
-      !(row.createdBook ? currentContextRevision : recallable)(account, row, row.scope)) return
+      !(row.createdBook || saved ? currentContextRevision : recallable)(account, row, row.scope)) return
   const lookups = row.tools?.steps.filter(step => step.name === 'ink_find')
   const time = Date.parse(row.turn.at)
   const list = row.bookCandidates
   const exact = !list && !!book?.title && query?.titles?.length === 1 && query.titles[0] === book.title &&
     query.titleIds?.length === 1 && query.titleIds[0] === book.novelId &&
     row.dependencies?.some(ref => 'book' in ref && ref.novelId === book.novelId)
-  if (!Number.isFinite(time) || time > at || at - time > (row.createdBook || exact ? 86400000 : 1800000)) return
+  if (!Number.isFinite(time) || time > at || at - time > (saved || row.createdBook || exact ? 86400000 : 1800000)) return
   let books: Book[]
   let hint: DiscussionHint
   const 时间 = new Date(time).toISOString()
-  if (row.createdBook) {
+  if (saved) {
+    // A private studio write can still provide a verified destination,
+    // never the original author message, assistant text or manuscript.
     if (row.privateReceipt || row.communityPrivate || row.bookCandidates ||
-        row.tools?.steps.some(step => step.state !== 'ok' || !['ink_tools', 'novel_blank_create', 'assistant_message_send'].includes(step.name)) ||
+        (row.tools?.private || row.noArchive) && (row.contextRefs || row.turn.image || row.turn.attachmentNames ||
+          row.tools?.steps.some(step => !['ink_tools', 'novel_blank_create', 'assistant_message_send', 'ink_find',
+            'prose_read', 'prose_save', 'setting_read', 'setting_save', 'plan_read', 'plan_save'].includes(step.name))) ||
+        row.contentSaved?.novelId !== saved.novelId || row.contentSaved.chapterId !== saved.chapterId ||
+        publicText(saved.title) !== saved.title || row.bookReference && row.bookReference.novelId !== saved.novelId ||
+        !row.dependencies?.some(ref => 'chapterId' in ref && ref.novelId === saved.novelId &&
+          ref.chapterId === saved.chapterId && ref.savedAt === saved.savedAt) ||
+        !await studio.accountAllowed(owner, ['account_novels', 'chapter_read'])) return
+    books = [saved]
+    hint = { 作品名: saved.title, 时间, 指代: candidateOnly + '第' + saved.orderIndex + '章已写入版本' + saved.revision +
+      '，继续前核对最新正文和作者修订。' }
+  } else if (row.createdBook) {
+    if (row.privateReceipt || row.communityPrivate || row.bookCandidates ||
+        row.tools?.steps.some(step => step.state === 'unknown' || step.state === 'pending' ||
+          !['ink_tools', 'novel_blank_create', 'assistant_message_send', 'ink_find', 'prose_read', 'prose_save'].includes(step.name) ||
+          step.name === 'novel_blank_create' && step.state !== 'ok') ||
         !book?.title || row.scope !== book.novelId || publicText(book.title) !== book.title ||
-        !row.turn.reply.links?.some(link => link.kind === 'book' && link.novelId === book.novelId && link.title === book.title) ||
+        !interrupted && !row.turn.reply.links?.some(link => link.kind === 'book' && link.novelId === book.novelId && link.title === book.title) ||
         !await studio.accountAllowed(owner, ['account_novels'])) return
     books = [book]
     hint = { 作品名: book.title, 时间, 建书回执: true, 指代: candidateOnly + '完善此书先读原书补缺，保留有效资料，不另建或默认写章。' }
@@ -175,33 +195,47 @@ export async function recentDiscussion(account: ControlAccount, studio: StudioBr
     books = [book]
     hint = { 作品名: book.title, 时间, ...(exact && { 指代: candidateOnly }) }
   }
-  if (!(await visibleContext(studio, owner, [row])).length) return
+  // A verified local save can advance a dependency of the originating
+  // discussion. Check the new stamp without altering or replaying that row.
+  const observed = updates?.length ? { ...row, dependencies: row.dependencies?.map(ref => {
+    if (!('savedAt' in ref)) return ref
+    let current = ref
+    for (const update of updates) {
+      if (sourceKey(current) === update.key) current = { ...current, savedAt: update.after }
+    }
+    return current
+  }) } : row
+  if (!(await visibleContext(studio, owner, [observed])).length) return
   // A title can be reused, renamed, archived or ambiguous since the lookup.
   if (!await sameDiscussionBooks(studio, owner, books)) return
   // Bind the original receipt, not merely the displayed titles. Reactions
   // and presentation timestamps are not changes of authority or content.
   const proof = digest([owner, row.turn.id, row.turn.at, row.turn.message, row.turn.reply, row.fingerprint,
     row.epoch, row.version, row.memoryRevision, row.scope, row.library, row.bookReference, row.bookCandidates,
-    row.tools?.steps, row.readTools, row.dependencies, row.contextRefs, row.referenceSources, ...(row.createdBook ? [true] : [])])
+    row.tools?.steps, row.readTools, row.dependencies, row.contextRefs, row.referenceSources, ...(row.createdBook ? [true] : []), ...(saved ? [saved] : [])])
   const binding: DiscussionBinding = { id: row.turn.id, scope, proof }
   if (book) binding.book = { novelId: book.novelId, title: book.title }
   return { source: row, binding, hint }
 }
 
-export type DiscussionBinding = { id: string; scope?: string; proof: string; book?: { novelId: string; title: string } }
+export type DiscussionBinding = {
+  id: string; scope?: string; proof: string; book?: { novelId: string; title: string }
+  updates?: { key: string; after: number }[]
+}
 
 // A plain conversational turn can continue a topic, but is not itself
 // evidence of a target. Older rows without a pointer must have inherited
 // the original book's read guard. Never infer a selection from prose.
 function continuesBook(row: RecordEntry, account: ControlAccount, at: number, source: RecordEntry) {
-  const book = source.bookReference
-  if (!book || row.phase !== 'done' || !row.context || !row.chatBubbles || !row.turn.message || row.turn.replyTo ||
-      row.turn.reply.delivery || row.answeredBy || row.outcome === 'cancelled' || row.version !== account.version ||
+  const book = source.proseReceipt ?? source.bookReference
+  const interrupted = recoverableWritingTurn(row)
+  if (!book || row.phase !== 'done' || !interrupted && !row.context || !row.chatBubbles || !row.turn.message || row.turn.replyTo ||
+      !interrupted && row.turn.reply.delivery || row.answeredBy || row.outcome === 'cancelled' || row.version !== account.version ||
       !(Date.parse(row.turn.at) <= at) || !currentContextRevision(account, row, row.scope) ||
       row.bookCandidates || row.createdBook || row.contextRefs || row.communityPrivate || row.tools?.private ||
       row.turn.image || row.turn.attachmentNames || row.passage || row.sessionReference || row.picture) return false
   if (row.discussionSource ? row.discussionSource.id !== source.turn.id :
-    !source.createdBook || !row.readTools?.includes('account_novels') ||
+    !(source.createdBook || source.proseReceipt) || !row.readTools?.includes('account_novels') ||
       row.scope !== book.novelId && !row.dependencies?.some(ref => 'book' in ref && ref.novelId === book.novelId)) return false
   if (row.library || row.bookReference) {
     const query = row.library
@@ -216,6 +250,8 @@ function continuesBook(row: RecordEntry, account: ControlAccount, at: number, so
   if (action && !sameTask) return false
   const card = row.turn.reply.component
   if (card && !(card.kind === 'action' && sameTask || card.kind === 'book' && card.novelId === book.novelId)) return false
+  if (interrupted) return !row.tools?.steps.some(step =>
+    !['ink_tools', 'assistant_message_send', 'prose_read', 'prose_save'].includes(step.name))
   return !row.tools?.steps.some(step => step.name === 'studio_delegate' ? !sameTask || step.state !== 'pending' :
     step.state !== 'ok' || !['ink_tools', 'assistant_message_send'].includes(step.name) && !(step.name === 'ink_find' && row.library))
 }
@@ -229,7 +265,7 @@ export async function conversationDiscussion(account: ControlAccount, studio: St
   if (account.assistantMemoryDisabled) return {}
   const unresolved = { discussionUnresolved: true as const }
   const rows = recent.filter(row => row.turn.message || !(row.notification || row.trace?.kind === 'notice')).reverse()
-  const index = rows.findIndex(row => row.createdBook || row.bookCandidates || row.bookReference && !row.privateReceipt)
+  const index = rows.findIndex(row => row.proseReceipt || row.createdBook || row.bookCandidates || row.bookReference && !row.privateReceipt)
   if (index < 0) return rows.some(row => row.discussionSource) ? unresolved : {}
   const source = rows[index]
   // A same-page keyword lookup uses the ordinary, access-filtered history.
@@ -237,11 +273,11 @@ export async function conversationDiscussion(account: ControlAccount, studio: St
   if (!index) {
     const discussion = await recentDiscussion(account, studio, owner, source, at, scope)
     if (discussion) return { discussion }
-    return source.createdBook || source.bookCandidates || source.scope !== scope || source.library?.titles?.length ? unresolved : {}
+    return source.proseReceipt || source.createdBook || source.bookCandidates || source.scope !== scope || source.library?.titles?.length ? unresolved : {}
   }
   const follow = rows.slice(0, index)
   if (follow.some(row => row.discussionSource && row.discussionSource.id !== source.turn.id)) return unresolved
-  if (!source.createdBook && !source.library?.titles?.length) return source.bookCandidates || source.scope !== scope ? unresolved : {}
+  if (!source.proseReceipt && !source.createdBook && !source.library?.titles?.length) return source.bookCandidates || source.scope !== scope ? unresolved : {}
   if (!follow.every(row => continuesBook(row, account, at, source))) return unresolved
   const discussion = await recentDiscussion(account, studio, owner, source, at, scope)
   if (!discussion?.binding.book || follow.some(row => row.discussionSource && row.discussionSource.proof !== discussion.binding.proof) ||
@@ -252,7 +288,7 @@ export async function conversationDiscussion(account: ControlAccount, studio: St
 export async function liveDiscussion(tx: Pick<ControlJournal, 'entry' | 'account'>, studio: StudioBridge, owner: string,
   binding: DiscussionBinding, now: number) {
   const source = await tx.entry(binding.id)
-  const current = await recentDiscussion(tx.account, studio, owner, source, now, binding.scope)
+  const current = await recentDiscussion(tx.account, studio, owner, source, now, binding.scope, binding.updates)
   return !!current && current.binding.proof === binding.proof && current.binding.id === binding.id &&
     current.binding.book?.novelId === binding.book?.novelId && current.binding.book?.title === binding.book?.title
 }

@@ -48,6 +48,44 @@ function workspace(owner: string, novelId: string, sessionId?: string) {
 }
 
 describe.runIf(available)('小墨作品管理真实存储', () => {
+  it('uses one owner confirmation for the selected schedule, returning only model speech', () => withWriter(async owner => {
+    const { novelId } = await manuscript(owner)
+    const cover = await prisma.coverAsset.create({ data: { novelId, ownerUserId: owner, sourceType: 'upload', imageUrl: '/sample.png' } })
+    try {
+      await prisma.novel.update({ where: { id: novelId }, data: { coverAssetId: cover.id, tagNames: ['科幻'] } })
+      const startsAt = new Date(Date.now() + 86400000).toISOString()
+      await withDecision(owner, async decide => {
+        const reply = await decide('帮我把雾港来信第一章安排到明天发布，整书仅关注者可见，第一章公开试读。',
+          { action: 'publication', bookVisibility: 'followers', chapters: [{ order: 1, visibility: 'public' }], startsAt },
+          { view: 'publication', intent: 'edit', book })
+        expect(reply).not.toContain('planId')
+        expect(reply).not.toContain('scheduled')
+        expect(reply.length).toBeGreaterThan(0)
+      })
+      const jobs = await prisma.publicationJob.findMany({ where: { owner, novelId } })
+      expect(jobs).toHaveLength(1)
+      expect(jobs[0]).toMatchObject({ state: 'queued', dueAt: new Date(startsAt), details: { order: 1, visibility: 'public', bookVisibility: 'followers' } })
+      expect(await prisma.agentRun.count({ where: { novelId } })).toBe(0)
+    } finally {
+      await prisma.publicationJob.deleteMany({ where: { owner, novelId } })
+      await prisma.novel.update({ where: { id: novelId }, data: { coverAssetId: null } })
+      await prisma.coverAsset.delete({ where: { id: cover.id } })
+    }
+  }), 30000)
+  it('round trips twelve distinct tags and preserves unedited legacy metadata', () => withWriter(async owner => {
+    const { novelId } = await manuscript(owner)
+    const { updateNovelData } = await import('../../api/lib/data/novel.js')
+    const { ALL_NOVEL_TAGS } = await import('../../shared/contracts/novel-tags.js')
+    const extra = ALL_NOVEL_TAGS.slice(0, 13)
+    const tags = extra.slice(0, 12)
+    const current = async () => (await prisma.novel.findUniqueOrThrow({ where: { id: novelId } })).tagNames
+    await prisma.novel.update({ where: { id: novelId }, data: { tagNames: extra } })
+    await updateNovelData(owner, novelId, { summary: '修改简介', tags: extra })
+    expect(await current()).toEqual(extra)
+    await updateNovelData(owner, novelId, { tags: [...tags, tags[0]] })
+    await expect(updateNovelData(owner, novelId, { tags: extra })).rejects.toMatchObject({ code: 'INVALID_ARGUMENTS' })
+    expect(await current()).toEqual(tags)
+  }), 30000)
   it('uses native volume ordering and guarded insertion, detects stale targets and rolls back with the journal', () => withWriter(async owner => {
     const { novelId, second } = await manuscript(owner)
     const { read, write, update } = workspace(owner, novelId)

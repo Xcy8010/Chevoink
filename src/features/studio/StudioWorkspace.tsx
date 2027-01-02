@@ -2693,7 +2693,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
   })
 
   const publishNovelMutation = useMutation({
-    mutationFn: async ({ chapterIds, visibility }: { chapterIds: string[]; visibility: Visibility }) => {
+    mutationFn: async ({ chapterIds, visibility }: { chapterIds: string[]; visibility?: Visibility }) => {
       const owner = workspaceOwnerRef.current
       const settingsSave = novelSaveSettledRef.current
       if (settingsSave) {
@@ -2724,7 +2724,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
             ? {
                 ...item,
                 status: 'published' as const,
-                visibility: variables.visibility,
+                visibility: variables.visibility ?? (item.status === 'published' ? item.visibility : novel.visibility),
                 publishedAt: item.publishedAt ?? publishedAtFallback,
                 revision: item.revision + 1,
                 publishedRevision: item.revision + 1,
@@ -2737,7 +2737,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
           ? {
               ...current,
               status: 'published',
-              visibility: variables.visibility,
+              visibility: variables.visibility ?? (current.status === 'published' ? current.visibility : novel.visibility),
               revision: current.revision + 1,
             }
           : current,
@@ -2751,7 +2751,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
                   ? {
                       ...item,
                       status: 'published' as const,
-                      visibility: variables.visibility,
+                      visibility: variables.visibility ?? (item.status === 'published' ? item.visibility : novel.visibility),
                       publishedAt: item.publishedAt ?? publishedAtFallback,
                       revision: item.revision + 1,
                       publishedRevision: item.revision + 1,
@@ -2771,7 +2771,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
             ? {
                 ...current,
                 status: 'published',
-                visibility: variables.visibility,
+                visibility: variables.visibility ?? (current.status === 'published' ? current.visibility : novel.visibility),
                 publishedAt: current.publishedAt ?? publishedAtFallback,
                 revision: current.revision + 1,
                 publishedRevision: current.revision + 1,
@@ -2947,17 +2947,17 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
     > = {
       private: {
         title: '确认将作品可见范围设置为个人',
-        description: '执行后，这部作品只对你自己可见，并自动保存当前作品设置。',
+        description: '整书仅你可见，关闭公开试读并取消待发布安排。以后重新开放时，还需重新选择公开章节。',
         confirmLabel: '确认设置为个人',
       },
       followers: {
         title: '确认将作品可见范围设置为关注可见',
-        description: '执行后，这部作品只对关注你的用户可见，并自动保存当前作品设置。',
+        description: '关注者可以阅读跟随作品的章节。单独公开的试读章仍可阅读，待发布安排将取消。',
         confirmLabel: '确认设置为关注可见',
       },
       public: {
         title: '确认将作品可见范围设置为公开',
-        description: '执行后，这部作品会对外公开可见，并自动保存当前作品设置。',
+        description: '作品和跟随作品的章节将公开。单独设置的章节保留原范围，待发布安排将取消。',
         confirmLabel: '确认设置为公开',
       },
     }
@@ -2983,7 +2983,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       return
     }
 
-    // 打开发布弹窗：支持勾选需要一起发布的章节并选择可见范围（默认公开）
+    // 打开发布弹窗：支持勾选需要一起发布的章节并选择可见范围（默认跟随作品）
     setPublishDialogOpen(true)
   }
 
@@ -3016,7 +3016,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
     if (chapters.length === 0) {
       setWorkspaceDialog({
         title: `还不能${action}这部作品`,
-        description: `${action}前需要至少写好一个章节，并在发布时选择公开，读者才能看到这部作品。`,
+        description: `${action}前需要至少写好一个章节。`,
         confirmLabel: '我知道了',
         onConfirm: () => undefined,
       })
@@ -3059,13 +3059,13 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       }
       setWorkspaceDialog({
         title: '发布并完结这部作品？',
-        description: `《${displayTitle}》的全部章节将随完结一并发布公开，作品同时标记为完结；完结后仍可继续连载。`,
+        description: `《${displayTitle}》的全部章节将一并发布，保留已发布章节的单独设置，作品同时标记为完结；完结后仍可继续连载。`,
         confirmLabel: '发布并完结',
         cancelLabel: '取消',
         tone: 'default',
         onConfirm: async () => {
           try {
-            await publishNovelMutation.mutateAsync({ chapterIds: chapters.map((item) => item.id), visibility: 'public' })
+            await publishNovelMutation.mutateAsync({ chapterIds: chapters.map((item) => item.id) })
             await novelCompletionMutation.mutateAsync({ status: 'completed' })
           } catch {
             // 失败原因已由 mutation onError 提示
@@ -3498,7 +3498,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       },
       public: {
         title: '确认将可见范围设置为公开',
-        description: '执行后，这一章会对外公开可见。',
+        description: '整书仅自己可见时，本章也仅自己可见。否则，所有读者都可以阅读本章。',
         confirmLabel: '确认设置为公开',
       },
     }
@@ -6102,6 +6102,7 @@ export default function StudioWorkspace({ inkHostNovelId }: { inkHostNovelId?: s
       />
       <PublishNovelDialog
         open={publishDialogOpen}
+        bookVisibility={novelForm?.visibility ?? currentNovel?.visibility ?? 'private'}
         novelTitle={novelForm?.title ?? currentNovel?.title ?? ''}
         chapters={chapters}
         busy={publishNovelMutation.isPending}

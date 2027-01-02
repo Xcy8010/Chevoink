@@ -9,12 +9,11 @@ import {
   listCommentsByTarget,
   splitReaderParagraphs,
 } from '@/features/discover/api'
-import { ApiClientError } from '@/app/api-client'
 import { getReadingProgress, saveReadingProgress, updateReadingScrollPercent } from '@/features/home/reading-progress'
 import { pushProgress, pushScrollProgress } from '@/features/home/reading-sync'
 import { getChapterContent, getStudioPayload } from '@/features/studio/api'
 import type { ReaderPayload } from '../../../shared/contracts/index.js'
-import { cacheReaderPayload, getCachedReaderPayload } from './reader-offline-cache'
+import { clearLegacyReaderCache } from './reader-offline-cache'
 import {
   getFontScaleOption,
   getThemeDefaultTone,
@@ -45,22 +44,10 @@ async function fetchReaderPayload(
   fromStudio: boolean,
 ): Promise<ReaderPayload> {
   if (!fromStudio) {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      const cached = getCachedReaderPayload(novelId, chapterId)
-      if (cached) return { ...cached, fromOfflineCache: true }
-    }
-    try {
-      const payload = await getReaderPayload(novelId, chapterId)
-      // 读成功的章节落一份本地缓存：断网时回落它继续阅读（番茄式离线体验）
-      cacheReaderPayload(novelId, chapterId, payload)
-      return payload
-    } catch (error) {
-      if (error instanceof ApiClientError && [401, 403, 404].includes(error.status)) throw error
-      // 网络失败/服务异常：回落本地缓存，命中则带离线标记供 UI 提示
-      const cached = getCachedReaderPayload(novelId, chapterId)
-      if (cached) return { ...cached, fromOfflineCache: true }
-      throw error
-    }
+    // Previously public releases can become private. Offline storage cannot
+    // revalidate a changed audience or a revoked follow relationship.
+    clearLegacyReaderCache()
+    return getReaderPayload(novelId, chapterId)
   }
 
   const [studio, chapter] = await Promise.all([
@@ -170,15 +157,13 @@ export function useReaderState() {
       return fetchReaderPayload(novelId, chapterId, fromStudio)
     },
     enabled: Boolean(novelId && chapterId),
-    // Public reading can immediately display offline chapters; on reconnect
-    // refresh the offline copy even before the normal five-minute stale time.
     networkMode: fromStudio ? 'online' : 'always',
-    refetchOnReconnect: query => query.state.data?.fromOfflineCache ? 'always' : true,
+    refetchOnReconnect: 'always',
     retry: false,
     // 预取未命中时旧章数据作占位：换章等待期间不闪骨架屏、不重挂阅读器，
     // 布局层以 reader.currentChapter.id === chapterId 判断数据新鲜度后再动页码
     placeholderData: keepPreviousData,
-    staleTime: READER_STALE_TIME,
+    staleTime: fromStudio ? READER_STALE_TIME : 0,
     gcTime: READER_GC_TIME,
   })
 
@@ -189,7 +174,8 @@ export function useReaderState() {
     enabled: Boolean(chapterId && readerQuery.isSuccess),
   })
 
-  const reader = readerQuery.data ?? null
+  const reader = readerQuery.isError || (!fromStudio && !readerQuery.isFetchedAfterMount && !readerQuery.isPlaceholderData)
+    ? null : readerQuery.data ?? null
 
   // 后台静默预加载相邻章节：点击上一章/下一章时直接命中缓存，无任何 UI 表现
   useEffect(() => {

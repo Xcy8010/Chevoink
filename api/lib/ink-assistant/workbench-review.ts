@@ -12,6 +12,7 @@ import { adjustStructure } from './workbench-structure.js'
 type Db = Prisma.TransactionClient
 type Check = { detail: string; baseline: unknown; save: () => Promise<Saved> }
 const labels = {
+  publication: '确认发布', publication_cancel: '取消待发布计划',
   chapter_merge: '合并章节', chapter_split: '拆分章节', volume_delete: '删除空卷', plan_delete: '移除计划',
   changeset_apply: '应用批量修改', changeset_rollback: '回滚批量修改',
 }
@@ -19,6 +20,11 @@ async function prepare(tx: Db, owner: string, request: ReviewRequest, targets: s
   const { target, change: c, source } = request
   const { query: q, novelId } = target
   if (!('view' in q) || q.intent !== 'edit') conflict()
+  if (c.action === 'publication' || c.action === 'publication_cancel') {
+    if (q.view !== 'publication') conflict()
+    const { preparePublication } = await import('./publication-plan.js')
+    return preparePublication(tx, owner, target, c)
+  }
   if ('changeSetId' in c) {
     if (q.view !== 'changesets' || !targets.includes(c.changeSetId)) conflict()
     return reviewChanges(tx, owner, target, c)
@@ -79,12 +85,13 @@ async function inspect(tx: Db, owner: string, request: ReviewRequest) {
   const target = { ...request.target, query: query.data }
   const { novelId, sessionId, book } = target
   const { change } = args.data
-  const tools = [...reviewReads({ ...request, target, change }), change.action]
-  await contentAccess(tx, owner, novelId, sessionId, { mode: 'build', tools, review: change.action, draft: { expectedBookTitle: book } })
+  const reviewTool = change.action === 'publication' ? 'novel_publish' : change.action
+  const tools = [...reviewReads({ ...request, target, change }), ...(change.action === 'publication_cancel' ? [] : [reviewTool])]
+  await contentAccess(tx, owner, novelId, sessionId, { mode: 'build', tools, review: reviewTool, draft: { expectedBookTitle: book } })
   const current = await observe(tx, owner, target)
-  if (target.stamp !== current.stamp || change.action !== 'plan_delete' && !(await getStructureReportData(owner, novelId, tx)).valid) conflict()
+  if (target.stamp !== current.stamp || change.action !== 'plan_delete' && change.action !== 'publication_cancel' && !(await getStructureReportData(owner, novelId, tx)).valid) conflict()
   const { detail, baseline, save } = await prepare(tx, owner, { ...request, target, change }, current.targets)
-  const review: Review = { label: labels[change.action], detail: '《' + book + '》' + detail,
+  const review: Review = { label: change.action === 'publication' && change.visibilityOnly ? '调整可见范围' : labels[change.action], detail: '《' + book + '》' + detail,
     fingerprint: digest([owner, novelId, sessionId, book, current.stamp, change, baseline]) }
   return { review, save }
 }
@@ -97,7 +104,7 @@ export function commitWorkbench(db: PrismaClient, owner: string, action: Workben
     const { review, save } = await inspect(tx, owner, action)
     if (review.fingerprint !== action.fingerprint || review.label !== action.label || review.detail !== action.detail) conflict()
     const result = await save()
-    if (action.change.action !== 'plan_delete' && !(await getStructureReportData(owner, action.target.novelId, tx)).valid) conflict()
+    if (action.change.action !== 'plan_delete' && action.change.action !== 'publication_cancel' && !(await getStructureReportData(owner, action.target.novelId, tx)).valid) conflict()
     return result
   })
 }

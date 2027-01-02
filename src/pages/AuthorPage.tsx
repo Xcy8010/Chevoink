@@ -169,6 +169,8 @@ export default function AuthorPage() {
 
     try {
       const payload = await setUserFollow(author.id, nextFollowing)
+      queryClient.removeQueries({ queryKey: ['reader'] })
+      queryClient.removeQueries({ queryKey: ['novel-detail'] })
       setFollowOverride(payload)
     } catch {
       setFollowOverride(null)

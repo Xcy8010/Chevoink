@@ -17,8 +17,7 @@ export function appendBookInfo(book: { summary: string; tagNames: string[] }, so
   const tags = source.tags?.filter(tag => tag.trim() && !book.tagNames.includes(tag))
   if (tags?.length) {
     const combined = [...new Set([...book.tagNames, ...tags])]
-    if (combined.length <= 20) selection.tags = combined
-    else cards.push({ memoryType: 'storyBible', title: '导入标签', content: tags.join('、') })
+    selection.tags = combined
   }
   return { selection, cards }
 }

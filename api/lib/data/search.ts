@@ -7,7 +7,7 @@ import type { Prisma } from '@prisma/client'
 import type { HotSearchPayload, SearchResultPayload, SearchSuggestItem, SearchSuggestPayload } from '../../../shared/contracts/index.js'
 import { ALL_NOVEL_TAGS } from '../../../shared/contracts/novel-tags.js'
 import { prisma } from '../prisma.js'
-import { excerptContent, novelInclude, postInclude, toNovelCard, toPost, toUserSummary } from './internal.js'
+import { excerptContent, novelInclude, publicCardInclude, postInclude, toNovelCard, toPost, toUserSummary } from './internal.js'
 import { publicChapterWhere } from './chapter.js'
 
 
@@ -16,8 +16,8 @@ import { publicChapterWhere } from './chapter.js'
  * 额外要求至少有一个公开章节，避免发布后又全部设为仅自己可见的空壳作品对外展示 */
 export const searchableNovelWhere = {
   visibility: 'public',
-  status: { in: ['published', 'completed', 'archived'] },
-  chapters: { some: publicChapterWhere },
+  status: { in: ['published', 'completed'] },
+  get chapters() { return { some: { ...publicChapterWhere, OR: [{ publishedAt: null }, { publishedAt: { lte: new Date() } }] } } },
 } satisfies Prisma.NovelWhereInput
 
 
@@ -175,7 +175,7 @@ export async function searchAllData(keyword: string): Promise<SearchResultPayloa
   const [novels, authors, posts] = await Promise.all([
     prisma.novel.findMany({
       where: buildNovelKeywordWhere(normalized),
-      include: novelInclude,
+      include: publicCardInclude(),
       orderBy: [{ viewCount: 'desc' }, { lastPublishedAt: 'desc' }],
       take: 20,
     }),

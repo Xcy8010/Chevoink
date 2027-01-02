@@ -256,7 +256,7 @@ it('persists the public search opening before dispatch, settles both calls and d
     await boot().execute('a', command({ kind: 'adopt', name: '小墨', look: 'ink' }))
     const msg = command({ kind: 'chat', text: '你帮我查一下今天常州的天气', surface: 'web' })
     const opening = '好，我去看看常州今天的天气。'
-    f.post.mockResolvedValueOnce(receipt(opening)).mockImplementationOnce(async () => {
+    f.post.mockResolvedValueOnce({ ...receipt(''), calls: [{ type: 'function', id: 'forecast', function: { name: 'public_search', arguments: JSON.stringify({ opening, query: '常州 今日 天气' }) } }] }).mockImplementationOnce(async () => {
       expect((await boot().view('a')).turns.filter(t => t.reply.text === opening)).toHaveLength(1)
       return receipt('常州今天多云。')
     })

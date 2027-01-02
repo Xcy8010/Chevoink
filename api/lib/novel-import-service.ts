@@ -1,3 +1,4 @@
+import { MAX_NOVEL_TAGS, uniqueNovelTags } from '../../shared/contracts/novel-tags.js'
 import { batchFilename, packAttachmentBatch } from './novel-import/attachment-batch.js'
 import { appendBookInfo, importTitleAllocator } from './novel-import/append.js'
 import { importPlans } from './novel-import/plan-links.js'
@@ -784,7 +785,11 @@ async function writeNovelImport(scope: NovelImportScope, jobId: string, input: {
         evidence: { sourceType: 'author_input', sourceId: jobId, confidence: 0.9 },
       }, tx)
     }
-    const m = info?.selection ?? preview.metadataSelection
+    const m = { ...(info?.selection ?? preview.metadataSelection) }
+    if (m.tags) {
+      m.tags = uniqueNovelTags(m.tags)
+      if (m.tags.length > MAX_NOVEL_TAGS) fail('IMPORT_INVALID_METADATA', `合并后标签最多 ${MAX_NOVEL_TAGS} 个，请精简或取消导入标签。`, 400)
+    }
     // 字数/章数对合并后全部非归档章节重算：源中没有的保留章节同样计入作品总量。
     const retainedChapters = await tx.chapter.findMany({ where: { novelId: scope.novelId, archivedAt: null }, select: { wordCount: true } })
     const wordCount = retainedChapters.reduce((sum, chapter) => sum + (chapter.wordCount ?? 0), 0)

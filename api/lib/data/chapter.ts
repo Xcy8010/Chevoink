@@ -14,6 +14,7 @@ import { normalizeCoverImageUrl } from './novel.js'
 import { normalizeNovelStructure, placeCreatedChapter, resolveChapterPlacement } from './volume.js'
 import { resolveAgent2FeatureFlags } from '../agent2-feature-flags.js'
 import { activeChapterScope, activeVolumeWhere, assertActiveWriteCount, updateActiveChapter } from './internal.js'
+import { chapterAudience, invalidatePublication, publicationSnapshot, viewerPublication } from './publication.js'
 import { lockNovelActiveScope } from './novel-write-lock.js'
 
 
@@ -97,18 +98,14 @@ export async function getReaderPayloadData(
 
   if (!novel || !currentChapter || currentChapter.novelId !== novelId) return null
   const isOwner = allowOwnerAccess && userId !== null && novel.authorId === userId
-  const now = new Date()
-  if (!isOwner && (
-    novel.visibility !== 'public' || (novel.status !== 'published' && novel.status !== 'completed')
-    || currentChapter.visibility !== 'public' || currentChapter.status !== 'published'
-    || (currentChapter.publishedAt !== null && currentChapter.publishedAt > now)
-  )) return null
-
-  // Public fallback may expose only published material, including navigation and
-  // volume counts; never use non-draft alone as a substitute for visibility.
+  const access = isOwner ? null : await viewerPublication(prisma, novel, userId)
+  if (!isOwner && (!access?.scope || currentChapter.status !== 'published' || currentChapter.visibility === 'private'
+    || (currentChapter.publishedAt && currentChapter.publishedAt > new Date())
+    || (!access.follower && (currentChapter.visibility !== 'public' ||
+      (novel.visibility === 'followers' && currentChapter.publicationScope !== 'public'))))) return null
   const chapterWhere: Prisma.ChapterWhereInput = isOwner
     ? { novelId, status: { not: 'draft' } }
-    : { novelId, status: 'published', visibility: 'public', OR: [{ publishedAt: null }, { publishedAt: { lte: now } }] }
+    : { novelId, ...access?.scope }
   const [chapterRecords, volumeRecords] = await prisma.$transaction([
     prisma.chapter.findMany({
       where: chapterWhere,
@@ -127,6 +124,8 @@ export async function getReaderPayloadData(
       orderBy: [{ orderIndex: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     }),
   ])
+
+  if (!isOwner && !chapterRecords.some(c => c.id === currentChapter.id && c.revision === currentChapter.revision)) return null
 
   // 阅读数 UV 口径：登录用户首次阅读该作品写入 novel_reads 去重表并 +1，重读不累加；
   // 匿名阅读不计入读者数（与微信读书登录态口径一致），草稿章不计。
@@ -180,6 +179,10 @@ export async function createChapterData(
 
   const chapter = await prisma.$transaction(async (tx) => {
     await lockNovelActiveScope(tx, novelId)
+    const initialScope = input.status === 'published'
+      ? chapterAudience({ status: 'draft', visibility: defaultVisibility, publicationScope: null },
+        (await ensureNovelOwner(userId, novelId, tx)).visibility, input.visibility)
+      : { visibility: input.visibility ?? defaultVisibility }
     const placement = await resolveChapterPlacement(tx, novelId, input.volumeId, input.orderInVolume)
     const chapterCount = await tx.chapter.count({ where: activeChapterScope(novelId) })
     const created = await tx.chapter.create({
@@ -194,12 +197,9 @@ export async function createChapterData(
         orderIndex: -(chapterCount + 1),
         wordCount: input.content.length,
         status: input.status,
-        visibility: input.visibility ?? defaultVisibility,
-        publishedTitle: input.status === 'published' ? ensureNonEmptyText(plainChapterTitle(input.title), 'title') : null,
-        publishedSummary: input.status === 'published' ? input.summary?.trim() || null : null,
-        publishedContent: input.status === 'published' ? input.content : null,
-        publishedWordCount: input.status === 'published' ? input.content.length : null,
-        publishedRevision: input.status === 'published' ? 1 : null,
+        ...initialScope,
+        ...(input.status === 'published' && publicationSnapshot({ title: ensureNonEmptyText(plainChapterTitle(input.title), 'title'),
+          summary: input.summary?.trim() || null, content: input.content, wordCount: input.content.length, revision: 1 }, 1)),
         publishedAt: input.status === 'published' ? new Date() : null,
       },
     })
@@ -294,7 +294,10 @@ export async function updateChapterData(
   if (nextContent !== existing.content) changes.content = nextContent
   if (input.content !== undefined && nextContent.length !== existing.wordCount) changes.wordCount = nextContent.length
   if (nextStatus !== existing.status) changes.status = nextStatus
-  if (input.visibility !== undefined && input.visibility !== existing.visibility) changes.visibility = input.visibility
+  if (input.visibility !== undefined && input.visibility !== existing.visibility) {
+    changes.visibility = input.visibility
+    changes.publicationScope = input.visibility
+  }
   if (input.status === 'published' && !existing.publishedAt) changes.publishedAt = new Date()
   if (input.status === 'draft' && existing.publishedAt) changes.publishedAt = null
 
@@ -311,15 +314,14 @@ export async function updateChapterData(
 
   const updated = await prisma.$transaction(async (tx) => {
     await lockNovelActiveScope(tx, novelId)
+    if (changes.status || changes.visibility) await invalidatePublication(tx, novelId, chapterId)
     const data: Prisma.ChapterUpdateManyMutationInput = {
       ...changes,
       revision: { increment: 1 },
       // 已发布章节的普通保存只更新创作稿；只有首次进入 published 才建立读者快照。
-      publishedTitle: publishingForFirstTime ? nextTitle : undefined,
-      publishedSummary: publishingForFirstTime ? nextSummary : undefined,
-      publishedContent: publishingForFirstTime ? nextContent : undefined,
-      publishedWordCount: publishingForFirstTime ? nextContent.length : undefined,
-      publishedRevision: publishingForFirstTime ? nextRevision : undefined,
+      ...(publishingForFirstTime && chapterAudience(existing, (await ensureNovelOwner(userId, novelId, tx)).visibility, input.visibility)),
+      ...(publishingForFirstTime && publicationSnapshot({ title: nextTitle, summary: nextSummary, content: nextContent,
+        wordCount: nextContent.length, revision: nextRevision }, nextRevision)),
     }
 
     // Even a legacy request without expectedRevision must not commit a snapshot
@@ -370,6 +372,7 @@ export async function deleteChapterData(
 
   await prisma.$transaction(async (tx) => {
     await lockNovelActiveScope(tx, novelId)
+    await invalidatePublication(tx, novelId, chapterId)
     const deleted = await tx.chapter.deleteMany({
       where: { id: chapterId, revision: existing.revision, ...activeChapterScope(novelId) },
     })

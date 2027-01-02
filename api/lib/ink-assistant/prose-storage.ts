@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { plainChapterTitle } from '../../../shared/structure/chapter-title.js'
 import { composeChapterBody } from '../agent/tools/chapter-body.js'
 import { normalizeAgentChapterBody } from '../agent/tools/chapter-heading.js'
 import { isAgent2FeatureEnabled } from '../agent2-feature-flags.js'
+import { changeSetFieldHash } from '../data/changeset.js'
 import { activeChapterScope, recalculateNovelStats, updateActiveChapter } from '../data/internal.js'
 import { placeCreatedChapter, resolveChapterPlacement } from '../data/volume.js'
 import { DataAccessError } from '../prisma.js'
@@ -41,7 +43,7 @@ export type InkProseDraft = {
   context?: ProseContext; memoryIds?: string[]
 } & (
   | { intent: 'create'; tailVersion: string; title: string; preserveChapterHeading?: boolean }
-  | { intent: 'write' | 'append'; chapterId: string; expectedRevision: number; preserveChapterHeading?: boolean }
+  | { intent: 'write' | 'append' | 'rewrite'; chapterId: string; expectedRevision: number; preserveChapterHeading?: boolean }
   | { intent: 'edit'; chapterId: string; expectedRevision: number; original: string
       selection?: { start: number; end: number; savedAt: number } }
 )
@@ -145,6 +147,21 @@ export function saveProse(db: PrismaClient, owner: string, novelId: string, draf
     }
     const saved = await tx.chapter.findFirst({ where: { ...where, id: chapterId }, select: fields })
     if (!saved) conflict()
+    if (draft.intent === 'rewrite') {
+      if (saved.revision !== draft.expectedRevision + 1) conflict()
+      // Persist the exact read-back, including heading normalization. This
+      // applied patch is reversible only while the chapter is still current.
+      const id = randomUUID()
+      await tx.changeSet.create({ data: {
+        id, snapshotId: id, userId: owner, novelId, taskSpecId: 'ink-rewrite-' + id,
+        status: 'applied', baseRevision: draft.expectedRevision, validations: [],
+        patches: { create: {
+          targetType: 'chapter', targetId: chapterId, field: 'content', beforeHash: changeSetFieldHash(original),
+          before: original, after: saved.content, expectedRevision: draft.expectedRevision,
+          appliedRevision: saved.revision, reason: '小墨整章重写',
+        } },
+      } })
+    }
     await recalculateNovelStats(tx, novelId)
     const boundPlan = await bind?.(chapterId)
     const refreshed: NonNullable<InkStoredProse['refreshed']> = []

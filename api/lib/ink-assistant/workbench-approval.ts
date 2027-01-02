@@ -31,7 +31,7 @@ export async function propose(ctx: ToolContext, { book, change }: { book: string
   if (!target || book !== target.book || !('view' in target.query) || target.query.intent !== 'edit' ||
       !studio.workbenchReview || !studio.workbenchCommit || entry.phase !== 'pending' || entry.hidden ||
       tx.account.latestAuthorTurn !== entry.turn.id || entry.epoch !== tx.account.epoch ||
-      held(action.text) || containsCredential(JSON.stringify(change)) ||
+      (target.query.view !== 'publication' && held(action.text)) || containsCredential(JSON.stringify(change)) ||
       editor?.start !== undefined && editor.end !== undefined && editor.end > editor.start) return failed('先核对当前完整作品、作者要求和对应资料，暂未申请。')
   const request: ReviewRequest = { target, change }
   if (change.action === 'chapter_split') {
@@ -61,7 +61,7 @@ export async function confirmWorkbench(ctx: PrivateContext, action: WorkbenchAct
   const { target: { novelId }, change } = action
   if (entry.trace?.kind !== 'actionConfirm' || origin.phase !== 'done' || origin.hidden || action.origin !== origin.turn.id ||
       owner !== action.owner || card.action !== action || card.label !== action.label || card.detail !== action.detail ||
-      card.deadline <= ctx.now || held(origin.turn.message ?? '') || !studio.workbenchCommit ||
+      card.deadline <= ctx.now || (!('view' in action.target.query && action.target.query.view === 'publication') && held(origin.turn.message ?? '')) || !studio.workbenchCommit ||
       !await studio.accountAllowed(owner, ['account_novels', ...reviewReads(action)])) return
   issued.add(action)
   let saved
@@ -78,6 +78,9 @@ export async function confirmWorkbench(ctx: PrivateContext, action: WorkbenchAct
   } else {
     entry.contentSaved = { novelId, ...(saved.chapterId && { chapterId: saved.chapterId }) }
     tx.studioChanged?.({ ...entry.contentSaved, contentSaved: true })
+  }
+  if (change.action === 'publication' || change.action === 'publication_cancel') {
+    return { text: JSON.stringify(saved.data), plain: true }
   }
   return { text: action.label + '已完成。', plain: true }
 }

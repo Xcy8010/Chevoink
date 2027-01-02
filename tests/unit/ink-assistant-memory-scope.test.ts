@@ -15,6 +15,28 @@ function query(scope?: string): RecordEntry {
 }
 const lookup = (book?: string) => nativeCall('ink_find', { area: 'history', keyword: '信号灯', book })
 
+it('reopens a matched non-adjacent answer by opaque reference and rechecks visibility on every page', async () => {
+  const f = fixture()
+  await f.adopt()
+  await f.store.locked('a', async tx => {
+    const old = query()
+    old.context = true
+    old.turn.id = 'unrelated-internal-id'
+    old.turn.reply.text = '港'.repeat(2800) + '第二页结尾'
+    await tx.save(old)
+    const result = await read(tx, f.studio, 'a', query(), lookup()) as { 之前的对话: { 消息引用: string }[] }
+    const messageRef = result.之前的对话[0].消息引用
+    expect(messageRef).toHaveLength(24)
+    const page = () => read(tx, f.studio, 'a', query(), nativeCall('ink_find', {
+      area: 'history', keyword: '信号灯', details: true, messageRef, page: 2,
+    }))
+    expect(await page()).toMatchObject({ 助理原文: '第二页结尾', 页码: 2, 总页数: 2 })
+    old.hidden = true
+    await tx.save(old)
+    expect(await page()).toMatchObject({ error: 'missing_target' })
+  })
+})
+
 it.each(['excerpt', 'original'])('excludes a different work embedded in a readable turn from a named %s lookup', async mode => {
   const f = fixture()
   await f.adopt()

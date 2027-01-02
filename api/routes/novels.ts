@@ -81,6 +81,7 @@ async function handleNovelDetailRequest(req: Request, res: Response, novelId: st
   const requestId = createRequestId()
 
   try {
+    res.set('Cache-Control', 'private, no-store')
     const payload = await getNovelDetailData(
       novelId, getPublicSessionUserId(req), res.locals.allowStudioOwnerAccess !== false,
     )
@@ -256,9 +257,8 @@ router.post('/:novelId/publish', async (req: Request, res: Response): Promise<vo
   try {
     const userId = requireSessionUserId(req)
     const body = parseBody(publishNovelSchema, req.body, '发布参数不正确。')
-    const visibility = body.visibility ?? 'public'
 
-    const payload = await publishNovelData(userId, req.params.novelId, body.chapterIds, visibility)
+    const payload = await publishNovelData(userId, req.params.novelId, body.chapterIds, body.visibility, body.bookVisibility)
 
     if (!payload) {
       res.status(404).json(buildError(requestId, 'NOVEL_NOT_FOUND', '未找到作品。'))
@@ -356,6 +356,7 @@ router.get('/:novelId/reader/:chapterId', async (req: Request, res: Response): P
   const requestId = createRequestId()
 
   try {
+    res.set('Cache-Control', 'private, no-store')
     const payload = await getReaderPayloadData(
       req.params.novelId, req.params.chapterId, getPublicSessionUserId(req), res.locals.allowStudioOwnerAccess !== false,
     )

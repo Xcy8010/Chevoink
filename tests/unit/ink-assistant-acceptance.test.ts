@@ -158,7 +158,7 @@ describe('target selection, confirmation and independent operations', () => {
     const f = await setup()
     f.studio.account.mockResolvedValue({ facts: {}, profileVersion: 'v1' })
     const { row } = await exercise(f, 9, extension('account_profile_update', { nickname: '阿夏' }), ['ok', 'pending'])
-    expect(row.actionOffer?.action).toEqual({ kind: 'publicProfile', owner: 'a', origin: row.turn.id, revision: 'v1', profile: { nickname: '阿夏' } })
+    expect(row.actionOffer?.action).toEqual({ kind: 'publicProfile', owner: 'a', origin: row.turn.id, source: expect.stringMatching(/^[a-f0-9]{64}$/), revision: 'v1', profile: { nickname: '阿夏' } })
     expect(f.studio.account.mock.calls.map(c => c[1])).toEqual([{ settings: { previewProfile: true } }])
     expect(f.store.read().account).toMatchObject({ notes: [], profile: { name: '小墨' } })
   })

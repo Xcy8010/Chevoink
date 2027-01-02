@@ -82,8 +82,9 @@ async function previousRows(tx: Journal, studio: StudioBridge, owner: string, sc
 
 // Retry only the model read. This path cannot adopt, write a preference,
 // redeem a card, deliver an order, apply an image or confer permission.
+import { canOfferSearch, publicSearch } from './public-question.js'
 export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: string, entry: RecordEntry,
-  tariff: Draft['tariff'], available: number, now: number, policy: Policy, plan: Plan, balance?: object) {
+  tariff: Draft['tariff'], available: number, now: number, policy: Policy, plan: Plan, balance?: object, searchEnabled = false) {
   const { account } = tx
   const { chatRetry: input, turn } = entry
   const scope = input?.scope
@@ -200,6 +201,9 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
     disclosureScope(text) === 'normal' && !entry.accountContext ? account.customInstructions ?? '' : undefined,
     disclosureScope(text) === 'normal' && !entry.accountContext ? customInstructionsStamp(account) : undefined, quoteTargets, verbatim)
   const tools = !text ? undefined : input.native ? nativeTools(entry.contextRefs?.filter(r => r.kind === 'tool').map(r => r.id), input.privateOnly) : input.lookup ? lookupTools(addressedText(text, account.profile.name)) : undefined
+  const web = searchEnabled && input.native && !input.privateOnly && !entry.noArchive && !entry.accountContext &&
+    !input.document && !image && !input.event && !entry.settingsChanged && canOfferSearch({ kind: 'chat', text, contextRefs: entry.contextRefs })
+  if (web) tools?.unshift(publicSearch)
   // Only the original plain, no-read turn may regain its first-response
   // option. No historical or partly executed lookup can opt itself in.
   const isolatedText = input.isolatedText && input.native && entry.noArchive && entry.chatBubbles &&
@@ -208,7 +212,7 @@ export async function rebuildChat(tx: Journal, studio: StudioBridge, owner: stri
     !entry.dependencies?.length && !entry.contextRefs?.length && !entry.referenceSources?.length
   let draft = fitForeground(messages, tariff, available, image, tools, isolatedText,
     !input.privateOnly && disclosureScope(text) === 'normal' && !input.document && !entry.accountContext && !entry.noArchive) ??
-    (text && input.native && !input.privateOnly ? fitCompactChat(messages(), tariff, available, image) : null)
+    (text && input.native && !input.privateOnly ? fitCompactChat(messages(), tariff, available, image, web ? [publicSearch] : []) : null)
   if (!draft) return
   if (input.native) {
     if (entry.tools && !input.steps?.length) return
