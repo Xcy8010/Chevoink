@@ -119,9 +119,9 @@ export interface StudioBridge {
   workbenchReview?(owner: string, request: import('./workbench-approval.js').ReviewRequest): Promise<import('./workbench-approval.js').Review>
   workbenchCommit?(owner: string, action: import('./workbench-approval.js').WorkbenchAction): Promise<import('./workbench-input.js').Saved>
   workbenchSave?(owner: string, target: import('./workbench-input.js').WorkbenchWindow, command: import('./workbench-input.js').Command): Promise<import('./workbench-input.js').Saved>
-  readSettings?(owner: string, novelId: string, sessionId?: string): Promise<import('./setting-storage.js').InkStoredSetting[]>
+  readSettings?(owner: string, novelId: string, sessionId?: string, background?: boolean): Promise<import('./setting-storage.js').InkStoredSetting[]>
   saveSetting?(owner: string, novelId: string, draft: import('./setting-storage.js').InkSettingDraft, sessionId?: string): Promise<import('./setting-storage.js').InkStoredSetting>
-  readPlans?(owner: string, novelId: string, sessionId?: string): Promise<import('./plan-storage.js').InkStoredPlan[]>
+  readPlans?(owner: string, novelId: string, sessionId?: string, background?: boolean): Promise<import('./plan-storage.js').InkStoredPlan[]>
   savePlan?(owner: string, novelId: string, draft: import('./plan-storage.js').InkPlanDraft, sessionId?: string): Promise<import('../agent/plan-artifacts.js').NovelPlanArtifact>
   contextRefLabels?: typeof import('../agent/context-refs.js').contextRefLabels
   contextRefs?: typeof import('../agent/context-refs.js').resolveContextRefs
@@ -362,9 +362,9 @@ export function studioBridge(db: PrismaClient): StudioBridge {
     workbenchReview: async (owner, request) => (await import('./workbench-review.js')).reviewWorkbench(db, owner, request),
     workbenchCommit: async (owner, action) => (await import('./workbench-review.js')).commitWorkbench(db, owner, action),
     workbenchSave: async (owner, target, command) => (await import('./workbench-storage.js')).workbenchSave(db, owner, target, command),
-    readSettings: async (owner, novelId, sessionId) => (await import('./setting-storage.js')).readSettings(db, owner, novelId, sessionId),
+    readSettings: async (owner, novelId, sessionId, background) => (await import('./setting-storage.js')).readSettings(db, owner, novelId, sessionId, background),
     saveSetting: async (owner, novelId, draft, sessionId) => (await import('./setting-storage.js')).saveSetting(db, owner, novelId, draft, sessionId),
-    readPlans: async (owner, novelId, sessionId) => (await import('./plan-storage.js')).readPlans(db, owner, novelId, sessionId),
+    readPlans: async (owner, novelId, sessionId, background) => (await import('./plan-storage.js')).readPlans(db, owner, novelId, sessionId, background),
     savePlan: async (owner, novelId, draft, sessionId) => (await import('./plan-storage.js')).savePlan(db, owner, novelId, draft, sessionId),
     createBlankBook: async (owner, title, approved, genre) => (await import('./blank-book.js')).createBlankBook(reader(db), owner, title, approved, genre),
     communitySend: async (owner, request, context) => (await import('./community-send.js')).runCommunitySend(reader(db), owner, request, context),

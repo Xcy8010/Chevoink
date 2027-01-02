@@ -31,3 +31,4 @@ prisma/migrations/20261220000100_admin_workbench/migration.sql text eol=lf
 prisma/migrations/20261224080000_app_release_reads/migration.sql text eol=lf
 prisma/migrations/20261227080000_ink_assistant/migration.sql text eol=lf
 prisma/migrations/20270102090000_publication_jobs/migration.sql text eol=lf
+prisma/migrations/20270102235000_ink_chapter_saves/migration.sql text eol=lf

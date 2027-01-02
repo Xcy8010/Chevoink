@@ -143,6 +143,9 @@ const publicationMigration = '20270102090000_publication_jobs'
 const publicationSchema = '402f36e5cda58ee67387ca85937ebf649b26dd3b265192d0d39f22cbe173853b'
 reviewed.set(publicationMigration, '29ab94d3ea1ac1087c28e6af83dbda5fbf55e4d02d914aabeed0fab65d3f918b')
 fullHistoryPlans.add(publicationMigration)
+const savesMigration = '20270102235000_ink_chapter_saves'
+reviewed.set(savesMigration, '5d5101991bbdc4c0e7fce207e0550a63ced958ea6b104bd16d8cccb0e4074d74')
+fullHistoryPlans.add(savesMigration)
 const workbench = '20261220000100_admin_workbench'
 reviewed.set(workbench, 'd24127df0ee2c5d8f6a28edea59194f07a60d738f965062399c5e77b9ac31bb8')
 fullHistoryPlans.add(workbench)
@@ -175,6 +178,12 @@ export function releaseMigrationPlan(candidate, baseline) {
   if (next === previous && JSON.stringify(currentFiles) === JSON.stringify(oldFiles)) return 'routine'
   const inkTarget = inkMigration + '/migration.sql'
   const publicationTarget = publicationMigration + '/migration.sql'
+  const savesTarget = savesMigration + '/migration.sql'
+  if (next === previous && digest(next.replaceAll('\r\n', '\n')) === publicationSchema
+    && oldFiles.find(([name]) => name === publicationTarget)?.[1] === reviewed.get(publicationMigration)
+    && !oldFiles.some(([name]) => name === savesTarget)
+    && JSON.stringify(currentFiles.filter(([name]) => name !== savesTarget)) === JSON.stringify(oldFiles)
+    && currentFiles.find(([name]) => name === savesTarget)?.[1] === reviewed.get(savesMigration)) return savesMigration
   if (digest(previous.replaceAll('\r\n', '\n')) === appReleaseReadsCandidateSchema
     && digest(next.replaceAll('\r\n', '\n')) === publicationSchema
     && oldFiles.find(([name]) => name === inkTarget)?.[1] === reviewed.get(inkMigration)
@@ -636,6 +645,39 @@ export async function verifyInkCatalog(tx, phase, before) {
     }
   }
   return { ...catalog, emptyTables: Object.keys(inkTables).length, indexes: indexes.size }
+}
+
+export async function verifySavesCatalog(tx, phase, before) {
+  const table = await readAddedTableState(tx, phase, 'ink_chapter_saves')
+  assertAddedTableState(table, phase, before?.table, {
+    tables: [{ name: 'ink_chapter_saves', kind: 'r' }],
+    columns: [
+      ...['chapter_id', 'owner', 'novel_id'].map(name => [name, 'character varying(64)']),
+      ['epoch', 'integer'], ['revision', 'integer'], ['saved_at', 'timestamp(3) without time zone'],
+      ['ticket', 'bigint'], ['due_at', 'timestamp with time zone', 'clock_timestamp()'],
+    ].map(([name, type, defaultValue = null]) => ({ name, type, required: true, defaultValue })),
+    constraints: [
+      { name: 'ink_chapter_saves_pkey', kind: 'p', definition: 'PRIMARY KEY (chapter_id)', valid: true },
+      { name: 'ink_chapter_saves_chapter_id_fkey', kind: 'f', definition: 'FOREIGN KEY (chapter_id) REFERENCES chapters(id) ON DELETE CASCADE', valid: true },
+    ],
+    indexes: ['ink_chapter_saves_due', 'ink_chapter_saves_pkey'].map((name, i) => {
+      const columns = i ? ['chapter_id'] : ['due_at', 'ticket']
+      return { name, unique: !!i, columns, valid: true, ready: true, partial: false, expression: false,
+        definition: 'CREATE ' + (i ? 'UNIQUE ' : '') + 'INDEX ' + name + ' ON public.ink_chapter_saves USING btree (' + columns.join(', ') + ')' }
+    }),
+  }, 'Chapter saves')
+  const [check] = await tx.$queryRawUnsafe(`SELECT
+    (SELECT count(*)::int FROM pg_proc p WHERE p.pronamespace=current_schema()::regnamespace AND p.proname='capture_ink_chapter_save') AS functions,
+    (SELECT count(*)::int FROM pg_trigger WHERE tgrelid='chapters'::regclass AND tgname='ink_chapter_content_saved') AS triggers,
+    EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('ink_chapter_saves') AND attname='ticket' AND attidentity='a') AS identity,
+    (SELECT p.prosrc FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+      WHERE t.tgrelid='chapters'::regclass AND t.tgname='ink_chapter_content_saved' AND t.tgenabled='O'
+      AND p.pronamespace=current_schema()::regnamespace AND p.proname='capture_ink_chapter_save' AND NOT p.prosecdef
+      AND pg_get_triggerdef(t.oid)='CREATE TRIGGER ink_chapter_content_saved AFTER INSERT OR UPDATE OF content ON public.chapters FOR EACH ROW EXECUTE FUNCTION capture_ink_chapter_save()') AS body`)
+  const after = phase === 'after'
+  if (check.functions !== Number(after) || check.triggers !== Number(after) || check.identity !== after ||
+      (after && digest(check.body ?? '') !== '6ddd4119048f38bbdd84ea894c803cb9aef9a758a8f3df397ea31bdef3d06d0c')) throw Error('Unexpected chapter save trigger or identity')
+  return { table }
 }
 
 const publicationTable = {
@@ -1844,6 +1886,10 @@ async function main() {
       if (plan === emailAccountMigrationName) {
         const emailAccounts = await readEmailAccountMigrationState(tx, phase, before?.emailAccounts)
         return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, emailAccounts }
+      }
+      if (plan === savesMigration) {
+        const saves = await verifySavesCatalog(tx, phase, before?.saves)
+        return { migration: plan, checksum: reviewed.get(plan), phase, checkedAt: new Date().toISOString(), database, migrations: rows, saves }
       }
       if (plan === publicationMigration) {
         const publication = await verifyPublicationCatalog(tx, phase, before?.publication)

@@ -24,7 +24,7 @@ export type Agreement = { anchor?: string } & (
   | { id: string; kind: 'watch'; text: string; novelId: string; follow?: Follow; milestone?: { metric: 'chapters' | 'words'; threshold: number; next: number } }
 )
 export type Follow = { runId: string; sessionId: string; next: number; interval: number; waitingKey?: string }
-export type Observation = { evidenceKey?: string; received?: number; chapterId: string; novelId: string; savedAt: number; digest: string; length?: number; watchIds?: string[] }
+export type Observation = { sources?: string[]; evidenceKey?: string; received?: number; chapterId: string; novelId: string; savedAt: number; digest: string; length?: number; watchIds?: string[] }
 export type ReactionOffer = { target: InkSource; revision: number; at: number; version: number; received: number; latest?: string }
 export type Account = Funding & {
   work?: import('./parallel-tools.js').ParallelGroup[]
@@ -38,10 +38,12 @@ export type Account = Funding & {
   customInstructionsPrevious?: { text: string; revision: number; origin?: string }
   syncReceipt?: { request: string; epoch: number; version: number; until: number; profile?: string; memory?: string }
   platform: Funding
+  dreams?: import('./dream.js').DreamState
   observedAt?: number
   observedEvidence?: string[]
   letterDrafts?: { id: string; deadline: number }[]
   contact?: import('./contact-policy.js').ContactPreference
+  observationBacklog?: NonNullable<Account['queuedObservation']>[]
   queuedObservation?: { id: string; lease?: string; next: number; revision: number; signal: import('./attention.js').ChapterSignal }
   pendingInsight?: { received: number; id: string; next: number; expires: number; revision: number; observationsAfter?: number }
   observationsAfter?: number
@@ -157,6 +159,7 @@ export type RecordEntry = {
   noArchive?: boolean
   privateReceipt?: true
   hidden?: boolean
+  dream?: import('./dream.js').DreamJob
   observation?: Observation
   milestoneEvidence?: { agreement: string; metric: 'chapters' | 'words'; threshold: number; measured: number; measuredAt: number }
   deferredInsight?: { quote: string; note: string; watch?: number }
@@ -563,7 +566,9 @@ export function postgresInkStore(db: PrismaClient, committed?: (owner: string) =
         if (account.missions) due.push(...account.missions.map(m => m.next))
         if (account.letterDrafts) due.push(...account.letterDrafts.map(d => d.deadline))
         if (account.contact?.days.length) due.push(contactCleanup(account.contact, owner))
+        if (account.dreams?.next) due.push(account.dreams.next)
         if (account.queuedObservation) due.push(account.queuedObservation.next)
+        else if (account.observationBacklog?.length) due.push(account.observationBacklog[0].next)
         if (account.pendingInsight) due.push(account.pendingInsight.next)
         const next = due.length ? new Date(Math.min(...due)) : null
         const checks = [account, account.platform].flatMap(reservations).flatMap(({ slot, hold }) => {

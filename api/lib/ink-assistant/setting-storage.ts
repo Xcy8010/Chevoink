@@ -25,9 +25,10 @@ export type InkSettingDraft = {
   source?: { id: string; revision: number; orderIndex: number; quote?: string }
 }
 
-export async function savedSettings(tx: Prisma.TransactionClient, owner: string, novelId: string, id?: string): Promise<InkStoredSetting[]> {
+export async function savedSettings(tx: Prisma.TransactionClient, owner: string, novelId: string, id?: string, limit?: number): Promise<InkStoredSetting[]> {
   const { projectStoryMemoryAt } = await import('../agent/story-profile.js')
   const rows = await tx.projectMemoryEntry.findMany({
+    ...(limit && { take: limit }),
     where: { ...await inkSettingScope(tx, owner, novelId), id, memoryType: { in: settingType.options },
       NOT: { OR: [systemBible, { memoryType: 'chapterSummary', title: { startsWith: '章节:' } }] } },
     select: { id: true, title: true, content: true, memoryType: true, importance: true, version: true, status: true,
@@ -76,11 +77,11 @@ export async function savedSettings(tx: Prisma.TransactionClient, owner: string,
   })
 }
 
-export async function readSettings(db: PrismaClient, owner: string, novelId: string, sessionId?: string) {
+export async function readSettings(db: PrismaClient, owner: string, novelId: string, sessionId?: string, background?: boolean) {
   const { contentAccess, inTransaction } = await import('./content-access.js')
   return inTransaction(db, false, async tx => {
     await contentAccess(tx, owner, novelId, sessionId, { mode: 'build', tools: ['memory_search'] })
-    return savedSettings(tx, owner, novelId)
+    return savedSettings(tx, owner, novelId, undefined, background ? 48 : undefined)
   })
 }
 

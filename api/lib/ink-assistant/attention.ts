@@ -1,3 +1,5 @@
+import { dreamCount } from './dream-metrics.js'
+import { dreamSources, evidenceCurrent } from './dream-sources.js'
 import { contactWindow } from './contact-policy.js'
 import { contextRevision } from './archive.js'
 import { dialogueCopy } from './conversation-copy.js'
@@ -86,6 +88,7 @@ function observationDraft(text: string, watches: Watch[], facts: string[][], tar
 // passage, author-supplied importance flag or external recipient is accepted.
 export async function planObservation(store: InkStore, studio: StudioBridge, model: InkModel, policy: Policy,
   owner: string, signal: ChapterSignal, now: number, clock: () => number = () => now) {
+  const skip = (reason: string) => { dreamCount(reason); return null }
   const { novelId, chapterId, savedAt, epoch } = signal
   if (!Number.isSafeInteger(savedAt) || savedAt > now || now - savedAt > 30 * 60000) return null
   const snapshot = await store.locked(owner, async tx => {
@@ -107,11 +110,11 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
     const interests = a.agreements.filter(w => w.kind === 'watch' && !w.follow && !w.milestone && w.novelId === novelId)
     if (signal.reason === 'watched' && !interests.length) return null
     if (signal.reason === 'revision' && (savedAt <= (a.observationsAfter ?? 0) ||
-      !interests.length && (a.assistantMemoryDisabled || !a.notes.some(n => n.scope.kind === 'work' && n.scope.novelId === novelId && n.updated < savedAt)))) return null
+      !interests.length && (a.assistantMemoryDisabled || !studio.readSettings && !studio.readPlans && !a.notes.some(n => n.scope.kind === 'work' && n.scope.novelId === novelId && n.updated < savedAt)))) return null
     const plan = await studio.plan(owner)
-    if (!plan || !dialogueCapacity(a.budget, plan, policy, now).free) return null
+    if (!plan || !dialogueCapacity(a.budget, plan, policy, now).free) return skip('chat-unavailable')
     const pool = allowance(a.platform.budget, plan, policy, now, true)
-    if (!pool.free) return null
+    if (!pool.free) return skip('platform-empty')
     const hex = digest(JSON.stringify(['saved', owner, novelId, chapterId, savedAt]))
     const id = [hex.slice(0, 8), hex.slice(8, 12), '5' + hex.slice(13, 16), 'a' + hex.slice(17, 20), hex.slice(20, 32)].join('-')
     if (await tx.issued(id) || await tx.entry(id)) return null
@@ -123,15 +126,19 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
   // Recheck the original snapshot and available funds before reserving.
   const { id, hex, plan, pool, interests, notes } = snapshot
   const chapter = await studio.chapter(owner, signal)
-  if (!chapter) return null
+  if (!chapter) return skip('chapter-stale')
+  const resources = !notes || signal.reason !== 'revision' ? [] :
+    await dreamSources(studio, owner, novelId, chapterId, chapter.text)
   const tariff = await model.current()
-  if (!tariff) return null
+  if (!tariff) return skip('tariff-unavailable')
   const started = performance.now()
   const confirmed = !notes ? [] : await relevantNotes(studio, owner, notes, chapter.text, novelId, 5, true)
   const readMs = Math.round(performance.now() - started)
   const facts = confirmed.map(n => [n.label, Array.from(n.value).slice(0, 150).join('')])
+  if (signal.reason === 'revision' && !interests.length && !facts.length && !resources.length) return skip('no-relevant-material')
+  facts.unshift(...resources.map(item => item.fact))
   const bounded = observationDraft(chapter.text, watchTopics(interests, chapter.text, savedAt), facts, tariff, pool.free)
-  if (!bounded) return null
+  if (!bounded) return skip('observation-too-large')
   const { draft, length, watchIds, factCount } = bounded
   const { ceiling } = draft
   // The save timestamp deduplicates transport retries. The actual bounded
@@ -140,7 +147,8 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
   return store.control(owner, async tx => {
     const a = tx.account
     const at = clock()
-    if (a.observedEvidence?.includes(evidenceKey) || at - savedAt > 1800000 || at < savedAt || epoch !== a.epoch || !a.profile ||
+    if (a.observedEvidence?.includes(evidenceKey)) return skip('duplicate-evidence')
+    if (at - savedAt > 1800000 || at < savedAt || epoch !== a.epoch || !a.profile ||
         a.version !== snapshot.version || !contactWindow(a, at) || contextRevision(a) !== snapshot.revision ||
         a.observedAt && at - a.observedAt < windowMs || hasActiveRequest(a.budget) ||
         a.platform.budget.hold || !dialogueCapacity(a.budget, plan, policy, at).free ||
@@ -152,14 +160,19 @@ export async function planObservation(store: InkStore, studio: StudioBridge, mod
     }
     if (!reserve(a.platform.budget, { request: id, epoch, version: a.version, started: at, plan, cap: pool.cap,
       pool: 'proactive', ceiling, tariff }, policy)) return null
-    const check: Observation = { evidenceKey, received: a.inbox?.received ?? 0, novelId, chapterId, savedAt, digest: digest(chapter.text), length,
+    const used = resources.slice(0, factCount)
+    const check: Observation = { ...(used.length && { sources: used.map(item => item.stamp) }), evidenceKey, received: a.inbox?.received ?? 0, novelId, chapterId, savedAt, digest: digest(chapter.text), length,
       ...(watchIds.length && { watchIds }) }
     await tx.issue(id)
     const entry: RecordEntry = { turn: { id, at: new Date(now).toISOString(), reply: { text: '' } }, epoch, version: a.version,
       phase: 'pending', scope: novelId, hidden: true, observation: check, readTools: ['chapter_read'], fingerprint: hex }
+    if (used.length) {
+      entry.dependencies = used.map(item => item.ref)
+      entry.readTools = [...new Set(['chapter_read', ...used.map(item => item.tool)])]
+    }
     entry.trace = startTrace('proactive', now)
     if (!a.assistantMemoryDisabled) memoryRead(entry, readMs)
-    includeNoteSources(entry, confirmed.slice(0, factCount))
+    includeNoteSources(entry, confirmed.slice(0, Math.max(0, factCount - used.length)))
     await tx.save(entry)
     return { id, draft }
   })
@@ -178,6 +191,7 @@ export async function observationReply(studio: StudioBridge, owner: string, chec
   if (!dialogueCopy(note) || /(?:https?:|工具调用|system_prompt|tool_call|runId)/iu.test(note)) return
   const current = await studio.chapter(owner, check)
   if (!current || digest(current.text) !== check.digest || !current.text.slice(-(check.length ?? current.text.length)).includes(quote)) return
+  if (!await evidenceCurrent(studio, owner, check, current.text)) return
   const watchId = watch && check.watchIds?.[watch - 1]
   return { text: note, ...(watchId && { watchId }), component: { kind: 'passage', novelId: check.novelId, chapterId: check.chapterId,
     title: current.title, quote } }

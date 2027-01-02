@@ -1,7 +1,10 @@
+import { flushDreamCounts } from './dream-metrics.js'
 import type { PrismaClient } from '@prisma/client'
 import type { createInkService } from './service.js'
 import { inkStorageReady } from './availability.js'
 import { createTraceRetention } from './trace-retention.js'
+import { consumeChapterSaves } from './chapter-saves.js'
+import { env } from '../../config/env.js'
 
 type Work = Pick<ReturnType<typeof createInkService>, 'status' | 'due' | 'observe' | 'review'> & Partial<Pick<ReturnType<typeof createInkService>, 'queueObservation' | 'runObservation'>>
 type Save = { owner: string; novelId: string; chapterId: string; revision: number }
@@ -30,6 +33,7 @@ export async function claimChecks(db: PrismaClient) {
 // up the committed version after a quiet interval and drop superseded work.
 export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize, now = Date.now, notices?: () => Promise<void>) {
   const recent = new Map<string, Save & { at: number }>()
+  let durableSaves = false
   const retain = createTraceRetention(db, now)
   // A restored database cannot attest to external effects after its snapshot.
   // Read once at startup so a held worker never resumes from a stale queue.
@@ -72,6 +76,24 @@ export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize
   }
 
   async function consider() {
+    if (env.inkBackgroundReviewEnabled === false) { recent.clear(); return }
+    if (work.queueObservation && !durableSaves) {
+      const [row] = await db.$queryRaw<{ ready: boolean }[]>`
+        SELECT to_regclass('ink_chapter_saves') IS NOT NULL
+          AND current_setting('chevoink.capture_ink_saves', true) = 'on' AS ready`
+      durableSaves = row?.ready === true
+    }
+    if (durableSaves) {
+      // The PATCH hook is a compatibility path on older databases. The
+      // transactional signal covers PATCH and all other writers together.
+      recent.clear()
+      await consumeChapterSaves(db, () => stopped, async row => {
+        const at = row.savedAt.getTime()
+        if (now() - at > 1_800_000 || at > now()) return
+        await considerSave({ ...row, at })
+      })
+      return
+    }
     let count = 0
     for (const [key, row] of [...recent]) {
       if (stopped || count === 8) break
@@ -90,7 +112,7 @@ export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize
     }
   }
 
-  async function considerSave(row: Save & { at: number }) {
+  async function considerSave(row: Save & { at: number; epoch?: number }) {
     const { owner, novelId, chapterId, revision } = row
     const [account] = await db.$queryRaw<{ epoch: number }[]>`
       SELECT (data->>'epoch')::int AS epoch FROM ink_assistant_accounts
@@ -100,13 +122,13 @@ export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize
         AND COALESCE((data->>'observationsAfter')::bigint, 0) < ${row.at}
         AND COALESCE((data->>'observedAt')::bigint, 0) <= ${now() - 21_600_000}
     `
-    if (!account || stopped) return
+    if (!account || stopped || (row.epoch !== undefined && row.epoch !== account.epoch)) return
     try { await allow(owner) } catch { return }
     const chapter = await db.chapter.findFirst({
       where: { id: chapterId, authorId: owner, novelId, volume: { novelId, archivedAt: null }, archivedAt: null, revision },
       select: { updatedAt: true },
     })
-    if (chapter && !stopped) {
+    if (chapter && !stopped && (row.epoch === undefined || chapter.updatedAt.getTime() === row.at)) {
       await (work.queueObservation ?? work.observe)(owner, { novelId, chapterId, epoch: account.epoch,
         savedAt: chapter.updatedAt.getTime(), reason: 'revision' })
     }
@@ -114,13 +136,14 @@ export function createInkDispatch(db: PrismaClient, work: Work, allow: Authorize
 
   return {
     saved(owner: string, novelId: string, chapterId: string, revision: number) {
-      if (stopped) return
+      if (stopped || durableSaves) return
       const prior = recent.get(chapterId)
       if (prior && prior.revision >= revision) return
       if (!prior && recent.size >= 512) recent.delete(recent.keys().next().value!)
       recent.set(chapterId, { owner, novelId, chapterId, revision, at: now() })
     },
     async tick() {
+      flushDreamCounts(now())
       if (stopped) return
       try {
         if (!await inkStorageReady(db)) { recent.clear(); return }

@@ -64,6 +64,9 @@ import { currentCoverTarget, verifyCover } from './cover-proposal.js'
 import { imageReply, newPicture, type ArtState, type Picture, type Pictures } from './pictures.js'
 import { checkLetter, letterDetail, letterDigest } from './letter.js'
 import { applyContact, canContact, observeChatTime, pruneContact } from './contact-policy.js'
+import { dreamCount } from './dream-metrics.js'
+import { currentDream, dispatchDream, dreamContext, finishDream, organized, planDream, wakeDream } from './dream.js'
+import { evidenceCurrent } from './dream-sources.js'
 import { observationReply, planObservation, quietNow, type ChapterSignal } from './attention.js'
 import type { Account, CardOffer, ControlJournal, Delivery, InkStore, Journal, RecordEntry } from './store.js'
 import { actionFailure, actionReceipt, bindSync, finishTrace, firstResponse, memoryRead, startTrace, syncTicket } from './run-trace.js'
@@ -453,6 +456,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         delete account.syncReceipt
         delete account.lastSetting
         if (account.contact) account.contact = { mode: 'paused', since: now(), days: [] }
+        delete account.dreams
+        delete account.observationBacklog
         delete account.queuedObservation
         delete account.pendingInsight
         delete account.observedEvidence
@@ -1171,14 +1176,19 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       if (reminder && prior) parents.push(prior)
       inheritAccess(entry, [...parents, ...history, ...active])
       entry.chatBubbles = true
-      if (!entry.noArchive) observeChatTime(account, moment)
+      if (!entry.noArchive) {
+        observeChatTime(account, moment)
+        if (backgroundReviewEnabled()) wakeDream(account, moment)
+      }
       const readStarted = performance.now()
-      const activeNotes = entry.noArchive || account.assistantMemoryDisabled ? [] : await relevantNotes(studio, owner, account.notes, action.text, scope, 10, false, false, true)
+      const activeNotes = entry.noArchive || account.assistantMemoryDisabled ? [] : await relevantNotes(studio, owner, backgroundReviewEnabled() ? organized(account) : account.notes, action.text, scope, 10, false, false, true)
       if (!entry.noArchive && !account.assistantMemoryDisabled) memoryRead(entry, Math.round(performance.now() - readStarted))
       includeNoteSources(entry, activeNotes)
       const event: ChatRetry['event'] = savedNote ? { saved: savedNote.scope.kind, label: savedNote.label } : undefined
       const facts = { ...contextFacts(account, denied ? { ...action, deviceCheck: undefined } : action, history, moment, scope,
         reminder, discussion?.hint, active, origin?.session, discussionUnresolved),
+        ...(!entry.noArchive && !denied && !limited && disclosure === 'normal' && backgroundReviewEnabled()
+          ? await dreamContext(studio, owner, tx, entry, moment, action.text, scope, activeNotes) : {}),
         ...(deviceTarget && { 本机待领取设置: '可用 device_settings_cancel 申请撤回，依实际结果为准。' }),
         ...(references && { 本轮只读引用: references.data }) }
       const quoteTargets = action.text && !denied && !limited && !entry.noArchive ? messageQuoteTargets(entry.turn.id, history) : undefined
@@ -1303,7 +1313,7 @@ export function createInkService({ store, studio, model, pictures, policy, now =
   }
 
   async function validContext(owner: string, entry: RecordEntry, account: ControlJournal['account'], version: number) {
-    return (entry.observation || entry.feedback ? account.version : contextRevision(account)) === version && (!entry.scope || await studio.hasBook(owner, entry.scope))
+    return (entry.observation || entry.feedback || entry.dream ? account.version : contextRevision(account)) === version && (!entry.scope || await studio.hasBook(owner, entry.scope))
         && (!entry.tools?.private || !await studio.access(owner))
         && (!entry.readTools || await studio.accountAllowed(owner, entry.readTools))
         && (!(entry.contextRefs || entry.referenceSources || entry.dependencies || entry.communityRead || entry.communitySources || entry.memoryAccess || entry.globalMemory || entry.globalMemoryPrivate) || Boolean(await readableSource(studio, owner, entry.observation ? { ...entry, hidden: false } : entry)))
@@ -1406,6 +1416,11 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         await finishCoverResponse(tx, owner, studio, entry, valid && !proof.refundedQuota && !hold.disputed, now())
         return entry.turn.reply
       }
+      if (entry.dream) {
+        dreamCount('reflection-metered-units', debit.price)
+        await finishDream(tx, entry, valid && backgroundReviewEnabled() && !proof.refundedQuota && !hold.disputed && !entry.outputLimit)
+        return entry.turn.reply
+      }
       if (entry.feedback) {
         await finishFeedback(tx, owner, studio, entry, valid, policy, now())
         return entry.turn.reply
@@ -1429,6 +1444,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
             const watch = watchId ? entry.observation.watchIds?.indexOf(watchId) : undefined
             entry.deferredInsight = { quote: visible.component.quote, note: visible.text,
               ...(watch !== undefined && watch >= 0 && { watch: watch + 1 }) }
+            dreamCount('deferred')
+            dreamCount('observation-metered-units', debit.price)
             account.pendingInsight = { received: snapshot(account).received, id: entry.turn.id, next: moment + 60000,
               expires: moment + 6 * 3600000, revision: contextRevision(account), observationsAfter: account.observationsAfter }
           }
@@ -1443,6 +1460,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
           entry.watchId = watchId
           entry.notification = 'result'
         }
+        dreamCount('observation-metered-units', debit.price)
+        dreamCount(visible ? 'delivered' : 'silent')
         entry.hidden = !visible
         entry.phase = 'done'
         entry.turn.reply = message
@@ -2587,11 +2606,19 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     if (!Number.isSafeInteger(signal.savedAt) || signal.savedAt > moment || moment - signal.savedAt > 1800000) return
     await store.control(owner, async ({ account: a }) => {
       if (!a.profile || a.contact?.mode === 'paused' || a.epoch !== signal.epoch || a.pendingInsight ||
-          signal.savedAt <= (a.observationsAfter ?? 0) || (a.queuedObservation?.signal.savedAt ?? 0) >= signal.savedAt ||
+          signal.savedAt <= (a.observationsAfter ?? 0) ||
           a.observedAt && moment - a.observedAt < 21600000) return
       const { novelId, chapterId, epoch, savedAt } = signal
-      a.queuedObservation = { id: randomUUID(), revision: contextRevision(a), next: Math.max(moment, savedAt + 45000),
-        signal: { novelId, chapterId, epoch, savedAt, reason: 'revision' } }
+      const prior = [a.queuedObservation, ...(a.observationBacklog ?? [])].filter(x => !!x)
+      if (prior.some(x => x.signal.novelId === novelId && x.signal.savedAt >= savedAt)) return
+      const next = { id: randomUUID(), revision: contextRevision(a), next: Math.max(moment, savedAt + 45000),
+        signal: { novelId, chapterId, epoch, savedAt, reason: 'revision' as const } }
+      const waiting = prior.filter(x => x.signal.novelId !== novelId && moment - x.signal.savedAt <= 1800000)
+      waiting.push(next)
+      a.queuedObservation = waiting.shift()
+      if (waiting.length) a.observationBacklog = waiting.slice(-16)
+      else delete a.observationBacklog
+      dreamCount('save-queued')
     })
   }
 
@@ -2756,12 +2783,13 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     if (!background) await pending
   }
 
-  type ReviewSlot = 'milestones' | 'insights'
+  type ReviewSlot = 'milestones' | 'insights' | 'dream'
   async function due(schedule?: (owner: string, id: string) => void, capacity = () => true,
     workers?: { free(kind: ReviewSlot): boolean; start(kind: ReviewSlot, job: () => Promise<void>): void }): Promise<{ owner: string; turnId: string }[]> {
     const moment = now()
     const owners = await store.due(moment, 50)
     let remaining = 8
+    const dreams: { owner: string; token: string }[] = []
     const missions: string[] = []
     const parallelOwners: string[] = []
     const milestones: MilestoneClaim[] = []
@@ -2773,6 +2801,13 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         const fired: { owner: string; turnId: string }[] = []
         if (account.work?.some(g => g.state === 'running' && g.due <= moment)) parallelOwners.push(owner)
         if (account.missions?.some(m => m.next <= moment) && (!workers || workers.free('insights'))) missions.push(owner)
+        if (account.dreams?.next && account.dreams.next <= moment) {
+          if (!backgroundReviewEnabled() || account.assistantMemoryDisabled || !account.profile) delete account.dreams
+          else if (!dreams.length && (!workers || workers.free('dream'))) {
+            account.dreams.next = moment + 60000
+            dreams.push({ owner, token: account.dreams.token })
+          }
+        }
         pruneContact(account, owner, moment)
         if (account.letterDrafts?.some(d => d.deadline <= moment)) {
           for (const draft of account.letterDrafts.filter(d => d.deadline <= moment)) {
@@ -2847,6 +2882,8 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         // Delivering a scheduled message does not revoke the model's
         // context. Changes to the agreement still require its live ID.
         if (fired.length || retained.length !== account.agreements.length) account.agreements = retained
+        if (!account.queuedObservation && account.observationBacklog?.length)
+          account.queuedObservation = account.observationBacklog.shift()
         const queued = account.queuedObservation
         if (queued && queued.next <= moment) {
           if (!backgroundReviewEnabled() || queued.signal.epoch !== account.epoch ||
@@ -2908,12 +2945,20 @@ export function createInkService({ store, studio, model, pictures, policy, now =
         if (turnId && !workers) arrivals.push({ owner, turnId })
       }
     }
+    const reflect = async () => {
+      for (const item of dreams) {
+        if (backgroundReviewEnabled()) await platformRead(item.owner, undefined, undefined, item.token)
+          .catch(() => { console.warn('[ink] 静默整理暂时不可用') })
+      }
+    }
     if (workers) {
       if (milestones.length) workers.start('milestones', fulfill)
       if (claimed.length || missions.length) workers.start('insights', deliver)
+      if (dreams.length) workers.start('dream', reflect)
     } else {
       await fulfill()
       await deliver()
+      await reflect()
     }
     return arrivals
   }
@@ -2929,12 +2974,12 @@ export function createInkService({ store, studio, model, pictures, policy, now =
     return { ok: true }
   }
 
-  async function platformRead(owner: string, signal?: ChapterSignal, feedback?: ReturnType<typeof inkReaction.parse>) {
+  async function platformRead(owner: string, signal?: ChapterSignal, feedback?: ReturnType<typeof inkReaction.parse>, dream?: string) {
     const outstanding = await store.control(owner, async tx => tx.account.platform.proof?.request)
     if (outstanding) {
       try { await settleKnown(owner, outstanding) } catch { return null }
     }
-    const planned = signal ? await planObservation(store, studio, model, policy, owner, signal, now(), now)
+    const planned = dream ? await planDream(store, studio, model, policy, owner, dream, now()) : signal ? await planObservation(store, studio, model, policy, owner, signal, now(), now)
       : feedback && await planFeedback(store, studio, model, policy, owner, feedback, now())
     if (!planned) return null
     const { id, draft } = planned
@@ -2943,7 +2988,9 @@ export function createInkService({ store, studio, model, pictures, policy, now =
       const send = await model.prepare(executionDraft(draft, now(), { surface: 'cloud', eventAt: signal?.savedAt }))
       const currentRate = send && await model.current()
       const chapter = send && signal && await studio.chapter(owner, signal)
-      const valid = send && await store.control(owner, async tx => {
+      const basis = chapter && await store.control(owner, async tx => (await tx.entry(id))?.observation)
+      const sourcesValid = !basis || !chapter || await evidenceCurrent(studio, owner, basis, chapter.text)
+      const valid = send && sourcesValid && await store.control(owner, async tx => {
         const a = tx.account
         const hold = a.platform.budget.hold
         const plan = await studio.plan(owner)
@@ -2962,10 +3009,20 @@ export function createInkService({ store, studio, model, pictures, policy, now =
             if (a.observedEvidence?.includes(evidence)) return false
             a.observedEvidence = [...(a.observedEvidence ?? []).slice(-7), evidence]
           }
+          dreamCount('observation-dispatched')
+          delete a.observationBacklog
           a.observedAt = now()
         } else {
-          const offer = (await tx.entry(id))?.feedback
-          if (!offer || !await currentFeedback(tx, owner, studio, offer, now())) return false
+          if (dream) {
+            const row = await tx.entry(id)
+            if (!backgroundReviewEnabled() || !row?.dream || !await currentDream(tx, row.dream) ||
+                await studio.access(owner) || row.scope && !await studio.hasBook(owner, row.scope)) return false
+            await studio.assertBackgroundAllowed(owner)
+            dispatchDream(a.dreams!, row.dream, now())
+          } else {
+            const offer = (await tx.entry(id))?.feedback
+            if (!offer || !await currentFeedback(tx, owner, studio, offer, now())) return false
+          }
         }
         hold.phase = 'dispatched'
         hold.dispatchedAt = now()

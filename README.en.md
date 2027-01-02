@@ -191,7 +191,8 @@ Xiaomo keeps the conversation with you. Internal tasks return findings to Xiaomo
 
 ```mermaid
 flowchart TD
-  S[Chapter revision saved] --> T[Quiet review · Dreaming<br/>Recall book notes and watch items]
+  S[Edits, imports and AI writes] --> Save[Coalesce committed saves]
+  Save --> T[Quiet review · Dreaming<br/>Book cards, plans and watches]
   A[User message or choice] --> B[Recall relevant history and preferences<br/>Locate the book and current task]
   B --> C[Model understands the request and chooses an approach]
   C --> D{Are tools needed}
@@ -223,12 +224,18 @@ flowchart TD
   U -->|Evidence found| V[Check revision and duplicates<br/>Defer during quiet hours]
   V -->|Still relevant| L
   U -->|Insufficient evidence| W[Stay silent]
-  T -.-> X[Proposed memory consolidation<br/>Group related notes and retain sources]
+  M --> Idle[Review recent messages when idle]
+  Idle --> X[Index duplicates and preserve<br/>conflicts, commitments and sources]
+  X -->|New evidence and available budget| Reflect[Reflect on corrections and preferences<br/>Identify reusable writing techniques]
+  Reflect --> Recall[Recheck access and sources<br/>on a related request]
+  Recall --> B
 ```
 
 Xiaomo quietly reviews saved revisions. If you ask it to watch for a plot thread, it can connect the revised passage to notes from the same book. A finding needs a direct quote. During a conversation or quiet hours, Xiaomo can hold one finding for up to six hours before it expires.
 
-Solid arrows show current [background review](api/lib/ink-assistant/attention.ts) and [memory retrieval](api/lib/ink-assistant/memory-notebook.ts). Dotted arrows show a proposal for consolidating long-term notes. Background review leaves saved notes and manuscripts unchanged.
+**Xiaomo also organizes memory when idle.** With long-term memory enabled, [background consolidation](api/lib/ink-assistant/dream.ts) groups duplicate notes while preserving disagreements and sources. A technique like pacing a scene through dialogue can carry across books. Characters and plot details stay with their book.
+
+[Chapter review](api/lib/ink-assistant/attention.ts) and conversation reflection share the platform’s proactive allowance. Without that budget, only local indexing runs. Background work leaves your manuscript, publishing decisions and original notes intact.
 
 ### System architecture
 
@@ -248,6 +255,7 @@ flowchart LR
     INK[Xiaomo personal assistant<br/>Chat · Book editing · Parallel review]
     JOBS[Cloud scheduler<br/>Reminders · Managed writing · Publishing]
     DREAM[Quiet review · Dreaming<br/>Memory retrieval · Associations · Reflection]
+    SAVES[Chapter save events<br/>Revisions · Deduplication · Recovery]
     RUN[Task runtime<br/>Queue · Leases · Checkpoints]
     BILL[Usage and settlement<br/>Xiaomo / Workspace]
     SKILL[Skill OS<br/>creative skills·on-demand loading]
@@ -273,7 +281,10 @@ flowchart LR
   INK -->|Explicit handoff| LOOP
   INK --> JOBS
   JOBS -->|Confirmed goal| LOOP
+  PG --> SAVES
+  SAVES --> DREAM
   JOBS --> DREAM
+  DREAM --> BILL
   DREAM --> PG
   DREAM --> LLM
   INK --> VISION

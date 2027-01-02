@@ -24,6 +24,8 @@ export function applyContact(a: Account, change: ContactOffer, detail: string, a
       change.mode === 'adaptive' && (!change.zone || a.assistantMemoryDisabled)) return false
   a.contact = { mode: change.mode, since: at, days: [], ...(change.mode === 'adaptive' && { zone: change.zone }) }
   a.observationsAfter = at
+  delete a.dreams
+  delete a.observationBacklog
   delete a.queuedObservation
   delete a.observedEvidence
   if (a.pendingInsight) a.pendingInsight.next = at

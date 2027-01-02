@@ -13,6 +13,7 @@ export function advanceMemory(account: Account, previous: number, revoked?: InkS
   const floor = account.recallFloor ??= { personal: previous, works: [] }
   account.memoryRevision = account.version
   if (!revoked) return
+  delete account.dreams
   delete account.observedEvidence
   if (revoked.kind === 'personal') {
     floor.personal = account.version

@@ -166,6 +166,25 @@ describe('exact reviewed production migration', () => {
   const workbenchSchema = () => releaseReadsSchema()
     .replace(/^ {2}releaseReads[^\n]*\n/gm, '')
     .replace(/^model AppReleaseRead \{\n[\s\S]*?^\}\n\n/gm, '')
+  it('only accepts the reviewed chapter save trigger on the publication baseline', () => {
+    const { baseline, candidate } = fixture()
+    const name = '20270102235000_ink_chapter_saves'
+    const sql = 'prisma/migrations/' + name + '/migration.sql'
+    const prior = 'prisma/migrations/20270102090000_publication_jobs/migration.sql'
+    for (const folder of [baseline, candidate]) {
+      writeFileSync(path.join(folder, 'prisma/schema.prisma'), publicationSchema())
+      mkdirSync(path.dirname(path.join(folder, prior)), { recursive: true })
+      writeFileSync(path.join(folder, prior), readFileSync(prior))
+    }
+    const file = path.join(candidate, sql)
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, readFileSync(sql))
+    expect(releaseMigrationPlan(candidate, baseline)).toBe(name)
+    expect(readFileSync('deploy/deploy-production.sh', 'utf8')).toContain('"' + name + '" ||')
+    writeFileSync(file, readFileSync(sql, 'utf8') + 'SELECT 1;')
+    expect(() => releaseMigrationPlan(candidate, baseline)).toThrow()
+  })
+
   it('permits only the exact publication schema and SQL on top of the existing assistant journal', () => {
     const { baseline, candidate } = fixture()
     const name = '20270102090000_publication_jobs'

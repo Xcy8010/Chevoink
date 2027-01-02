@@ -1,7 +1,7 @@
 import { Prisma, PrismaClient } from '@prisma/client'
 import { withGoalDatabaseFences } from './agent/goal-database.js'
 // Resolve the application's selected environment before deriving pool options.
-import '../config/env.js'
+import { env } from '../config/env.js'
 
 declare global {
    
@@ -11,13 +11,13 @@ declare global {
 /** Prisma maps timestamp-without-time-zone to UTC. PostgreSQL defaults such as
  * CURRENT_TIMESTAMP must use the same clock representation on every pooled
  * connection, regardless of the host/database timezone. Preserve other options. */
-export function databaseUrlWithUtcSession(value: string | undefined): string | undefined {
+export function databaseUrlWithUtcSession(value: string | undefined, captureInkSaves = false): string | undefined {
   if (!value) return value
   try {
     const url = new URL(value)
     if (!['postgres:', 'postgresql:'].includes(url.protocol)) return value
     const options = url.searchParams.get('options')?.trim()
-    url.searchParams.set('options', [options, '-c timezone=UTC'].filter(Boolean).join(' '))
+    url.searchParams.set('options', [options, '-c timezone=UTC', captureInkSaves && '-c chevoink.capture_ink_saves=on'].filter(Boolean).join(' '))
     return url.toString()
   } catch {
     // Keep Prisma's original configuration diagnostics, without logging secrets.
@@ -29,7 +29,8 @@ const prismaClient =
   globalThis.__chevoinkPrisma__ ??
   new PrismaClient({
     log: ['error'],
-    datasourceUrl: databaseUrlWithUtcSession(process.env.DATABASE_URL),
+    datasourceUrl: databaseUrlWithUtcSession(process.env.DATABASE_URL, env.inkBackgroundReviewEnabled !== false &&
+      (process.env.INK_DISPATCH_MODE === undefined || process.env.INK_DISPATCH_MODE === 'live')),
   })
 
 if (process.env.NODE_ENV !== 'production') {

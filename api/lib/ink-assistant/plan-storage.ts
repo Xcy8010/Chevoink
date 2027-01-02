@@ -16,9 +16,10 @@ export type InkPlanDraft = {
   planId?: string; expectedPlanHash?: string; expectedUpdatedAt?: string
 }
 
-async function savedPlans(tx: Db, owner: string, novelId: string): Promise<InkStoredPlan[]> {
+async function savedPlans(tx: Db, owner: string, novelId: string, background?: boolean): Promise<InkStoredPlan[]> {
   const rows = await tx.agentArtifact.findMany({
     where: materialScope(owner, novelId, 'plans'), orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    ...(background && { take: -24 }),
     select: { id: true, title: true, content: true, runId: true, createdAt: true, updatedAt: true, metadata: true },
   })
   const items: InkStoredPlan[] = rows.map(row => toNovelPlanArtifact(row, rows))
@@ -32,10 +33,10 @@ async function savedPlans(tx: Db, owner: string, novelId: string): Promise<InkSt
   return items
 }
 
-export function readPlans(db: PrismaClient, owner: string, novelId: string, sessionId?: string) {
+export function readPlans(db: PrismaClient, owner: string, novelId: string, sessionId?: string, background?: boolean) {
   return inTransaction(db, false, async tx => {
     await contentAccess(tx, owner, novelId, sessionId, { mode: 'plan', tools: ['plan_read'] })
-    return savedPlans(tx, owner, novelId)
+    return savedPlans(tx, owner, novelId, background)
   })
 }
 
