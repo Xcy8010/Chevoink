@@ -78,7 +78,7 @@ it('shows the applied cover and hands a replacement file to the existing crop fl
   expect(screen.getByRole('button', { name: '上传封面' })).toBeTruthy()
 })
 
-it('keeps the tag library collapsed until requested and enforces the six-tag limit', () => {
+it('keeps the tag library collapsed until requested and enforces the twelve-tag limit', () => {
   function Settings() {
     const [current, setCurrent] = useState(form)
     return <MetaPanel {...actions} novelForm={current} message="" saving={false} onChange={setCurrent} />
@@ -89,8 +89,12 @@ it('keeps the tag library collapsed until requested and enforces the six-tag lim
   expect(screen.getByRole('button', { name: '移除标签 都市' }).closest('[title]')?.getAttribute('title')).toBe('主分类')
   fireEvent.click(screen.getByRole('button', { name: '添加标签' }))
   const search = screen.getByRole('textbox', { name: '搜索标签' })
-  fireEvent.change(search, { target: { value: '科幻' } })
-  fireEvent.click(screen.getByRole('button', { name: '科幻' }))
+  for (const name of ['科幻', '星际', '机甲', '系统', '重生', '穿越', '末世']) {
+    fireEvent.change(search, { target: { value: name } })
+    fireEvent.click(screen.getByRole('button', { name }))
+    expect(screen.getByRole('button', { name: `移除标签 ${name}` })).toBeTruthy()
+  }
+  expect(screen.getAllByRole('button', { name: /^移除标签 / })).toHaveLength(12)
   fireEvent.change(search, { target: { value: '玄幻' } })
   expect((screen.getByRole('button', { name: '玄幻' }) as HTMLButtonElement).disabled).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: '移除标签 都市' }))

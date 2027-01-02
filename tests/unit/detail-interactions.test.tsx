@@ -10,6 +10,7 @@ import { setCommentLike, setNovelFavorite } from '@/features/community/api'
 import { refreshAfterWrite } from '@/features/community/reaction-cache'
 import { patchPostInCaches } from '@/features/community/post-cache'
 import { refreshComments } from '@/features/community/comment-cache'
+import { getNovelDetailPayload } from '@/features/discover/api'
 import NovelDetailPage from '@/pages/NovelDetailPage'
 import { useShellStore } from '@/store/useShellStore'
 
@@ -17,6 +18,11 @@ vi.mock('@/features/community/api', async importOriginal => ({
   ...await importOriginal<typeof import('@/features/community/api')>(),
   setCommentLike: vi.fn(),
   setNovelFavorite: vi.fn(),
+}))
+
+vi.mock('@/features/discover/api', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/discover/api')>(),
+  getNovelDetailPayload: vi.fn(),
 }))
 
 const original = useShellStore.getState()
@@ -36,11 +42,13 @@ afterEach(() => {
 function renderDetail() {
   useShellStore.setState({ sessionUser: { id: 'reader' } as NonNullable<typeof original.sessionUser>, authStatus: 'authenticated' })
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
-  for (const id of ['a', 'b']) {
-    client.setQueryData(['novel-detail', id], {
+  vi.mocked(getNovelDetailPayload).mockImplementation(async id => {
+    return {
       novel: { id, title: id, author, favoriteCount: 4, status: 'published', visibility: 'public', tags: [] },
       chapters: [], volumes: [], relatedNovels: [],
-    })
+    } as unknown as Awaited<ReturnType<typeof getNovelDetailPayload>>
+  })
+  for (const id of ['a', 'b']) {
     client.setQueryData(['comments', 'novel', id], {
       items: id === 'a' ? [comment, { ...comment, id: 'second', likeCount: 0 }] : [],
       pagination: { total: id === 'a' ? 2 : 0 },
@@ -70,6 +78,7 @@ it('keeps the pending choice across tab switches and commits the returned count 
   let finish!: (value: { liked: boolean; likeCount: number }) => void
   vi.mocked(setCommentLike).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   const client = renderDetail()
+  await screen.findByRole('tab', { name: /评论/ })
   tab(/评论/)
   const first = screen.getByRole('button', { name: '点赞，2 个赞' })
   fireEvent.click(first)
@@ -99,11 +108,14 @@ it('applies a late favorite to its source work and isolates unsent comments', as
   let finish!: (value: { favorited: boolean; favoriteCount: number }) => void
   vi.mocked(setNovelFavorite).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   const client = renderDetail()
+  await screen.findByRole('tab', { name: /评论/ })
   tab(/评论/)
   fireEvent.change(screen.getByLabelText('作品评论'), { target: { value: '仅属于 A 的草稿' } })
   fireEvent.click(screen.getByRole('button', { name: '收藏' }))
   await waitFor(() => expect(setNovelFavorite).toHaveBeenCalledWith('a', true))
   fireEvent.click(screen.getByText('切到作品 B'))
+  await screen.findByRole('tab', { name: /评论/ })
+  expect(getNovelDetailPayload).toHaveBeenLastCalledWith('b')
   tab(/评论/)
   expect(screen.queryByDisplayValue('仅属于 A 的草稿')).toBeNull()
   await act(async () => finish({ favorited: true, favoriteCount: 5 }))
